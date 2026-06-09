@@ -65,6 +65,13 @@ ctx.program(
 )
 
 ctx.program(
+    target='wahstress',
+    features='c cprogram fuzzing',
+    source='wahstress.blk',
+    use='libcommon',
+)
+
+ctx.program(
     target='threaded-operations-bench',
     features='c cprogram',
     source='threaded-operations-bench.blk',

@@ -1,0 +1,523 @@
+/***************************************************************************/
+/*                                                                         */
+/* Copyright 2025 INTERSEC SA                                              */
+/*                                                                         */
+/* Licensed under the Apache License, Version 2.0 (the "License");         */
+/* you may not use this file except in compliance with the License.        */
+/* You may obtain a copy of the License at                                 */
+/*                                                                         */
+/*     http://www.apache.org/licenses/LICENSE-2.0                          */
+/*                                                                         */
+/* Unless required by applicable law or agreed to in writing, software     */
+/* distributed under the License is distributed on an "AS IS" BASIS,       */
+/* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.*/
+/* See the License for the specific language governing permissions and     */
+/* limitations under the License.                                          */
+/*                                                                         */
+/***************************************************************************/
+
+#include <stdio.h>
+
+#include <lib-common/arith.h>
+#include <lib-common/bit-wah.h>
+#include <lib-common/log.h>
+
+/* {{{ Definition of fuzzing operations available */
+
+#ifdef __fuzzing__
+
+typedef enum wah_op_t {
+    WAH_OP_NEW,
+    WAH_OP_ADD0S,
+    WAH_OP_ADD1S,
+    WAH_OP_ADD1_AT,
+
+    WAH_OP_PAD32,
+    WAH_OP_NOT,
+
+    WAH_OP_ADD,
+
+    WAH_OP_AND,
+    WAH_OP_AND_NOT,
+    WAH_OP_NOT_AND,
+    WAH_OP_OR,
+
+    WAH_OP_MEM_FOOTPRINT,
+    WAH_OP_DUP,
+    WAH_OP_GET,
+
+    WAH_OP_CHECK_PARSER,
+
+    WAH_OP_MAX_CASES,
+} wah_op_t;
+
+/* }}} */
+/* {{{ Definition of restrictions applied on fuzzing operations */
+
+/* Number of wah the tool keeps alive for one input. It caps the memory
+ * one input can reach, so that LibFuzzer does not report the tool
+ * instead of the code under test. */
+#  define MAX_WAH_ENTRIES (3)
+
+/* In order to mitigate the overflow on wah in APIs, we tweak the size. */
+#  define FUZZING_SIZE_COUNT_POS 4
+
+/* }}} */
+/* {{{ Helper related to logs */
+
+#  if defined(__fuzzing_log__)
+#    define log_op e_info
+#  else
+#    define log_op(...) ((void)0)
+#  endif
+
+/* }}} */
+/* {{{ Definition of fuzzing variables read in corpus or generated */
+
+/* Definition of operations which can be performed from fuzzing blob. */
+typedef uint8_t fuzzing_wah_op_id_t;
+
+/* Identification of wah for current fuzzing operation. */
+typedef uint8_t fuzzing_wah_id_t;
+
+typedef struct fuzzing_generic_wah_op_t {
+    fuzzing_wah_id_t wah_id;
+    union {
+        uint8_t count[FUZZING_SIZE_COUNT_POS];
+        uint8_t pos[FUZZING_SIZE_COUNT_POS];
+    };
+} fuzzing_generic_wah_op_t;
+
+/* Definition of wah_add operation, where data content follows the current
+ * fuzzing blob. */
+typedef struct fuzzing_add_wah_op_t {
+    fuzzing_generic_wah_op_t generic;
+    const uint8_t data[];
+} fuzzing_add_wah_op_t;
+
+typedef struct fuzzing_multiple_wah_op_t {
+    fuzzing_wah_id_t wah_id1;
+    fuzzing_wah_id_t wah_id2;
+} fuzzing_multiple_wah_op_t;
+
+/* Content of a fuzzing blob. */
+typedef struct fuzzing_wah_op_t {
+    fuzzing_wah_op_id_t op_id;
+    union {
+        fuzzing_generic_wah_op_t single_op;
+        fuzzing_add_wah_op_t add_op;
+        fuzzing_multiple_wah_op_t mul_op;
+
+        /* Operations whose blob is the id of the wah to process, and
+         * nothing else. The id stays mandatory: it selects the wah. */
+        fuzzing_wah_id_t id_only_op;
+    };
+} fuzzing_wah_op_t;
+
+/* }}} */
+/* {{{ Fuzzing context and handling of wah */
+
+/* Vector of wah objects used during one iteration of fuzzing. */
+qvector_t(wah, wah_t *);
+
+static void wah_vec_wipe(qv_t(wah) *wah_vec)
+{
+    qv_deep_wipe(wah_vec, wah_delete);
+}
+
+/* }}} */
+/* {{{ Fuzzing operations */
+/* {{{ Definition of instruction generated from fuzzing used to call APIs */
+
+typedef struct wahstress_instr_t {
+    int wah_id;
+    int wah_id2;
+    union {
+        uint64_t count;
+        uint64_t pos;
+    };
+    const uint8_t *data;
+} wahstress_instr_t;
+
+/* }}} */
+/* {{{ Operations before calling APIs */
+
+static inline wah_t *select_wah(qv_t(wah) *wah_vec, int wah_id)
+{
+    if (wah_id < 0 || wah_id >= wah_vec->len) {
+        return NULL;
+    }
+    return wah_vec->tab[wah_id];
+}
+
+/* }}} */
+/* {{{ API operations */
+
+static int fuzz_op_wah_new(qv_t(wah) *wah_vec, wahstress_instr_t *instr)
+{
+    if (unlikely(wah_vec->len >= MAX_WAH_ENTRIES)) {
+        /* Cap reached, see MAX_WAH_ENTRIES. */
+        return -1;
+    }
+
+    qv_append(wah_vec, wah_new());
+    return 0;
+}
+
+/* {{{ One wah operations */
+
+#  define DECLARE_WAH_OP_FOR_1_WAH(_fct)                                     \
+      static int fuzz_op_##_fct(                                             \
+          qv_t(wah) *wah_vec, wahstress_instr_t *instr                       \
+      )                                                                      \
+      {                                                                      \
+          wah_t *selected_wah = select_wah(wah_vec, instr->wah_id);          \
+                                                                             \
+          RETHROW_PN(selected_wah);                                          \
+          _fct(selected_wah);                                                \
+          return 0;                                                          \
+      }
+
+#  define DECLARE_WAH_OP_FOR_1_WAH_AND_COUNT(_fct)                           \
+      static int fuzz_op_##_fct(                                             \
+          qv_t(wah) *wah_vec, wahstress_instr_t *instr                       \
+      )                                                                      \
+      {                                                                      \
+          wah_t *selected_wah = select_wah(wah_vec, instr->wah_id);          \
+                                                                             \
+          RETHROW_PN(selected_wah);                                          \
+          _fct(selected_wah, instr->count);                                  \
+          return 0;                                                          \
+      }
+
+DECLARE_WAH_OP_FOR_1_WAH(wah_pad32);
+DECLARE_WAH_OP_FOR_1_WAH(wah_not);
+DECLARE_WAH_OP_FOR_1_WAH(wah_memory_footprint);
+
+DECLARE_WAH_OP_FOR_1_WAH_AND_COUNT(wah_add0s);
+DECLARE_WAH_OP_FOR_1_WAH_AND_COUNT(wah_add1s);
+
+static int fuzz_op_wah_add1_at(qv_t(wah) *wah_vec, wahstress_instr_t *instr)
+{
+    wah_t *selected_wah = select_wah(wah_vec, instr->wah_id);
+
+    RETHROW_PN(selected_wah);
+
+    /* Make sure we are allowed to perform this operation with a correct
+     * position. */
+    THROW_ERR_IF(instr->pos < selected_wah->len);
+
+    wah_add1_at(selected_wah, instr->pos);
+    return 0;
+}
+
+static int fuzz_op_wah_add(qv_t(wah) *wah_vec, wahstress_instr_t *instr)
+{
+    wah_t *selected_wah = select_wah(wah_vec, instr->wah_id);
+
+    RETHROW_PN(selected_wah);
+    RETHROW_PN(instr->data);
+    wah_add(selected_wah, instr->data, instr->count);
+    return 0;
+}
+
+static int fuzz_op_wah_dup(qv_t(wah) *wah_vec, wahstress_instr_t *instr)
+{
+    wah_t *selected_wah;
+
+    if (unlikely(wah_vec->len >= MAX_WAH_ENTRIES)) {
+        /* Cap reached, see MAX_WAH_ENTRIES. */
+        return -1;
+    }
+
+    selected_wah = select_wah(wah_vec, instr->wah_id);
+    RETHROW_PN(selected_wah);
+    qv_append(wah_vec, wah_dup(selected_wah));
+    return 0;
+}
+
+static int fuzz_op_wah_get(qv_t(wah) *wah_vec, wahstress_instr_t *instr)
+{
+    wah_t *selected_wah = select_wah(wah_vec, instr->wah_id);
+
+    RETHROW_PN(selected_wah);
+    IGNORE(wah_get(selected_wah, instr->pos));
+    return 0;
+}
+
+/* }}} */
+/* {{{ Multiple wah operations */
+
+#  define DECLARE_WAH_OP_FOR_2_WAH(_fct)                                     \
+      static int fuzz_op_##_fct(                                             \
+          qv_t(wah) *wah_vec, wahstress_instr_t *instr                       \
+      )                                                                      \
+      {                                                                      \
+          wah_t *selected_wah1 = select_wah(wah_vec, instr->wah_id);         \
+          wah_t *selected_wah2 = select_wah(wah_vec, instr->wah_id2);        \
+                                                                             \
+          RETHROW_PN(selected_wah1);                                         \
+          RETHROW_PN(selected_wah2);                                         \
+                                                                             \
+          /* TODO: Should we really avoid to call an operation on ourself?   \
+           */                                                                \
+          THROW_ERR_IF(selected_wah1 == selected_wah2);                      \
+                                                                             \
+          _fct(selected_wah1, selected_wah2);                                \
+          return 0;                                                          \
+      }
+
+DECLARE_WAH_OP_FOR_2_WAH(wah_and);
+DECLARE_WAH_OP_FOR_2_WAH(wah_and_not);
+DECLARE_WAH_OP_FOR_2_WAH(wah_not_and);
+DECLARE_WAH_OP_FOR_2_WAH(wah_or);
+
+/* }}} */
+/* {{{ Parser operation on wah */
+
+static int
+fuzz_op_wah_check_parser(qv_t(wah) *wah_vec, wahstress_instr_t *instr)
+{
+    wah_t *selected_wah = select_wah(wah_vec, instr->wah_id);
+    lstr_t storage __attr_cleanup__(lstr_wipe) = LSTR_NULL;
+    wah_t wah_result __attr_cleanup__(wah_wipe);
+    const qv_t(wah_bucket) *from;
+    const qv_t(wah_bucket) *to;
+
+    p_clear(&wah_result, 1);
+
+    RETHROW_PN(selected_wah);
+
+    /* The parser needs an aligned map, so the padding must happen first.
+     * It goes through the fuzzing operation on purpose: a direct call to
+     * wah_pad32() would leave that operation untested on this path. */
+    if (selected_wah->len % WAH_BIT_IN_WORD != 0) {
+        RETHROW(fuzz_op_wah_pad32(wah_vec, instr));
+    }
+
+    /* The libc pool is deliberate: the parser reads this buffer, so it
+     * must carry ASAN red zones. t_wah_get_storage_lstr() would put it
+     * in the t stack, where a read past the end hits the next frame and
+     * nothing reports it. */
+    storage = mp_wah_get_storage_lstr(&mem_pool_libc, selected_wah);
+    if (unlikely(lstr_equal(storage, LSTR_NULL_V))) {
+        /* Cannot allocate, but not a failure as such. */
+        return 0;
+    }
+
+    assert(
+        wah_init_from_data(&wah_result, ps_initlstr(&storage)) == &wah_result
+    );
+    assert(selected_wah->buckets_shift == wah_result.buckets_shift);
+    assert(selected_wah->len == wah_result.len);
+    assert(selected_wah->active == wah_result.active);
+
+    from = wah_get_storage(selected_wah);
+    to = wah_get_storage(&wah_result);
+
+    assert(from->len == to->len);
+
+    /* TODO: Make a better check for equality of different wah. */
+    return 0;
+}
+
+/* }}} */
+
+/* Definition of a function performing a call to the wah API from fuzzing. */
+typedef int (*wahstress_op_f)(qv_t(wah) *wah_vec, wahstress_instr_t *instr);
+
+typedef struct wahstress_op_desc_t {
+    /* Name of API (or associated human readable operation) */
+    const char *const name;
+
+    /* Function to run, based on the wah_op_t enumeration. */
+    const wahstress_op_f run_op;
+
+    /* Associated size (except wah_add operation) of fuzzing blob for this
+     * operation, after removing the operation id from this blob.
+     * For wah_add operation, it represents the size before appended data. */
+    size_t op_sz;
+} wahstress_op_desc_t;
+
+#  define STEP_DESC_ENTRY(_fct, _fuzz_op_sz)                                 \
+      {#_fct, &fuzz_op_##_fct, _fuzz_op_sz + sizeof(fuzzing_wah_op_id_t)}
+
+static const wahstress_op_desc_t g_list_ops[WAH_OP_MAX_CASES] = {
+    [WAH_OP_NEW] = STEP_DESC_ENTRY(wah_new, 0),
+
+    [WAH_OP_ADD0S] =
+        STEP_DESC_ENTRY(wah_add0s, sizeof(fuzzing_generic_wah_op_t)),
+    [WAH_OP_ADD1S] =
+        STEP_DESC_ENTRY(wah_add1s, sizeof(fuzzing_generic_wah_op_t)),
+    [WAH_OP_ADD1_AT] =
+        STEP_DESC_ENTRY(wah_add1_at, sizeof(fuzzing_generic_wah_op_t)),
+
+    [WAH_OP_PAD32] = STEP_DESC_ENTRY(wah_pad32, sizeof(fuzzing_wah_id_t)),
+    [WAH_OP_NOT] = STEP_DESC_ENTRY(wah_not, sizeof(fuzzing_wah_id_t)),
+
+    [WAH_OP_ADD] = STEP_DESC_ENTRY(wah_add, sizeof(fuzzing_add_wah_op_t)),
+
+    [WAH_OP_AND] =
+        STEP_DESC_ENTRY(wah_and, sizeof(fuzzing_multiple_wah_op_t)),
+    [WAH_OP_AND_NOT] =
+        STEP_DESC_ENTRY(wah_and_not, sizeof(fuzzing_multiple_wah_op_t)),
+    [WAH_OP_NOT_AND] =
+        STEP_DESC_ENTRY(wah_not_and, sizeof(fuzzing_multiple_wah_op_t)),
+    [WAH_OP_OR] = STEP_DESC_ENTRY(wah_or, sizeof(fuzzing_multiple_wah_op_t)),
+
+    [WAH_OP_MEM_FOOTPRINT] =
+        STEP_DESC_ENTRY(wah_memory_footprint, sizeof(fuzzing_wah_id_t)),
+    [WAH_OP_DUP] = STEP_DESC_ENTRY(wah_dup, sizeof(fuzzing_wah_id_t)),
+    [WAH_OP_GET] = STEP_DESC_ENTRY(wah_get, sizeof(fuzzing_generic_wah_op_t)),
+
+    [WAH_OP_CHECK_PARSER] =
+        STEP_DESC_ENTRY(wah_check_parser, sizeof(fuzzing_generic_wah_op_t)),
+};
+
+#  undef STEP_DESC_ENTRY
+
+/* }}} */
+/* {{{ Fuzzing entry point */
+
+#  if FUZZING_SIZE_COUNT_POS == 8
+#    define get_unaligned_count_pos get_unaligned_cpu64
+#  elif FUZZING_SIZE_COUNT_POS == 4
+#    define get_unaligned_count_pos get_unaligned_cpu32
+#  else
+#    error "wrong size provided for FUZZING_SIZE_COUNT_POS"
+#  endif
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t sz);
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t sz)
+{
+    static bool init = false;
+    size_t processed = 0;
+    qv_t(wah) wah_vec __attr_cleanup__(wah_vec_wipe);
+
+    if (unlikely(!init)) {
+#  ifdef __fuzzing_log__
+        logger_set_level(LSTR(""), LOG_TRACE, LOG_RECURSIVE);
+#  else
+        logger_set_level(LSTR(""), LOG_EMERG, LOG_RECURSIVE | LOG_SILENT);
+#  endif
+        wah_set_check_normalized(true);
+        init = true;
+    }
+
+    qv_inita(&wah_vec, MAX_WAH_ENTRIES);
+
+    /* For each chunk representing a fuzzing blob:
+     * 1. Get the associated data and generate the associated instruction.
+     *    On failure (-1), blob is considered as invalid and exit of function
+     *    is triggered.
+     * 2. Run wah API associated with the operation.
+     * */
+    while (processed < sz) {
+        wahstress_instr_t instr = {
+            .wah_id = -1,
+            .wah_id2 = -1,
+            .count = 0,
+            .data = NULL,
+        };
+        fuzzing_wah_op_t *fuzz_blob = (fuzzing_wah_op_t *)&data[processed];
+        wah_op_t op_id = fuzz_blob->op_id;
+        const wahstress_op_desc_t *desc;
+        size_t add_data_sz = 0;
+
+        /* At least one byte remaining. Read the operation to perform if
+         * valid and enough bytes to read. */
+        THROW_ERR_IF(op_id >= WAH_OP_MAX_CASES);
+        desc = &g_list_ops[op_id];
+        THROW_ERR_IF(processed + desc->op_sz > sz);
+
+        switch (op_id) {
+        case WAH_OP_NEW:
+            /* Nothing to do */
+            break;
+
+        case WAH_OP_ADD0S:
+        case WAH_OP_ADD1S:
+        case WAH_OP_ADD1_AT:
+        case WAH_OP_GET:
+        case WAH_OP_CHECK_PARSER:
+            instr.wah_id = fuzz_blob->single_op.wah_id;
+            /* Take count or pos, doesn't matter here with the union. */
+            instr.pos = get_unaligned_count_pos(fuzz_blob->single_op.pos);
+            break;
+
+        case WAH_OP_NOT:
+        case WAH_OP_PAD32:
+        case WAH_OP_DUP:
+        case WAH_OP_MEM_FOOTPRINT:
+            instr.wah_id = fuzz_blob->id_only_op;
+            break;
+
+        case WAH_OP_ADD:
+            /* Get the number of bits available in data, and make sure they
+             * are all available in blob before processing. */
+            instr.wah_id = fuzz_blob->add_op.generic.wah_id;
+            instr.count =
+                get_unaligned_count_pos(fuzz_blob->add_op.generic.count);
+            if (likely(instr.count > 0)) {
+                /* Round up to a number of bytes. DIV_ROUND_UP() adds 7
+                 * first, which wraps on a count near the top of its
+                 * width. That count is what this tool looks for. */
+                add_data_sz = ((instr.count - 1) / 8) + 1;
+            }
+            THROW_ERR_IF(processed + desc->op_sz + add_data_sz > sz);
+
+            instr.data = fuzz_blob->add_op.data;
+            break;
+
+        case WAH_OP_AND:
+        case WAH_OP_AND_NOT:
+        case WAH_OP_NOT_AND:
+        case WAH_OP_OR:
+            instr.wah_id = fuzz_blob->mul_op.wah_id1;
+            instr.wah_id2 = fuzz_blob->mul_op.wah_id2;
+            break;
+
+        case WAH_OP_MAX_CASES:
+            /* Rejected by the guard above. Listed so that the compiler
+             * rejects a new operation which nothing decodes. */
+            assert(0);
+            return -1;
+        }
+
+        log_op(
+            "%s (wah=%d, wah2=%d, arg=%ju)", desc->name, instr.wah_id,
+            instr.wah_id2, (uintmax_t)instr.count
+        );
+        RETHROW(desc->run_op(&wah_vec, &instr));
+
+        /* Move to next blob. */
+        processed += desc->op_sz + add_data_sz;
+    }
+
+    /* Return if this corpus can be accepted as a valid corpus (0) or is
+     * totally invalid for processing (-1). Values other than 0 and -1 are
+     * reserved for future use. */
+    return 0;
+}
+
+/* }}} */
+/* }}} */
+/* {{{ wahstress entry point */
+
+#else /* ! __fuzzing__ */
+
+int main(int argc, char **argv)
+{
+    const char *arg0 = NEXTARG(argc, argv);
+
+    printf(
+        "\n%s is only available for fuzzing operations (with P=fuzzing or "
+        "similar)\n\n",
+        arg0
+    );
+    return 1;
+}
+
+#endif /* ! __fuzzing__ */
+
+/* }}} */

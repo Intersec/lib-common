@@ -3,6 +3,7 @@
 /benches
 /mem-bench
 /qpsstress
+/wahstress
 /threaded-operations-bench
 /container-bench
 /ztst-qps-bitmap-bench
