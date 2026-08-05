@@ -2843,9 +2843,13 @@ void __ic_bpack(ic_msg_t *msg, const iop_struct_t *st, const void *arg)
         SB_1k(sb);
 
         sb_addf(
-            &sb, "[msg:%p/slot:%x]; packed %*pM: ", msg, msg->slot,
+            &sb, "[msg:%p/slot:%x]; packed %*pM", msg, msg->slot,
             LSTR_FMT_ARG(st->fullname)
         );
+        if (msg->rpc) {
+            sb_addf(&sb, " (RPC %*pM)", LSTR_FMT_ARG(msg->rpc->name));
+        }
+        sb_adds(&sb, ": ");
         iop_sb_jpack(&sb, st, arg, IOP_JPACK_SHORTEN_DATA);
         logger_trace(&_G.tracing_logger, 1, "%*pM", SB_FMT_ARG(&sb));
     }
