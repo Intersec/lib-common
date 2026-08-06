@@ -620,6 +620,48 @@ Z_GROUP_EXPORT(iop_rpc) {
         el_loop_timeout(0);
     } Z_TEST_END;
 
+    Z_TEST(ic_local_async_force_pack) {
+        /* A query that the caller already had packed must not be packed a
+         * second time when it is sent on a local async IChannel: the second
+         * packing would leak the packed buffer and read the packed bytes as
+         * if they were the arguments.
+         */
+        ichannel_t ic;
+        qm_t(ic_cbs) impl = QM_INIT(ic_cbs, impl);
+        IOP_RPC_T(core__core, log, set_root_level, args)
+        arg = {
+            .level = 1,
+        };
+        ic_msg_t *msg;
+
+        ic_register(&impl, core__core, log, set_root_level);
+
+        ic_init(&ic);
+        ic.iop_env = _G.iop_env;
+        ic_set_local(&ic, true);
+        ic.impl = &impl;
+
+        g_result_init();
+        msg = ic_msg(ctx_t, .u = 0xabcdef);
+        msg->force_pack = true;
+        ic_query2_p(&ic, msg, core__core, log, set_root_level, &arg);
+
+        /* The first flush executes the query, the second one its reply. */
+        el_loop_timeout(0);
+        el_loop_timeout(0);
+
+        Z_ASSERT_EQ(
+            _G.status, (ic_status__t)IC_MSG_OK, "rpc returned bad status"
+        );
+        Z_ASSERT_EQ(_G.level, 1, "arguments corrupted by a second packing");
+        Z_ASSERT_EQ(_G.ctx.u, 0xabcdefU, "rpc returned bad msg priv");
+        Z_ASSERT_EQ(arg.level, 1, "arg not preserved");
+
+        ic_wipe(&ic);
+        qm_wipe(ic_cbs, &impl);
+        el_loop_timeout(0);
+    } Z_TEST_END;
+
     Z_TEST(ic_blk_cb_abort_no_ic) {
         /* A query carrying a block callback can be aborted before ever
          * being sent, e.g. when no connection is available: the caller
