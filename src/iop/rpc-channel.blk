@@ -2711,8 +2711,11 @@ ic_query_local_async_flags(ichannel_t *ic, ic_msg_t *msg, uint32_t flags)
 {
     thr_assert_is_main_thread();
 
-    __ic_bpack(msg, msg->rpc->args, msg->data);
-    msg->force_pack = true;
+    /* Prevent double-pack. */
+    if (!msg->force_pack) {
+        __ic_bpack(msg, msg->rpc->args, msg->data);
+        msg->force_pack = true;
+    }
 
     /* flags are not supported in local async mode for the moment. */
     assert(!flags);
