@@ -31,6 +31,13 @@
 #  endif
 #endif
 
+/** Maximum size of the input of sb_add_compressed().
+ *
+ * The function compresses the whole input in memory. A larger input is a
+ * programming error: compress it in a stream instead.
+ */
+#define SB_ADD_COMPRESSED_MAX (100U << 20)
+
 /** Add compressed data in the string buffer.
  *
  * Takes the chunk of data pointed by @p data and @p dlen and add it
@@ -42,16 +49,28 @@
  * @param level   compression level
  * @param do_gzip if true compresses using 'gzip', else use 'deflate'
  *
- * @return amount of data written in the stream or a negative zlib error in
- * case of error.
+ * @return the number of bytes added to @p out, or a negative zlib error:
+ * Z_BUF_ERROR if @p dlen is above SB_ADD_COMPRESSED_MAX, or if @p out
+ * cannot hold the compressed data. On error, @p out is left unchanged.
  */
 ssize_t sb_add_compressed(
     sb_t *nonnull out, const void *nonnull data, size_t dlen, int level,
     bool do_gzip
 );
 
-#define ob_add_compressed(ob, data, dlen, level, do_gzip)                    \
-    OB_WRAP(sb_add_compressed, ob, data, dlen, level, do_gzip)
+/** Add compressed data to an outbuf: see sb_add_compressed(). */
+static inline ssize_t ob_add_compressed(
+    outbuf_t *nonnull ob, const void *nonnull data, size_t dlen, int level,
+    bool do_gzip
+)
+{
+    int oldlen;
+    sb_t *out = outbuf_sb_start(ob, &oldlen);
+    ssize_t res = sb_add_compressed(out, data, dlen, level, do_gzip);
+
+    outbuf_sb_end(ob, oldlen);
+    return res;
+}
 
 /** Add uncompressed data to a string buffer.
  *

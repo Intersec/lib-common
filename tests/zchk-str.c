@@ -3780,6 +3780,52 @@ Z_GROUP_EXPORT(zlib) {
             Z_BUF_ERROR
         );
     } Z_TEST_END;
+
+    Z_TEST(sb_add_compressed_large, "input above SB_ADD_COMPRESSED_MAX") {
+        /* The pages of an anonymous mapping that are only read all map the
+         * zero page: this input takes almost no memory. */
+        size_t len = SB_ADD_COMPRESSED_MAX + 1;
+        const char *data;
+        ssize_t res;
+        SB_1k(zipped);
+
+        data = mmap(
+            NULL, len, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
+            -1, 0
+        );
+        Z_ASSERT(data != MAP_FAILED);
+        sb_adds(&zipped, "prefix");
+        res = sb_add_compressed(&zipped, data, len, Z_BEST_SPEED, false);
+        Z_ASSERT_EQ(res, Z_BUF_ERROR);
+        Z_ASSERT_LSTREQUAL(LSTR_SB_V(&zipped), LSTR("prefix"));
+        res = sb_add_compressed(&zipped, data, len - 1, Z_BEST_SPEED, false);
+        munmap((void *)data, len);
+        Z_ASSERT_N(res);
+    } Z_TEST_END;
+
+    Z_TEST(sb_add_compressed_max, "output above MEM_ALLOC_MAX") {
+        int len = MEM_ALLOC_MAX - 1 - 100;
+        char data[1024];
+        SB_1k(out);
+
+        for (int i = 0; i < countof(data); i++) {
+            data[i] = rand();
+        }
+
+        /* Allocate the largest buffer first, so that no realloc copies it.
+         * Only the end of the buffer is written: it takes almost no memory.
+         * The buffer has only 100 free bytes, and random data does not
+         * compress. */
+        sb_grow(&out, MEM_ALLOC_MAX - 1);
+        sb_growlen(&out, len);
+        Z_ASSERT_EQ(
+            sb_add_compressed(
+                &out, data, sizeof(data), Z_BEST_COMPRESSION, false
+            ),
+            Z_BUF_ERROR
+        );
+        Z_ASSERT_EQ(out.len, len);
+    } Z_TEST_END;
 } Z_GROUP_END;
 
 /* }}} */

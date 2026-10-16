@@ -29,31 +29,42 @@ ssize_t sb_add_compressed(
         .avail_in = dlen,
     };
 
+    if (dlen > SB_ADD_COMPRESSED_MAX) {
+        return Z_BUF_ERROR;
+    }
+
     RETHROW(deflateInit2(
         &stream, level, Z_DEFLATED, MAX_WBITS + (do_gzip ? 16 : 0),
         MAX_MEM_LEVEL, Z_DEFAULT_STRATEGY
     ));
 
     for (;;) {
+        /* An allocation larger than MEM_ALLOC_MAX aborts: the output can only
+         * use the room below it, with one byte for the trailing zero. */
+        size_t room = MEM_ALLOC_MAX - 1 - out->len;
+
+        if (!room) {
+            err = Z_BUF_ERROR;
+            break;
+        }
         stream.next_out =
-            (Bytef *)sb_grow(out, MAX(stream.avail_in / 2, 128));
+            (Bytef *)sb_grow(out, MIN(MAX(stream.avail_in / 2, 128), room));
         stream.avail_out = sb_avail(out);
 
-        switch ((err = deflate(&stream, Z_FINISH))) {
-        case Z_STREAM_END:
-            __sb_fixlen(out, orig.len + stream.total_out);
+        err = deflate(&stream, Z_FINISH);
+        __sb_fixlen(out, orig.len + stream.total_out);
+        if (err == Z_STREAM_END) {
             IGNORE(deflateEnd(&stream));
             return out->len - orig.len;
-        case Z_OK:
-            /* Compression OK, but not finished, must allocate more space */
-            __sb_fixlen(out, orig.len + stream.total_out);
+        }
+        if (err != Z_OK) {
             break;
-        default:
-            __sb_rewind_adds(out, &orig);
-            deflateEnd(&stream);
-            return err;
         }
     }
+
+    __sb_rewind_adds(out, &orig);
+    IGNORE(deflateEnd(&stream));
+    return err;
 }
 
 ssize_t sb_add_uncompressed(

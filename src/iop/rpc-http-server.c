@@ -631,9 +631,15 @@ void __ichttp_reply(
         } else {
             ichttp_serialize_soap(&buf, iq, cmd, st, v);
         }
-        sb_add_compressed(
-            out, buf.data, buf.len, Z_BEST_COMPRESSION, is_gzip
-        );
+        if (sb_add_compressed(
+                out, buf.data, buf.len, Z_BEST_COMPRESSION, is_gzip
+            ) < 0)
+        {
+            e_error(
+                "cannot compress the reply of `%*pM` (%'d bytes)",
+                LSTR_FMT_ARG(iq->cbe->name), buf.len
+            );
+        }
     } else if (iq->json) {
         iop_jpack(st, v, iop_sb_write, out, tcb->jpack_flags);
         iq->iop_answered = true;
