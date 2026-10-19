@@ -1731,6 +1731,8 @@ static bool vec_is_sorted(const qv_t(u32) *vec)
     return true;
 }
 
+static qv_t(u32) z_qv_primes_g = QV_INIT_STATIC(u32, 2, 3, 5, 7);
+
 Z_GROUP_EXPORT(qvector) {
     Z_TEST(qv_for_each) {
         t_scope;
@@ -2095,6 +2097,20 @@ Z_GROUP_EXPORT(qvector) {
         qv_init_static_tab(&vec2, &vec);
         Z_ASSERT(vec2.tab == vec.tab);
         Z_ASSERT(vec2.len == vec.len);
+    } Z_TEST_END;
+
+    Z_TEST(qv_init_static_values) {
+        qv_t(cstr) strs = QV_INIT_STATIC(cstr, "a", "b");
+
+        Z_ASSERT_EQ(z_qv_primes_g.len, 4);
+        Z_ASSERT_EQ(z_qv_primes_g.size, 4);
+        Z_ASSERT_EQ(z_qv_primes_g.tab[3], 7U);
+        Z_ASSERT_EQ(strs.len, 2);
+        Z_ASSERT_STREQUAL(strs.tab[1], "b");
+
+        /* The vector does not own the values. */
+        qv_wipe(&strs);
+        Z_ASSERT_EQ(strs.len, 0);
     } Z_TEST_END;
 
     Z_TEST(qv_deep_uniq) {

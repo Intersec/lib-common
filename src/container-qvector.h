@@ -215,6 +215,29 @@ static inline void *nonnull qvector_splice(
 
 #define QV_INIT() {.qv = STRUCT_QVECTOR_INIT()}
 
+#define __QV_STATIC_TAB(n, ...) ((__qv_val_t(n)[]){__VA_ARGS__})
+
+/** Initializer of a vector on the values given as macro arguments.
+ *
+ * The values are in a compound literal, and the vector does not own them.
+ * At file scope, the compound literal has static storage. In a function, it
+ * lives until the end of the block: a static vector must be at file scope.
+ *
+ * Do not grow this vector. If it grows, it moves its values to the heap, and
+ * then needs qv_wipe().
+ *
+ * \code
+ * static qv_t(u32) primes_g = QV_INIT_STATIC(u32, 2, 3, 5, 7);
+ * \endcode
+ */
+#define QV_INIT_STATIC(n, ...)                                               \
+    {                                                                        \
+        .tab = __QV_STATIC_TAB(n, __VA_ARGS__),                              \
+        .mp = &mem_pool_static,                                              \
+        .len = countof(__QV_STATIC_TAB(n, __VA_ARGS__)),                     \
+        .size = countof(__QV_STATIC_TAB(n, __VA_ARGS__)),                    \
+    }
+
 #ifdef __has_blocks
 #  define __QVECTOR_BASE_BLOCKS(pfx, cval_t, val_t)                          \
       CORE_CMP_TYPE(pfx, val_t);                                             \
@@ -323,6 +346,7 @@ static inline void *nonnull qvector_splice(
     qvector_funcs_t(n, val_t);
 
 #define qv_t(n) qv_##n##_t
+#define __qv_val_t(n) __qv_typeof((qv_t(n) *)NULL)
 #define __qv_typeof(vec) typeof((vec)->tab[0])
 #define __qv_sz(vec) sizeof((vec)->tab[0])
 #define __qv_align(vec) alignof((vec)->tab[0])
