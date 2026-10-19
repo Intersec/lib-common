@@ -279,6 +279,22 @@ static void z_wait_connect(ichannel_t *ic_client, time_t start_ts)
     }
 }
 
+/* Run the event loop until \p cond is true, for 2 seconds at most. */
+static void z_wait_until(bool (^cond)(void))
+{
+    for (time_t start = lp_getsec(); !cond() && lp_getsec() - start <= 2;) {
+        el_loop_timeout(100);
+    }
+}
+
+/* Wait until *ic exists and is connected, for 2 seconds at most. */
+static void z_wait_is_connected(ichannel_t *const *ic)
+{
+    z_wait_until(^bool(void) {
+        return *ic && (*ic)->is_connected;
+    });
+}
+
 static int
 z_connect_ics_and_wait(ichannel_t *ic_client, const sockunion_t *su)
 {
@@ -290,6 +306,44 @@ z_connect_ics_and_wait(ichannel_t *ic_client, const sockunion_t *su)
 
     ic_delete(&_G.ic_spawned);
     z_wait_connect(ic_client, start_ts);
+    Z_ASSERT_P(_G.ic_spawned);
+
+    Z_HELPER_END;
+}
+
+/* Connect a raw socket to an IChannel server, and send it a version message
+ * with \p payload after the version and the flags. Wait until the server
+ * accepts or refuses the connection. The raw socket cannot do TLS, so TLS is
+ * disabled during the handshake. */
+static int z_raw_version_peer(
+    const sockunion_t *su, uint16_t version, uint16_t flags, lstr_t payload,
+    int *fd
+)
+{
+    SB_1k(msg);
+    bool tls_disabled = ic_set_tls_disabled(true);
+
+    defer({ ic_set_tls_disabled(tls_disabled); });
+
+    *fd = connectx(-1, su, 1, SOCK_STREAM, IPPROTO_TCP, 0);
+    Z_ASSERT_N(*fd);
+
+    /* The header of a version message, as on the wire: the slot of the
+     * version stream control, then the stream-control command. */
+    sb_add_le32(&msg, 3);
+    sb_add_le32(&msg, 0x80000000U);
+    sb_add_le32(&msg, 4 + payload.len);
+    sb_add_le16(&msg, version);
+    sb_add_le16(&msg, flags);
+    sb_add_lstr(&msg, payload);
+    Z_ASSERT_EQ(write(*fd, msg.data, msg.len), msg.len);
+
+    /* A refused channel loses its event handler. */
+    ic_delete(&_G.ic_spawned);
+    z_wait_until(^bool(void) {
+        return _G.ic_spawned &&
+               (_G.ic_spawned->is_connected || !_G.ic_spawned->elh);
+    });
     Z_ASSERT_P(_G.ic_spawned);
 
     Z_HELPER_END;
@@ -627,6 +681,7 @@ Z_GROUP_EXPORT(iop_rpc) {
         el_t server_ev;
         ichannel_t ic_client;
         int port;
+        int raw_fd;
         sockunion_t su = {
             .sin = {
                 .sin_family = AF_INET,
@@ -654,8 +709,33 @@ Z_GROUP_EXPORT(iop_rpc) {
         Z_ASSERT(ic_client.is_connected);
         Z_ASSERT_EQ(_G.last_user_version, 0xdeadbeef);
 
+        /* Both sides keep the user version of their peer, until the
+         * disconnection. */
+        Z_ASSERT_EQ(ic_client.peer_user_version, 0xdeadbeef);
+        Z_ASSERT_EQ(_G.ic_spawned->peer_user_version, 0xdeadbeef);
+        ic_disconnect(&ic_client);
+        Z_ASSERT_EQ(ic_client.peer_user_version, 0U);
+
         ic_wipe(&ic_client);
         ic_delete(&_G.ic_spawned);
+
+        /* A peer of another build announces its own user version. */
+        Z_HELPER_RUN(z_raw_version_peer(
+            &su, 1, IC_SC_VERSION_UV, LSTR_IMMED_V("\x01\x02\x03\x04"),
+            &raw_fd
+        ));
+        Z_ASSERT(_G.ic_spawned->is_connected);
+        Z_ASSERT_EQ(_G.ic_spawned->peer_version, 1);
+        Z_ASSERT_EQ(_G.ic_spawned->peer_user_version, 0x04030201U);
+        ic_delete(&_G.ic_spawned);
+        p_close(&raw_fd);
+
+        /* A peer that announces no user version. */
+        Z_HELPER_RUN(z_raw_version_peer(&su, 1, 0, LSTR_EMPTY_V, &raw_fd));
+        Z_ASSERT(_G.ic_spawned->is_connected);
+        Z_ASSERT_EQ(_G.ic_spawned->peer_user_version, 0U);
+        ic_delete(&_G.ic_spawned);
+        p_close(&raw_fd);
 
         /* Now test to establish a connection between 2 ICs with incompatible
          * versions. */
@@ -677,6 +757,52 @@ Z_GROUP_EXPORT(iop_rpc) {
         ic_wipe(&ic_client);
         ic_delete(&_G.ic_spawned);
         el_unregister(&server_ev);
+
+        /* The spawned sides of a Unix socket skip the handshake: each side
+         * assumes that its peer has our user version. */
+        {
+            int sv[2];
+            ichannel_t *ic1 = ic_new();
+            ichannel_t *ic2 = ic_new();
+
+            ic1->iop_env = ic2->iop_env = _G.iop_env;
+            ic1->on_event = ic2->on_event = dummy_on_event;
+            Z_ASSERT_N(
+                socketpairx(AF_UNIX, SOCK_SEQPACKET, 0, O_NONBLOCK, sv)
+            );
+            ic_spawn(ic1, sv[0], NULL);
+            ic_spawn(ic2, sv[1], NULL);
+            Z_ASSERT(ic1->is_connected);
+            Z_ASSERT_EQ(ic1->peer_user_version, 0xdeadbeef);
+            Z_ASSERT_EQ(ic2->peer_user_version, 0xdeadbeef);
+            ic_delete(&ic1);
+            ic_delete(&ic2);
+        }
+
+        /* The side that connects to a Unix socket reads no version from the
+         * spawned side, and also takes our user version. */
+        {
+            sockunion_t unix_su = {.sunix = {.sun_family = AF_UNIX}};
+            ichannel_t *ic_client_p = &ic_client;
+
+            snprintf(
+                unix_su.sunix.sun_path + 1,
+                sizeof(unix_su.sunix.sun_path) - 1, "zchk-iop-rpc-%d",
+                getpid()
+            );
+            server_ev =
+                ic_listento(&unix_su, SOCK_SEQPACKET, 0, &z_ic_on_accept);
+            Z_ASSERT_P(server_ev);
+            Z_HELPER_RUN(z_connect_ics_and_wait(&ic_client, &unix_su));
+            /* A Unix client is ready before the end of its handshake. */
+            z_wait_is_connected(&ic_client_p);
+            Z_ASSERT(ic_client.is_connected);
+            Z_ASSERT_EQ(ic_client.peer_user_version, 0xdeadbeef);
+            Z_ASSERT_EQ(_G.ic_spawned->peer_user_version, 0xdeadbeef);
+            ic_wipe(&ic_client);
+            ic_delete(&_G.ic_spawned);
+            el_unregister(&server_ev);
+        }
     } Z_TEST_END;
 
     Z_TEST(ic_async_addr_resolution, "iop-rpc: async addr and connect") {

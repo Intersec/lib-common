@@ -2368,6 +2368,7 @@ void ic_disconnect(ichannel_t *ic)
         ic->fd_overflow = false;
         ic->iov_total_len = 0;
         ic->pending = 0;
+        ic->peer_user_version = 0;
         sb_reset(&ic->rbuf);
     }
 }
@@ -3168,6 +3169,13 @@ ichannel_t *ic_init(ichannel_t *ic)
 
 static int ic_mark_connected(ichannel_t *ic, int fd)
 {
+    if (ic->is_unix) {
+        /* On a Unix socket, the spawned side skips the handshake, so neither
+         * side reads the user version of its peer. The peer runs on the same
+         * host: assume that it runs our build. */
+        ic->peer_user_version =
+            iop_env_get_ic_user_version(ic->iop_env).current_version;
+    }
     ic->queuable = true;
     el_fd_set_hook(ic->elh, ic_event);
     ic->is_connected = true;
@@ -3359,6 +3367,7 @@ again_blocking:
     } else {
         ic->peer_version = 0;
     }
+    ic->peer_user_version = user_version;
 
     /* Check for custom user version compatibility. */
     user_version_check_cb = user_version_cfg.check_cb;

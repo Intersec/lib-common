@@ -559,6 +559,9 @@ typedef struct ic_cb_entry_t {
 qm_k32_t(ic_cbs, ic_cb_entry_t);
 extern qm_t(ic_cbs) const ic_no_impl;
 
+/* This structure is big and used a lot: place each new field so that it
+ * adds no padding hole.
+ */
 struct ichannel_t {
     /* {{{ User defined attributes */
 
@@ -617,6 +620,20 @@ struct ichannel_t {
      * ensures the process can eventually stop if the address resolution
      * cannot be achieved. */
     int addr_fail_log_level;
+
+    /** User version announced by the remote peer in the handshake.
+     *
+     * 0 when the peer announced none. Set before IC_EVT_CONNECTED, and reset
+     * to 0 after IC_EVT_DISCONNECTED.
+     *
+     * On a Unix socket, the peer does not announce it: this is our own user
+     * version (\ref ic_user_version_t). The peer runs on the same host, so it
+     * is assumed to run our build. If two builds run on the same host, this
+     * assumption can be false.
+     *
+     * A local IChannel has no handshake: this is always 0.
+     */
+    uint32_t peer_user_version;
 
     /** Context linked to an address resolution currently in progress. */
     dns_resolv_ctx_t *nullable dns_ctx;
