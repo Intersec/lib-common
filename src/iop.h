@@ -56,6 +56,26 @@ typedef enum iop_wire_type_t {
  */
 typedef bool(ic_user_version_check_f)(uint32_t user_version);
 
+/** Maximum number of extra user versions, \see ic_user_version_t.
+ *
+ * Any process that can connect sends its version message, before TLS, and
+ * the IChannel keeps the extra user versions of its peer for the whole
+ * connection. This maximum bounds the version message of a peer of our
+ * protocol version or older. For any peer, even a faulty or malicious one,
+ * it bounds the memory that the extra user versions take in the IChannel:
+ * the 16-bit count alone allows 256 KiB per connection.
+ *
+ * 8 leaves room: an application announces one value per line of versions,
+ * for example one level for each major version still in development.
+ *
+ * It is a limit of the IChannel protocol: the handshake refuses a peer that
+ * announces more, whatever its protocol version, because the handshake does
+ * not bound the size of a version message from a newer peer. If a later
+ * build raises this maximum and announces more values, the current builds
+ * refuse its connections.
+ */
+#define IC_USER_VERSIONS_EXTRA_MAX 8
+
 /** IC user version. */
 typedef struct ic_user_version_t {
     /** The current user version.
@@ -74,6 +94,19 @@ typedef struct ic_user_version_t {
      * with the user_version set to 0.
      */
     ic_user_version_check_f *nullable check_cb;
+
+    /** Extra user versions, announced after the current one.
+     *
+     * Information for the peers: the handshake never checks them. An
+     * application with several independent lines of versions announces one
+     * value per line. More than IC_USER_VERSIONS_EXTRA_MAX values is a
+     * programming error: the IOP environment keeps the first
+     * IC_USER_VERSIONS_EXTRA_MAX values.
+     *
+     * The IOP environment keeps this vector as is, without a copy of its
+     * values: they must live as long as the environment.
+     */
+    qv_t(u32) extra_versions;
 } ic_user_version_t;
 
 /* }}} */

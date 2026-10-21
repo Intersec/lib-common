@@ -2369,6 +2369,7 @@ void ic_disconnect(ichannel_t *ic)
         ic->iov_total_len = 0;
         ic->pending = 0;
         ic->peer_user_version = 0;
+        qv_clear(&ic->peer_extra_versions);
         sb_reset(&ic->rbuf);
     }
 }
@@ -2396,6 +2397,7 @@ void ic_wipe(ichannel_t *ic)
         IC_CALL_CB(ic, ic->on_wipe, ic);
     }
     qm_wipe(ic_msg, &ic->queries);
+    qv_wipe(&ic->peer_extra_versions);
 #ifdef IC_DEBUG_REPLIES
     qh_init(ic_replies, &ic->dbg_replies);
 #endif
@@ -3111,6 +3113,7 @@ static int ic_version_write(ichannel_t *ic, int fd)
     ic_user_version_t user_version_cfg =
         iop_env_get_ic_user_version(ic->iop_env);
     uint32_t user_version = user_version_cfg.current_version;
+    const qv_t(u32) *extra_versions = &user_version_cfg.extra_versions;
 
     if (ic_is_tls_enabled(ic)) {
         flags |= IC_SC_VERSION_TLS;
@@ -3118,6 +3121,12 @@ static int ic_version_write(ichannel_t *ic, int fd)
     if (user_version) {
         flags |= IC_SC_VERSION_UV;
         dlen += 4;
+    }
+    /* A Unix peer takes our extra versions without reading them, and a
+     * spawned Unix peer of protocol version 1 refuses a longer message. */
+    if (extra_versions->len && !ic->is_unix) {
+        flags |= IC_SC_VERSION_UVX;
+        dlen += 2 + 4 * extra_versions->len;
     }
 
     p = put_unaligned_le32(p, IC_SC_VERSION);
@@ -3127,6 +3136,12 @@ static int ic_version_write(ichannel_t *ic, int fd)
     p = put_unaligned_le16(p, flags);
     if (user_version) {
         p = put_unaligned_le32(p, user_version);
+    }
+    if (flags & IC_SC_VERSION_UVX) {
+        p = put_unaligned_le16(p, extra_versions->len);
+        tab_for_each_entry(extra_version, extra_versions) {
+            p = put_unaligned_le32(p, extra_version);
+        }
     }
     return (write(fd, buffer, dlen) != dlen) ? -1 : 0;
 }
@@ -3171,10 +3186,13 @@ static int ic_mark_connected(ichannel_t *ic, int fd)
 {
     if (ic->is_unix) {
         /* On a Unix socket, the spawned side skips the handshake, so neither
-         * side reads the user version of its peer. The peer runs on the same
-         * host: assume that it runs our build. */
-        ic->peer_user_version =
-            iop_env_get_ic_user_version(ic->iop_env).current_version;
+         * side reads the user versions of its peer. The peer runs on the
+         * same host: assume that it runs our build. */
+        ic_user_version_t user_version_cfg =
+            iop_env_get_ic_user_version(ic->iop_env);
+
+        ic->peer_user_version = user_version_cfg.current_version;
+        qv_copy(&ic->peer_extra_versions, &user_version_cfg.extra_versions);
     }
     ic->queuable = true;
     el_fd_set_hook(ic->elh, ic_event);
@@ -3265,6 +3283,24 @@ static int ic_tls_handshake(el_t ev, int fd, short events, data_t priv)
 error:
     ic_mark_disconnected(ic);
     return -1;
+}
+
+/* Read the extra user versions of a version message: a count, then the
+ * values. A peer that announces more than IC_USER_VERSIONS_EXTRA_MAX values
+ * is refused, whatever its protocol version.
+ */
+static int ic_read_extra_versions(pstream_t *ps, qv_t(u32) *extra_versions)
+{
+    uint16_t count;
+
+    RETHROW(ps_get_le16(ps, &count));
+    THROW_ERR_IF(count > IC_USER_VERSIONS_EXTRA_MAX);
+    THROW_ERR_UNLESS(ps_has(ps, 4 * count));
+    qv_grow(extra_versions, count);
+    for (int i = 0; i < count; i++) {
+        qv_append(extra_versions, __ps_get_le32(ps));
+    }
+    return 0;
 }
 
 /* Blocking is assumed if ev == NULL. Returns -1 on error, 0 on success or on
@@ -3361,6 +3397,17 @@ again_blocking:
                 );
                 goto error;
             }
+        }
+        if (vflags & IC_SC_VERSION_UVX &&
+            ic_read_extra_versions(&ps, &ic->peer_extra_versions) < 0)
+        {
+            logger_error(
+                &_G.logger,
+                "invalid extra user versions in payload: missing,"
+                " or more than %d",
+                IC_USER_VERSIONS_EXTRA_MAX
+            );
+            goto error;
         }
         ic->peer_version = version;
         sb_skip(buf, IC_MSG_HDR_LEN + dlen);

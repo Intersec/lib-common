@@ -183,11 +183,15 @@
  * ├───────────────┴───────────────────────────────────────────────┤
  * │                           0x80000000                          │ = Command
  * ├───────────────────────────────────────────────────────────────┤
- * │                        Data length = 4 or 8                   │
- * ├───────────────────────────────┬─┬─┬───────────────────────────┤
- * │          Version = 1          │T│U│        Reserved           │ } 2x16LE
- * ├───────────────────────────────┴─┴─┴───────────────────────────┤
+ * │                        Data length                            │
+ * ├───────────────────────────────┬─┬─┬─┬─────────────────────────┤
+ * │          Version = 2          │T│U│X│       Reserved          │ } 2x16LE
+ * ├───────────────────────────────┴─┴─┴─┴─────────────────────────┤
  * │          User version (if flag U is set)                      │ } 32LE
+ * ├───────────────────────────────┬───────────────────────────────┤
+ * │  Count (if flag X is set)     │                               │ } 16LE
+ * ├───────────────────────────────┴───────────────────────────────┤
+ * │          Extra user versions (Count times, if flag X is set)  │ } 32LE
  * └───────────────────────────────────────────────────────────────┘
  *
  * This MUST be the very first message sent by both the server and the
@@ -206,11 +210,24 @@
  *
  *     U             Indicates that a User version field is present.
  *
+ *     X             Indicates that extra user versions are present, from
+ *                   version 2.
+ *
  *     Reserved      MUST be set to 0, reserved for future use.
  *
  *     User version  Optional version provided by the user for higher level
  *                   compatibility check. This field is present when the flag
- *                   U is set and Data length equals 8.
+ *                   U is set.
+ *
+ *     Count         Number of extra user versions, at most
+ *                   IC_USER_VERSIONS_EXTRA_MAX. The handshake refuses a peer
+ *                   that announces more, whatever its version.
+ *
+ *     Extra user    Optional versions provided by the user, information for
+ *     versions      the application only: the handshake does not check them.
+ *                   They follow the count with no padding. A Unix client
+ *                   does not send them. A version-1 peer skips them, as it
+ *                   skips any payload of a newer peer that it does not know.
  *
  * 2  IChannel connection establishment
  * ====================================
@@ -315,13 +332,18 @@ typedef enum ic_event_t {
     IC_EVT_NOACT,
 } ic_event_t;
 
-#  define IC_VERSION 1
+/* Version 2 adds the extra user versions to the version message. A peer
+ * refuses a version message with a payload longer than its
+ * IC_MSG_VERSION_DLEN_MAX, unless the message announces a newer version: a
+ * version-1 peer refuses a version-1 message with a payload longer than 8
+ * bytes. */
+#  define IC_VERSION 2
 
 #  define IC_MSG_HDR_LEN 12
 #  define IC_MSG_CMD_OFFSET 4
 #  define IC_MSG_DLEN_OFFSET 8
 #  define IC_MSG_VERSION_DLEN_MIN 4
-#  define IC_MSG_VERSION_DLEN_MAX 8
+#  define IC_MSG_VERSION_DLEN_MAX (8 + 2 + 4 * IC_USER_VERSIONS_EXTRA_MAX)
 #  define IC_PKT_MAX 65536
 
 #  define IC_ID_MAX BITMASK_LE(uint32_t, 30)
@@ -335,6 +357,7 @@ typedef enum ic_event_t {
 
 #  define IC_SC_VERSION_TLS (1U << 15)
 #  define IC_SC_VERSION_UV (1U << 14)
+#  define IC_SC_VERSION_UVX (1U << 13)
 
 #  define IC_PROXY_MAGIC_CB ((ic_msg_cb_f *)-1)
 
@@ -804,6 +827,17 @@ struct ichannel_t {
     /** Timeout to close the connection when there is no activity.
      */
     int wa_hard;
+
+    /** Extra user versions announced by the remote peer.
+     *
+     * Empty when the peer announced none, which includes each peer of
+     * protocol version 1. At most IC_USER_VERSIONS_EXTRA_MAX values: the
+     * handshake refuses a peer that announces more. Set and reset at the
+     * same time as \ref peer_user_version. On a Unix socket, our own extra
+     * user versions, with the same assumption. Always empty on a local
+     * IChannel.
+     */
+    qv_t(u32) peer_extra_versions;
 
     /** Protocol version of the remote peer.
      */

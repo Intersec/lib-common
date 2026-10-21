@@ -9,7 +9,7 @@ then describes the C API.
 
 == Part A — Protocol
 
-Current protocol version: *1* (`IC_VERSION`).
+Current protocol version: *2* (`IC_VERSION`).
 
 === Endianness and framing
 
@@ -112,25 +112,37 @@ The payload is non-empty only for `OK` and `EXN`.
 === Version handshake
 
 On *network sockets*, the very first message sent by both peers must be
-a Version stream-control message with a 2×16LE payload:
+a Version stream-control message. Its payload starts with two 16LE
+halfwords:
 
 ----
-|          Version = 1          |T|          Reserved           |
+|          Version = 2          |T|U|X|      Reserved           |
 ----
 
 `T` (bit 15 of the second halfword) requires TLS: if either peer sets
-it, both proceed to a TLS handshake (or close). If a peer's first
-message is not a Version message, that peer is version 0 and all
-version-1 features are disabled. Neither side may send anything else
-before having parsed the peer's version message.
+it, both proceed to a TLS handshake (or close). `U` (bit 14) announces a
+32LE user version after the two halfwords. The application checks this
+user version. From version 2, `X` (bit 13) announces the extra user
+versions after the user version, or after the two halfwords when `U` is
+not set: a 16LE count, then as many 32LE values, with no padding. They
+are information for the application only. A peer that announces more
+than 8 values is refused, whatever its version: the list comes before
+TLS, and the IChannel keeps it for the whole connection. A peer refuses
+a version message with a payload longer than it knows, unless the
+message announces a newer version. Then it skips the end that it does
+not know. So a version-1 peer skips the extra user versions of a
+version-2 peer, and refuses a version-1 message with a payload longer
+than 8 bytes. If a peer's first message is not a Version message, that
+peer is version 0 and all version-1 features are disabled. Neither side
+may send anything else before having parsed the peer's version message.
 
 On *Unix-domain sockets*, the handshake is skipped (same-host processes
 are assumed to run the same version). Both `SOCK_STREAM` and
 `SOCK_SEQPACKET` are usable; the latter allows file-descriptor passing.
 
-Extensibility rules: versions are strictly increasing and newer
-versions must not send messages older peers ignore; trailing payload
-data and Reserved fields are ignored, allowing extension.
+Extensibility rules: versions are strictly increasing and newer versions
+must not send messages older peers ignore; trailing payload data of a
+newer version and Reserved fields are ignored, allowing extension.
 
 [#ic-hdr]
 === The IC IOP header

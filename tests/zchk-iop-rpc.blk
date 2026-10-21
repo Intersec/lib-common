@@ -30,6 +30,11 @@ typedef struct ctx_t {
     uint32_t u;
 } ctx_t;
 
+/* The extra user versions of the tests. The IOP environment keeps this vector
+ * without a copy, so it must outlive every test. */
+static qv_t(u32) z_extra_versions_g =
+    QV_INIT_STATIC(u32, 2024000006, 2026000003);
+
 static struct {
     iop_env_t *iop_env;
     ichannel_t *ic_aux;
@@ -293,6 +298,17 @@ static void z_wait_is_connected(ichannel_t *const *ic)
     z_wait_until(^bool(void) {
         return *ic && (*ic)->is_connected;
     });
+}
+
+/* Check that \p ic has the user versions of the tests for its peer. */
+static int z_check_peer_versions(const ichannel_t *ic)
+{
+    Z_ASSERT_EQ(ic->peer_user_version, 0xdeadbeef);
+    Z_ASSERT_EQUAL(
+        ic->peer_extra_versions.tab, ic->peer_extra_versions.len,
+        z_extra_versions_g.tab, z_extra_versions_g.len
+    );
+    Z_HELPER_END;
 }
 
 static int
@@ -710,16 +726,19 @@ Z_GROUP_EXPORT(iop_rpc) {
         Z_ASSERT_EQ(_G.last_user_version, 0xdeadbeef);
 
         /* Both sides keep the user version of their peer, until the
-         * disconnection. */
+         * disconnection. No extra one was announced. */
         Z_ASSERT_EQ(ic_client.peer_user_version, 0xdeadbeef);
         Z_ASSERT_EQ(_G.ic_spawned->peer_user_version, 0xdeadbeef);
+        Z_ASSERT_EQ(ic_client.peer_extra_versions.len, 0);
+        Z_ASSERT_EQ(_G.ic_spawned->peer_extra_versions.len, 0);
         ic_disconnect(&ic_client);
         Z_ASSERT_EQ(ic_client.peer_user_version, 0U);
 
         ic_wipe(&ic_client);
         ic_delete(&_G.ic_spawned);
 
-        /* A peer of another build announces its own user version. */
+        /* A released peer of protocol version 1 announces its own user
+         * version, and no extra one. */
         Z_HELPER_RUN(z_raw_version_peer(
             &su, 1, IC_SC_VERSION_UV, LSTR_IMMED_V("\x01\x02\x03\x04"),
             &raw_fd
@@ -727,6 +746,7 @@ Z_GROUP_EXPORT(iop_rpc) {
         Z_ASSERT(_G.ic_spawned->is_connected);
         Z_ASSERT_EQ(_G.ic_spawned->peer_version, 1);
         Z_ASSERT_EQ(_G.ic_spawned->peer_user_version, 0x04030201U);
+        Z_ASSERT_EQ(_G.ic_spawned->peer_extra_versions.len, 0);
         ic_delete(&_G.ic_spawned);
         p_close(&raw_fd);
 
@@ -736,6 +756,64 @@ Z_GROUP_EXPORT(iop_rpc) {
         Z_ASSERT_EQ(_G.ic_spawned->peer_user_version, 0U);
         ic_delete(&_G.ic_spawned);
         p_close(&raw_fd);
+
+        /* The extra user versions reach both sides, in their order, until
+         * the disconnection. */
+        iop_env_set_ic_user_version(
+            _G.iop_env, (ic_user_version_t){
+                            .current_version = 0xdeadbeef,
+                            .check_cb = &check_user_version_true,
+                            .extra_versions = z_extra_versions_g,
+                        }
+        );
+        Z_HELPER_RUN(z_connect_ics_and_wait(&ic_client, &su));
+        Z_ASSERT(ic_client.is_connected);
+        Z_HELPER_RUN(z_check_peer_versions(&ic_client));
+        Z_HELPER_RUN(z_check_peer_versions(_G.ic_spawned));
+        ic_disconnect(&ic_client);
+        Z_ASSERT_EQ(ic_client.peer_extra_versions.len, 0);
+        ic_wipe(&ic_client);
+        ic_delete(&_G.ic_spawned);
+
+        /* A peer of a newer protocol version connects, with a flag and a
+         * payload that we do not know. A released peer of version 1 reads
+         * our version message the same way. */
+        Z_HELPER_RUN(z_raw_version_peer(
+            &su, IC_VERSION + 1,
+            IC_SC_VERSION_UV | IC_SC_VERSION_UVX | (1U << 12),
+            LSTR_IMMED_V(
+                "\x01\x02\x03\x04"
+                "\x01\x00"
+                "\x05\x06\x07\x08"
+                "unknown payload"
+            ),
+            &raw_fd
+        ));
+        Z_ASSERT(_G.ic_spawned->is_connected);
+        Z_ASSERT_EQ(_G.ic_spawned->peer_version, IC_VERSION + 1);
+        Z_ASSERT_EQ(_G.ic_spawned->peer_extra_versions.len, 1);
+        Z_ASSERT_EQ(_G.ic_spawned->peer_extra_versions.tab[0], 0x08070605U);
+        ic_delete(&_G.ic_spawned);
+        p_close(&raw_fd);
+
+        /* A peer that announces more than IC_USER_VERSIONS_EXTRA_MAX extra
+         * user versions is refused, even with a newer protocol version. */
+        {
+            SB_1k(payload);
+
+            sb_add_le16(&payload, IC_USER_VERSIONS_EXTRA_MAX + 1);
+            for (int i = 0; i <= IC_USER_VERSIONS_EXTRA_MAX; i++) {
+                sb_add_le32(&payload, i);
+            }
+            Z_HELPER_RUN(z_raw_version_peer(
+                &su, IC_VERSION + 1, IC_SC_VERSION_UVX, LSTR_SB_V(&payload),
+                &raw_fd
+            ));
+            Z_ASSERT_NULL(_G.ic_spawned->elh);
+            Z_ASSERT(!_G.ic_spawned->is_connected);
+            ic_delete(&_G.ic_spawned);
+            p_close(&raw_fd);
+        }
 
         /* Now test to establish a connection between 2 ICs with incompatible
          * versions. */
@@ -759,12 +837,18 @@ Z_GROUP_EXPORT(iop_rpc) {
         el_unregister(&server_ev);
 
         /* The spawned sides of a Unix socket skip the handshake: each side
-         * assumes that its peer has our user version. */
+         * assumes that its peer has our user versions. */
         {
             int sv[2];
             ichannel_t *ic1 = ic_new();
             ichannel_t *ic2 = ic_new();
 
+            iop_env_set_ic_user_version(
+                _G.iop_env, (ic_user_version_t){
+                                .current_version = 0xdeadbeef,
+                                .extra_versions = z_extra_versions_g,
+                            }
+            );
             ic1->iop_env = ic2->iop_env = _G.iop_env;
             ic1->on_event = ic2->on_event = dummy_on_event;
             Z_ASSERT_N(
@@ -773,14 +857,14 @@ Z_GROUP_EXPORT(iop_rpc) {
             ic_spawn(ic1, sv[0], NULL);
             ic_spawn(ic2, sv[1], NULL);
             Z_ASSERT(ic1->is_connected);
-            Z_ASSERT_EQ(ic1->peer_user_version, 0xdeadbeef);
-            Z_ASSERT_EQ(ic2->peer_user_version, 0xdeadbeef);
+            Z_HELPER_RUN(z_check_peer_versions(ic1));
+            Z_HELPER_RUN(z_check_peer_versions(ic2));
             ic_delete(&ic1);
             ic_delete(&ic2);
         }
 
         /* The side that connects to a Unix socket reads no version from the
-         * spawned side, and also takes our user version. */
+         * spawned side, and also takes our user versions. */
         {
             sockunion_t unix_su = {.sunix = {.sun_family = AF_UNIX}};
             ichannel_t *ic_client_p = &ic_client;
@@ -797,12 +881,46 @@ Z_GROUP_EXPORT(iop_rpc) {
             /* A Unix client is ready before the end of its handshake. */
             z_wait_is_connected(&ic_client_p);
             Z_ASSERT(ic_client.is_connected);
-            Z_ASSERT_EQ(ic_client.peer_user_version, 0xdeadbeef);
-            Z_ASSERT_EQ(_G.ic_spawned->peer_user_version, 0xdeadbeef);
+            Z_HELPER_RUN(z_check_peer_versions(&ic_client));
+            Z_HELPER_RUN(z_check_peer_versions(_G.ic_spawned));
             ic_wipe(&ic_client);
             ic_delete(&_G.ic_spawned);
             el_unregister(&server_ev);
         }
+
+        /* A Unix client does not send its extra user versions: a spawned
+         * Unix side of protocol version 1 refuses a longer version message.
+         */
+        {
+            sockunion_t unix_su = {.sunix = {.sun_family = AF_UNIX}};
+            byte msg[IC_MSG_HDR_LEN + IC_MSG_VERSION_DLEN_MAX];
+            int listen_fd;
+            int fd;
+
+            snprintf(
+                unix_su.sunix.sun_path + 1,
+                sizeof(unix_su.sunix.sun_path) - 1, "zchk-iop-rpc-raw-%d",
+                getpid()
+            );
+            listen_fd = listenx(-1, &unix_su, 1, SOCK_SEQPACKET, 0, 0);
+            Z_ASSERT_N(listen_fd);
+            z_init_client_ic(&ic_client);
+            ic_client.su = unix_su;
+            Z_ASSERT_N(ic_connect(&ic_client));
+            fd = acceptx(listen_fd, 0);
+            Z_ASSERT_N(fd);
+            Z_ASSERT_EQ(recv(fd, msg, sizeof(msg), 0), IC_MSG_HDR_LEN + 8);
+            Z_ASSERT_EQ(get_unaligned_le32(msg + IC_MSG_DLEN_OFFSET), 8U);
+            Z_ASSERT_EQ(
+                get_unaligned_le16(msg + IC_MSG_HDR_LEN + 2), IC_SC_VERSION_UV
+            );
+            ic_wipe(&ic_client);
+            p_close(&fd);
+            p_close(&listen_fd);
+        }
+
+        /* The next tests announce no user version. */
+        iop_env_set_ic_user_version(_G.iop_env, (ic_user_version_t){});
     } Z_TEST_END;
 
     Z_TEST(ic_async_addr_resolution, "iop-rpc: async addr and connect") {

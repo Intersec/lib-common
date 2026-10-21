@@ -6800,6 +6800,12 @@ void iop_env_set_ic_user_version(
 )
 {
     thr_assert_is_main_thread();
+    if (!expect(
+            ic_user_version.extra_versions.len <= IC_USER_VERSIONS_EXTRA_MAX
+        ))
+    {
+        ic_user_version.extra_versions.len = IC_USER_VERSIONS_EXTRA_MAX;
+    }
     iop_env->ic_user_version = ic_user_version;
 }
 
