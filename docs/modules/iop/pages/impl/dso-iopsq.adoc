@@ -44,6 +44,10 @@ IOP_EXPORT_PACKAGES(&<pkg>__pkg);
   mandatory, the loader fails without it (`IOP_EXPORT_PACKAGES`)
 | `iop_dso_version` | ABI version stamp (`IOP_EXPORT_DSO_VERSION`);
   gates newer features such as the typedef tables
+| `iop_dso_user_version`, `iop_dso_extra_user_versions[]` | user
+  versions that IOPy announces in the IChannel handshake
+  (`IOP_EXPORT_PACKAGES_COMMON`, optional
+  `IOP_EXPORT_EXTRA_USER_VERSIONS`)
 | `iop_vtable` | lets the host inject its error reporting so
   constraint errors raised inside the DSO reach the host
 | `iop_use_external_packages` | opt-in to *fixup*: type references are

@@ -740,6 +740,42 @@ typedef bool(iop_dso_user_version_cb_f)(uint32_t user_version);
     EXPORT iop_dso_user_version_cb_f *iop_dso_user_version_cb;               \
     iop_dso_user_version_cb_f *iop_dso_user_version_cb = (user_version_cb)
 
+/** Maximum number of extra user versions, \see ic_user_version_t.
+ *
+ * Any process that can connect sends its version message, before TLS, and
+ * the IChannel keeps the extra user versions of its peer for the whole
+ * connection. This maximum bounds the version message of a peer of our
+ * protocol version or older. For any peer, even a faulty or malicious one,
+ * it bounds the memory that the extra user versions take in the IChannel:
+ * the 16-bit count alone allows 256 KiB per connection.
+ *
+ * 8 leaves room: an application announces one value per line of versions,
+ * for example one level for each major version still in development.
+ *
+ * It is a limit of the IChannel protocol: the handshake refuses a peer that
+ * announces more, whatever its protocol version, because the handshake does
+ * not bound the size of a version message from a newer peer. If a later
+ * build raises this maximum and announces more values, the current builds
+ * refuse its connections.
+ */
+#define IC_USER_VERSIONS_EXTRA_MAX 8
+
+/** Exports the extra user versions of an IOP DSO, \see ic_user_version_t.
+ *
+ * Optional: use it with IOP_EXPORT_PACKAGES_COMMON(). At most
+ * IC_USER_VERSIONS_EXTRA_MAX values: a DSO with more does not build.
+ */
+#define IOP_EXPORT_EXTRA_USER_VERSIONS(...)                                  \
+    EXPORT const uint32_t iop_dso_extra_user_versions[];                     \
+    const uint32_t iop_dso_extra_user_versions[] = {__VA_ARGS__};            \
+    _Static_assert(                                                          \
+        countof(iop_dso_extra_user_versions) <= IC_USER_VERSIONS_EXTRA_MAX,  \
+        "too many extra user versions"                                       \
+    );                                                                       \
+    EXPORT const uint32_t iop_dso_extra_user_versions_len;                   \
+    const uint32_t iop_dso_extra_user_versions_len =                         \
+        countof(iop_dso_extra_user_versions)
+
 /** Common exports required to make an IOP DSO.
  *
  * \param[in]  user_version

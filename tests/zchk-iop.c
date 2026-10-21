@@ -1991,6 +1991,9 @@ Z_GROUP_EXPORT(iop) {
         Z_ASSERT_P(dso->ic_user_version.check_cb);
 
         Z_ASSERT((*dso->ic_user_version.check_cb)(42));
+        Z_ASSERT_EQ(dso->ic_user_version.extra_versions.len, 2);
+        Z_ASSERT_EQ(dso->ic_user_version.extra_versions.tab[0], 2024000006U);
+        Z_ASSERT_EQ(dso->ic_user_version.extra_versions.tab[1], 2026000003U);
 
         /* Test iop_dso_get_from_pkg */
         qm_for_each_pos(iop_pkg, pos, &dso->pkg_h) {

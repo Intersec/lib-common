@@ -24,5 +24,6 @@ static bool zchk_iop_plugin_user_version_check(uint32_t user_version)
 }
 
 IOP_EXPORT_PACKAGES_COMMON(42, &zchk_iop_plugin_user_version_check);
+IOP_EXPORT_EXTRA_USER_VERSIONS(2024000006, 2026000003);
 
 IOP_EXPORT_PACKAGES(&ic__pkg);

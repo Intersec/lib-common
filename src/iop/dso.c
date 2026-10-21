@@ -579,6 +579,8 @@ static iop_dso_t *iop_dso_load_handle(
     uint32_t *versionp = dlsym(handle, "iop_dso_version");
     uint32_t *user_version_p;
     iop_dso_user_version_cb_f **user_version_cb_p;
+    const uint32_t *extra_versions_p;
+    const uint32_t *extra_versions_len_p;
 
     dso_vt = dlsym(handle, "iop_vtable");
     if (dso_vt == NULL || dso_vt->vt_size == 0) {
@@ -602,6 +604,18 @@ static iop_dso_t *iop_dso_load_handle(
 
     user_version_p = dlsym(handle, "iop_dso_user_version");
     user_version_cb_p = dlsym(handle, "iop_dso_user_version_cb");
+    extra_versions_p = dlsym(handle, "iop_dso_extra_user_versions");
+    extra_versions_len_p = dlsym(handle, "iop_dso_extra_user_versions_len");
+    if (extra_versions_len_p &&
+        *extra_versions_len_p > IC_USER_VERSIONS_EXTRA_MAX)
+    {
+        sb_setf(
+            err,
+            "too many extra user versions in plugin `%s`: %u, at most %d",
+            path, *extra_versions_len_p, IC_USER_VERSIONS_EXTRA_MAX
+        );
+        return NULL;
+    }
 
     dso = iop_dso_new();
     dso->path = lstr_dups(path, -1);
@@ -615,6 +629,13 @@ static iop_dso_t *iop_dso_load_handle(
         .current_version = user_version_p ? *user_version_p : 0,
         .check_cb = user_version_cb_p ? *user_version_cb_p : NULL,
     };
+    if (extra_versions_p && extra_versions_len_p) {
+        /* The values are in the DSO: they live as long as its handle. */
+        qv_init_static(
+            &dso->ic_user_version.extra_versions, extra_versions_p,
+            *extra_versions_len_p
+        );
+    }
 
     e_trace(1, "open new dso %p (%*pM)", dso, LSTR_FMT_ARG(dso->path));
 
