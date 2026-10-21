@@ -17,6 +17,7 @@
 /***************************************************************************/
 
 #include <lib-common/container-dlist.h>
+#include <lib-common/datetime.h>
 #include <lib-common/el.h>
 #include <lib-common/str-buf-pp.h>
 #include <lib-common/thr.h>
@@ -41,6 +42,24 @@
  */
 #define RESET_MIN 56  /*< minimum size in mem_ring_reset */
 #define RESET_MAX 256 /*< maximum size in mem_ring_reset */
+
+/** Number of frame releases between two resets of a ring pool. */
+#define RESET_NB_FRAMES 256
+
+/** Size over which an idle ring pool is reset, whatever its release count.
+ *
+ * A pool with big and rare frames never reaches RESET_NB_FRAMES releases, so
+ * without this limit it keeps its blocks for the life of its thread. The
+ * limit never goes below the minsize of the pool.
+ */
+#define RESET_SIZE_LIMIT (1U << 20) /*< 1 MiB */
+
+/** Minimum time between two resets of a big ring pool, in seconds.
+ *
+ * It bounds the cost of the page faults needed to fill the blocks again,
+ * when big frames are released back to back.
+ */
+#define RESET_MIN_PERIOD 60
 
 static struct {
     logger_t logger;
@@ -87,6 +106,8 @@ struct ring_pool_t {
 
     uint32_t frames_cnt;
     uint32_t nb_frames_release;
+    /* 0 while the pool was never reset: its first big release resets it. */
+    time_t last_reset;
 
     bool alive : 1;
 
@@ -496,6 +517,20 @@ const void *mem_ring_seal(mem_pool_t *_rp)
     return last;
 }
 
+static bool rp_needs_reset(const ring_pool_t *rp)
+{
+    if (rp->frames_cnt) {
+        return false;
+    }
+    if (rp->nb_frames_release >= RESET_NB_FRAMES) {
+        return true;
+    }
+    if (rp->ringsize <= MAX(RESET_SIZE_LIMIT, rp->minsize)) {
+        return false;
+    }
+    return rp->last_reset + RESET_MIN_PERIOD <= lp_getsec();
+}
+
 static void __mem_ring_reset(ring_pool_t *rp)
 {
     size_t saved_size;
@@ -537,6 +572,7 @@ static void __mem_ring_reset(ring_pool_t *rp)
     }
 
     rp->nb_frames_release = 0;
+    rp->last_reset = lp_getsec();
 }
 
 void mem_ring_reset(mem_pool_t *_rp)
@@ -545,6 +581,17 @@ void mem_ring_reset(mem_pool_t *_rp)
 
     spin_lock(&rp->lock);
     __mem_ring_reset(rp);
+    spin_unlock(&rp->lock);
+}
+
+void mem_ring_try_reset(mem_pool_t *_rp)
+{
+    ring_pool_t *rp = container_of(_rp, ring_pool_t, mp);
+
+    spin_lock(&rp->lock);
+    if (rp_needs_reset(rp)) {
+        __mem_ring_reset(rp);
+    }
     spin_unlock(&rp->lock);
 }
 
@@ -620,7 +667,7 @@ void mem_ring_release(const void *cookie)
     rp->frames_cnt--;
     rp->nb_frames_release++;
 
-    if (rp->nb_frames_release >= 256) {
+    if (rp_needs_reset(rp)) {
         __mem_ring_reset(rp);
     }
 

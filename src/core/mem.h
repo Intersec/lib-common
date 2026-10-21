@@ -812,11 +812,20 @@ void mem_ring_delete(mem_pool_t * nullable * nonnull) __attr_leaf__;
  * Should be called when the pool is idle: won't do anything if called while
  * there are still some frames not released.
  *
- * XXX The clean-up is supposed to be automatically triggered every 64K frame
- * releases, using this function to force it means that you have a clear
- * understanding of what you are doing.
+ * XXX The clean-up is automatically triggered by mem_ring_release().
+ * mem_ring_try_reset() runs the same check on demand. Using this function to
+ * force it means that you have a clear understanding of what you are doing.
  */
 void mem_ring_reset(mem_pool_t *nonnull) __attr_leaf__;
+
+/** Reset the ring pool if it is idle and worth it.
+ *
+ * Same as mem_ring_reset(), but only for a pool that has released many frames
+ * since its last reset, or that holds a lot of memory and was not reset in
+ * the last minute. mem_ring_release() does the same check, so this is only
+ * needed for a pool that can stay idle after a big frame.
+ */
+void mem_ring_try_reset(mem_pool_t *nonnull) __attr_leaf__;
 
 /** Create a new frame of memory in the ring.
  *

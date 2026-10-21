@@ -211,16 +211,56 @@ Z_GROUP_EXPORT(core_mem_stack) {
 /*{{{1 Memring */
 
 Z_GROUP_EXPORT(core_mem_ring) {
+    static const size_t alloc_size = 50U << 20;
+
     Z_TEST(big_alloc_mean, "non regression on #39120") {
         mem_pool_t *rp = mem_ring_new("core_mem_ring.big_alloc_mean", 0);
         const void *rframe = mem_ring_newframe(rp);
 
         /* First big allocation to set a big allocation mean */
-        Z_ASSERT_P(mp_new_raw(rp, char, 50 << 20));
+        Z_ASSERT_P(mp_new_raw(rp, char, alloc_size));
         /* Second big allocation to make the allocator abort */
-        Z_ASSERT_P(mp_new_raw(rp, char, 50 << 20));
+        Z_ASSERT_P(mp_new_raw(rp, char, alloc_size));
 
         mem_ring_release(rframe);
+        mem_ring_delete(&rp);
+    } Z_TEST_END;
+
+    Z_TEST(reset_idle_big_pool, "non regression on #121146") {
+        mem_pool_t *rp = mem_ring_new("core_mem_ring.reset_idle_big_pool", 0);
+        const void *rframe = mem_ring_newframe(rp);
+        size_t held;
+
+        /* A single big frame, released long before 256 frames are opened.
+         * The pool must give the memory back at once. */
+        Z_ASSERT_P(mp_new_raw(rp, char, alloc_size));
+        held = mem_ring_memory_footprint(rp);
+        Z_ASSERT_GT(held, alloc_size);
+
+        mem_ring_release(rframe);
+        Z_ASSERT_LT(mem_ring_memory_footprint(rp), held / 2);
+
+        mem_ring_delete(&rp);
+    } Z_TEST_END;
+
+    Z_TEST(reset_big_pool_once_a_minute) {
+        mem_pool_t *rp = mem_ring_new("core_mem_ring.reset_once", 0);
+        const void *rframe;
+        size_t held;
+
+        /* The first big frame resets the pool, the next one within a
+         * minute keeps its blocks for the frames that follow. */
+        for (int i = 0; i < 2; i++) {
+            rframe = mem_ring_newframe(rp);
+            Z_ASSERT_P(mp_new_raw(rp, char, alloc_size));
+            mem_ring_release(rframe);
+        }
+        held = mem_ring_memory_footprint(rp);
+        Z_ASSERT_GT(held, alloc_size);
+
+        mem_ring_try_reset(rp);
+        Z_ASSERT_EQ(mem_ring_memory_footprint(rp), held);
+
         mem_ring_delete(&rp);
     } Z_TEST_END;
 } Z_GROUP_END;
