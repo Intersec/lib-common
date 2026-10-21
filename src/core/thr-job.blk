@@ -898,6 +898,13 @@ static int thr_sleep_until(thr_evc_t *ec, int timeout, bool (^cond)(void))
     return 0;
 }
 
+/** Longest sleep of an idle job thread, in milliseconds.
+ *
+ * A job thread checks its t_pool and r_pool for a reset each time it wakes
+ * up. Without a timeout, a thread that receives no job never checks them.
+ */
+#define THR_JOB_IDLE_TIMEOUT (5 * 60 * 1000)
+
 static void *thr_job_main(void *arg)
 {
     sigset_t set;
@@ -937,8 +944,7 @@ static void *thr_job_main(void *arg)
         /* quarantine and obsolete threads loop */
         if (!cond()) {
 
-            /* Eventually reset the thread-local t_pool. */
-            mem_stack_pool_try_reset(&t_pool_g);
+            mem_thread_pools_try_reset();
 
             /* We may have been woken up by the addition of a new job in the
              * queue of a thread, so we must make sure another thread will
@@ -958,8 +964,7 @@ static void *thr_job_main(void *arg)
             }
         }
 
-        /* Eventually reset the thread-local t_pool. */
-        mem_stack_pool_try_reset(&t_pool_g);
+        mem_thread_pools_try_reset();
 
         while (likely(thr_job_dequeue())) {
             continue;
@@ -981,7 +986,7 @@ static void *thr_job_main(void *arg)
 
             self_g->acc.ec_waits++;
 #endif
-            thr_ec_wait(&_G.ec, key);
+            thr_ec_timedwait(&_G.ec, key, THR_JOB_IDLE_TIMEOUT);
 
 #ifdef __has_thr_acc
             self_g->acc.ec_wait_time += (hardclock() - start);

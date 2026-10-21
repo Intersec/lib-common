@@ -248,6 +248,10 @@ static inline bool mem_pool_is_enabled(void)
 }
 #  endif
 
+/** Reset the t_pool and the r_pool of the thread, if they are idle and
+ * worth it. */
+void mem_thread_pools_try_reset(void) __attr_leaf__;
+
 typedef unsigned mem_flags_t;
 
 /*

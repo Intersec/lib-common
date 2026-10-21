@@ -749,6 +749,17 @@ void mem_pool_list_clean(
 }
 
 /* }}} */
+/* {{{ mem_thread_pools_try_reset() */
+
+void mem_thread_pools_try_reset(void)
+{
+    mem_stack_pool_try_reset(&t_pool_g);
+    if (r_pool_g) {
+        mem_ring_try_reset(r_pool_g);
+    }
+}
+
+/* }}} */
 /* {{{ Module */
 
 static int core_mem_initialize(void *arg)

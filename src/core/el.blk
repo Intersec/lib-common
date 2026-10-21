@@ -1926,8 +1926,7 @@ void el_loop_timeout(int timeout)
     }
     _G.loop_depth--;
 
-    /* Eventually reset the thread-local t_pool. */
-    mem_stack_pool_try_reset(&t_pool_g);
+    mem_thread_pools_try_reset();
 }
 
 void el_bl_use(void)

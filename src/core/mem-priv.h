@@ -37,6 +37,9 @@ void mem_pool_list_clean(
     dlist_t *list, const char *pool_type, spinlock_t *lock, logger_t *logger
 );
 
+/** The r_pool of the thread, NULL until r_pool() creates it. */
+extern __thread mem_pool_t *r_pool_g;
+
 static inline void mem_pool_set(
     mem_pool_t *mp, const char *name, dlist_t *all_pools_list,
     spinlock_t *lock, const mem_pool_t *base, unsigned flags

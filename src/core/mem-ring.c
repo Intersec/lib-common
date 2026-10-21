@@ -716,7 +716,7 @@ void mem_ring_rewind(mem_pool_t *_rp, const void *ckpoint)
     rp->pos = cp->pos;
 }
 
-static __thread mem_pool_t *r_pool_g;
+__thread mem_pool_t *r_pool_g;
 
 mem_pool_t *r_pool(void)
 {
