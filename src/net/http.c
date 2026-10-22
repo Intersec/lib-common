@@ -4135,6 +4135,9 @@ typedef struct http2_conn_t {
     /* hpack compression contexts */
     hpack_enc_dtbl_t enc;
     hpack_dec_dtbl_t dec;
+    /* smallest peer HEADER_TABLE_SIZE below our encoder table size since the
+     * last header block: must be signaled at the start of the next one */
+    opt_u32_t enc_dts_update;
     /* tracked streams */
     qm_t(qstream) streams;
     dlist_t stream_list;
@@ -5350,6 +5353,15 @@ static void http2_headerlines_get_next_hdr(
     *val = LSTR_PS_V(&line);
 }
 
+static void
+http2_conn_pack_dts_update(hpack_enc_dtbl_t *enc, uint32_t size, sb_t *out_)
+{
+    byte *out = (byte *)sb_grow(out_, HPACK_BUFLEN_INT);
+    int len = hpack_encoder_write_dts_update(enc, size, out);
+
+    __sb_fixlen(out_, out_->len + len);
+}
+
 static void http2_conn_pack_single_hdr(
     http2_conn_t *w, lstr_t key, lstr_t val, sb_t *out_
 )
@@ -5358,6 +5370,20 @@ static void http2_conn_pack_single_hdr(
     int len;
     int buflen;
     byte *out;
+
+    /* RFC 7541 4.2: a block is packed in one go, so the first header packed
+     * after a table size reduction starts the block; signal the smallest
+     * size, then the final one (never above our previous size). */
+    if (OPT_ISSET(w->enc_dts_update)) {
+        uint32_t min_size = OPT_VAL(w->enc_dts_update);
+        uint32_t final_size = MIN(enc->tbl_size_max, enc->tbl_size_limit);
+
+        http2_conn_pack_dts_update(enc, min_size, out_);
+        if (final_size != min_size) {
+            http2_conn_pack_dts_update(enc, final_size, out_);
+        }
+        OPT_CLR(w->enc_dts_update);
+    }
 
     buflen = hpack_buflen_to_write_hdr(key, val, 0);
     out = (byte *)sb_grow(out_, buflen);
@@ -6470,8 +6496,9 @@ http2_conn_process_peer_settings(http2_conn_t *w, uint16_t id, uint32_t val)
 
     switch (id) {
     case HTTP2_ID_HEADER_TABLE_SIZE:
-        if (val != w->peer_settings.header_table_size) {
-            w->enc.tbl_size_max = val;
+        w->enc.tbl_size_max = val;
+        if (val < OPT_DEFVAL(w->enc_dts_update, w->enc.tbl_size_limit)) {
+            OPT_SET(w->enc_dts_update, val);
         }
         w->peer_settings.header_table_size = val;
         break;
@@ -11427,6 +11454,77 @@ Z_GROUP_EXPORT(http2_framing) {
         );
         http2_conn_close_streams_internal(&w, 0, 0);
         http2_conn_wipe(&w);
+    } Z_TEST_END;
+
+    Z_TEST(header_table_size_update,
+           "a peer HEADER_TABLE_SIZE below our encoder table size is "
+           "signaled at the start of the next header block (RFC 7541 4.2)")
+    {
+        /* ":status: 200" is the static table entry 8 */
+        static const byte status_200 = 0x88;
+        http2_conn_t w;
+        SB_1k(blk);
+
+#define Z_PACK_BLOCK()                                                       \
+    do {                                                                     \
+        sb_reset(&blk);                                                      \
+        http2_conn_pack_single_hdr(&w, LSTR(":status"), LSTR("200"), &blk);  \
+    } while (0)
+
+        http2_conn_init(&w);
+
+        /* A reduction is signaled once, before the first header. */
+        Z_ASSERT_N(http2_conn_process_peer_settings(
+            &w, HTTP2_ID_HEADER_TABLE_SIZE, 0));
+        Z_PACK_BLOCK();
+        Z_ASSERT_DATAEQUAL(LSTR_SB_V(&blk),
+                           LSTR_DATA_V(((byte[]){0x20, status_200}), 2));
+        Z_ASSERT_EQ(w.enc.tbl_size_limit, 0U);
+        Z_PACK_BLOCK();
+        Z_ASSERT_DATAEQUAL(LSTR_SB_V(&blk), LSTR_DATA_V(&status_200, 1));
+
+        /* An increase needs no update. */
+        Z_ASSERT_N(http2_conn_process_peer_settings(
+            &w, HTTP2_ID_HEADER_TABLE_SIZE, 8192));
+        Z_PACK_BLOCK();
+        Z_ASSERT_DATAEQUAL(LSTR_SB_V(&blk), LSTR_DATA_V(&status_200, 1));
+        Z_ASSERT_EQ(w.enc.tbl_size_limit, 0U);
+
+        http2_conn_close_streams_internal(&w, 0, 0);
+        http2_conn_wipe(&w);
+
+        /* Several changes between two blocks: the smallest size, then the
+         * final one (4096 is 0x3f 0xe1 0x1f with a 5-bit prefix). */
+        http2_conn_init(&w);
+        Z_ASSERT_N(http2_conn_process_peer_settings(
+            &w, HTTP2_ID_HEADER_TABLE_SIZE, 0));
+        Z_ASSERT_N(http2_conn_process_peer_settings(
+            &w, HTTP2_ID_HEADER_TABLE_SIZE, 1024));
+        Z_ASSERT_N(http2_conn_process_peer_settings(
+            &w, HTTP2_ID_HEADER_TABLE_SIZE, 8192));
+        Z_PACK_BLOCK();
+        Z_ASSERT_DATAEQUAL(
+            LSTR_SB_V(&blk),
+            LSTR_DATA_V(((byte[]){0x20, 0x3f, 0xe1, 0x1f, status_200}), 5));
+        Z_ASSERT_EQ(w.enc.tbl_size_limit, 4096U);
+        http2_conn_close_streams_internal(&w, 0, 0);
+        http2_conn_wipe(&w);
+
+        /* Successive reductions: only the smallest one is signaled. */
+        http2_conn_init(&w);
+        Z_ASSERT_N(http2_conn_process_peer_settings(
+            &w, HTTP2_ID_HEADER_TABLE_SIZE, 2048));
+        Z_ASSERT_N(http2_conn_process_peer_settings(
+            &w, HTTP2_ID_HEADER_TABLE_SIZE, 1024));
+        Z_PACK_BLOCK();
+        /* 1024 is 0x3f 0xe1 0x07 with a 5-bit prefix */
+        Z_ASSERT_DATAEQUAL(
+            LSTR_SB_V(&blk),
+            LSTR_DATA_V(((byte[]){0x3f, 0xe1, 0x07, status_200}), 4));
+        Z_ASSERT_EQ(w.enc.tbl_size_limit, 1024U);
+        http2_conn_close_streams_internal(&w, 0, 0);
+        http2_conn_wipe(&w);
+#undef Z_PACK_BLOCK
     } Z_TEST_END;
 } Z_GROUP_END;
 
