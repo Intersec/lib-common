@@ -211,6 +211,8 @@ typedef enum yaml_parse_flags_t {
      *    were comments.
      *  * an escaped line break in a double-quoted string: the backslash and
      *    the line break were kept.
+     *  * a "---" before a document on one line, or a document of only
+     *    "...": the marker was part of the string.
      *
      * With this flag, the parser records each of these constructs in the
      * document and in its included files. Get them with

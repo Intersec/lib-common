@@ -6399,6 +6399,142 @@ Z_GROUP_EXPORT(yaml) {
         ));
     } Z_TEST_END;
 
+    Z_TEST(document_markers) {
+        t_scope;
+        yaml_data_t data;
+
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "---\n"
+            "a: 1\n"
+            "b:\n"
+            "  - c\n"
+            "...",
+
+            "a: 1\n"
+            "b:\n"
+            "  - c"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "--- text\n...\n", "text"
+        ));
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("text"));
+
+        /* the comments before and after "---" are comments of the
+         * document */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "# header\n"
+            "--- # c\n"
+            "# c2\n"
+            "a: 1",
+
+            "# header\n"
+            "# c\n"
+            "# c2\n"
+            "a: 1"
+        ));
+
+        /* a comment after "..." does not replace the comment of the root */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "abc # one\n"
+            "... # end",
+
+            "abc # one\n"
+        ));
+
+        /* a marker line ends a block scalar or a quoted string too */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "|\n"
+            "abc\n"
+            "...\n",
+
+            "\"abc\\n\""
+        ));
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("abc\n"));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "a: \"x\n"
+            "...\n"
+            "  y\"",
+
+            "<string>:1:4: expected string, missing closing '\"'\n"
+            "a: \"x\n"
+            "   ^ starting here"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "a: 'x\n"
+            "---\n"
+            "  y'",
+
+            "<string>:1:4: expected string, missing closing \"'\"\n"
+            "a: 'x\n"
+            "   ^ starting here"
+        ));
+
+        /* a marker line in a flow collection ends the document */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "a: [ x,\n"
+            "... ]",
+
+            "<string>:2:1: missing data, unexpected end of line\n"
+            "... ]\n"
+            "^"
+        ));
+
+        /* as in standard YAML, a block collection cannot start on the line
+         * of "---" */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "--- a: 1",
+
+            "<string>:1:5: wrong type of data, a block collection cannot "
+            "start on the line of '---'\n"
+            "--- a: 1\n"
+            "    ^"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "--- - a",
+
+            "<string>:1:5: wrong type of data, a block collection cannot "
+            "start on the line of '---'\n"
+            "--- - a\n"
+            "    ^"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "--- !t a: 1",
+
+            "<string>:1:8: wrong type of data, a block collection cannot "
+            "start on the line of '---'\n"
+            "--- !t a: 1\n"
+            "       ^"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "--- &x - a",
+
+            "<string>:1:8: wrong type of data, a block collection cannot "
+            "start on the line of '---'\n"
+            "--- &x - a\n"
+            "       ^"
+        ));
+
+        /* a stream holds a single document: a second one is an error */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "a: 1\n"
+            "---\n"
+            "b: 2",
+
+            "<string>:2:1: extra characters after data, expected end of "
+            "document\n"
+            "---\n"
+            "^"
+        ));
+    } Z_TEST_END;
+
     Z_TEST(anchors) {
         t_scope;
         yaml_data_t data;
@@ -7368,6 +7504,53 @@ Z_GROUP_EXPORT(yaml) {
             "a: \"b\\\n"
             "   ^ starting here\n"
         ));
+
+        /* a marker was part of the string of a document on one line; it
+         * made any other document invalid */
+        Z_HELPER_RUN(z_write_yaml_file("markers.yml", "--- [ a, b ]"));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "markers.yml", 1,
+            "markers.yml:1:1: '---' starts a document; before, it was part "
+            "of a string\n"
+            "--- [ a, b ]\n"
+            "^^^\n"
+        ));
+        Z_HELPER_RUN(z_write_yaml_file("end_marker.yml", "# c\n..."));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "end_marker.yml", 1,
+            "end_marker.yml:2:1: '...' ends a document; before, it was part "
+            "of a string\n"
+            "...\n"
+            "^^^\n"
+        ));
+        Z_HELPER_RUN(z_write_yaml_file("two_markers.yml", "--- text\n..."));
+        Z_HELPER_RUN(z_yaml_test_changes("two_markers.yml", 0, ""));
+
+        /* the document starts on the line of the marker, even if its data
+         * ends on the next line or in an included file */
+        Z_HELPER_RUN(z_write_yaml_file("tag_marker.yml", "--- !tag\n"));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "tag_marker.yml", 1,
+            "tag_marker.yml:1:1: '---' starts a document; before, it was "
+            "part of a string\n"
+            "--- !tag\n"
+            "^^^\n"
+        ));
+        Z_HELPER_RUN(z_write_yaml_file("marker_inc.yml", "a: 1\nb: 2\n"));
+        Z_HELPER_RUN(z_write_yaml_file(
+            "inc_marker.yml", "--- !include:marker_inc.yml\n"
+        ));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "inc_marker.yml", 1,
+            "inc_marker.yml:1:1: '---' starts a document; before, it was "
+            "part of a string\n"
+            "--- !include:marker_inc.yml\n"
+            "^^^\n"
+        ));
+        Z_HELPER_RUN(z_write_yaml_file(
+            "inc_next_line.yml", "---\n!include:marker_inc.yml\n"
+        ));
+        Z_HELPER_RUN(z_yaml_test_changes("inc_next_line.yml", 0, ""));
 
         Z_HELPER_RUN(z_write_yaml_file("no_changes.yml", "a: \"b\""));
         Z_HELPER_RUN(z_yaml_test_changes("no_changes.yml", 0, ""));

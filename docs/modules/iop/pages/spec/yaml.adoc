@@ -11,9 +11,13 @@ compatibility rules] apply).
 
 == The supported YAML subset
 
-* One document per stream: *no* `%YAML` directives, no `---`/`...`
-  document markers (content after the document is an error —
-  `extra characters after data`).
+* One document per stream, with an optional `---` before it and an
+  optional `...` after it. As in standard YAML, a block mapping or
+  sequence cannot start on the line of `---`. A line that starts with
+  `---` or `...`, followed by a space or the line end, ends the
+  document, even inside a block scalar, a quoted string or a flow
+  collection. There are *no* `%YAML` directives, and content after the
+  document is an error (`extra characters after data`).
 * Anchors and aliases: `&name` before a value defines an anchor, and
   `*name` gives a copy of its data. An alias cannot have a tag, as in
   standard YAML. An anchor must come before an include tag:
@@ -295,6 +299,7 @@ standard YAML. The parser now follows standard YAML for them:
 | `&a value`, `*a` | part of a string | an anchor, an alias
 | a block scalar header, `\|` or `>` with its indicators such as `\|-` or `>2`, with no content line, or with lines that all start with `#` or hold only blanks | the header as a string, such as `\|-`, and comments or empty lines | a block scalar
 | `"a\<line break>b"` | a backslash and a line break | the lines joined: `ab`
+| `---` before a document on one line, such as `--- text`, or a document of only `...` | part of the string | a document marker
 |===
 
 To check that a document keeps its meaning, parse it with the flag

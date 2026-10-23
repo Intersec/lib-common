@@ -561,6 +561,10 @@ typedef struct yaml_parse_t {
     /* String to parse. */
     pstream_t ps;
 
+    /* End of the stream. The parser ends ps earlier, at the end of the
+     * document. */
+    const char *stream_end;
+
     /* Name of the file being parsed.
      *
      * This is the name of the file as it was given to yaml_parse_attach_file.
@@ -1029,7 +1033,9 @@ static void t_yaml_env_handle_comment_ps(
     comment_ps.s_end = env->ps.s;
     comment = yaml_comment_ps_get_text(comment_ps);
 
-    if (prefix) {
+    /* Before the first node, after "---" for example, and after "...", no
+     * node can take an inline comment: the comment is a prefix comment. */
+    if (prefix || !env->pres->last_node) {
         if (prefix_comments->len == 0) {
             t_qv_init(prefix_comments, 1);
         }
@@ -1040,15 +1046,13 @@ static void t_yaml_env_handle_comment_ps(
 
         pnode = t_yaml_env_pres_get_current_node(env->pres);
         pnode->inline_comment = comment;
-        if (env->pres->last_node) {
-            logger_trace(
-                &_G.logger, 2, "adding inline comment `%pL`", &comment
-            );
-        }
+        logger_trace(&_G.logger, 2, "adding inline comment `%pL`", &comment);
     }
 }
 
-static void t_yaml_env_set_prefix_comments(
+/* Add comments to the prefix comments of the next node, after the ones that
+ * it already has. */
+static void t_yaml_env_add_prefix_comments(
     yaml_parse_t *nonnull env, qv_t(lstr) *nonnull prefix_comments
 )
 {
@@ -1059,6 +1063,12 @@ static void t_yaml_env_set_prefix_comments(
     }
 
     pnode = t_yaml_env_pres_get_next_node(env->pres);
+    /* The comments that the node already has come first, in the order of
+     * the document. */
+    qv_splice(
+        prefix_comments, 0, 0, pnode->prefix_comments.tab,
+        pnode->prefix_comments.len
+    );
     pnode->prefix_comments = IOP_TYPED_ARRAY_TAB(lstr, prefix_comments);
 }
 
@@ -1188,7 +1198,7 @@ static int t_yaml_env_ltrim(yaml_parse_t *env)
         );
     }
 
-    t_yaml_env_set_prefix_comments(env, &prefix_comments);
+    t_yaml_env_add_prefix_comments(env, &prefix_comments);
 
     return 0;
 }
@@ -1286,6 +1296,66 @@ static ctype_desc_t const ctype_yaml_key_chars = {{
     0x00000000,
     0x00000000,
 }};
+
+/* "---" starts a document and "..." ends it. The caller checks that `ps`
+ * is at the start of a line. */
+static bool ps_startswith_yaml_document_marker(pstream_t ps)
+{
+    if (!ps_startswithstr(&ps, "---") && !ps_startswithstr(&ps, "...")) {
+        return false;
+    }
+
+    return !ps_has(&ps, 4) || isspace(ps.s[3]);
+}
+
+/* Skip the document marker \p marker, "---" or "...", if the stream is at
+ * it. Set \p span to the marker when it is skipped.
+ *
+ * \return true if the marker is skipped.
+ */
+static bool yaml_env_skip_document_marker(
+    yaml_parse_t *nonnull env, const char *nonnull marker,
+    yaml_span_t *nonnull span
+)
+{
+    yaml_pos_t start = yaml_env_get_pos(env);
+
+    if (yaml_env_get_column_nb(env) != 1 ||
+        !ps_startswith_yaml_document_marker(env->ps) ||
+        ps_skipstr(&env->ps, marker) < 0)
+    {
+        return false;
+    }
+    yaml_span_init(span, env, start, yaml_env_get_pos(env));
+
+    return true;
+}
+
+/* Find the first document marker line after the current position.
+ *
+ * \return the start of that line, or the end of the stream.
+ */
+static const char *nonnull
+yaml_env_find_document_end(const yaml_parse_t *nonnull env)
+{
+    pstream_t ps = env->ps;
+
+    /* The stream is past the first column of the current line: that line
+     * is not a marker line. */
+    if (ps.s != env->pos_newline && ps_skip_afterchr(&ps, '\n') < 0) {
+        return ps.s_end;
+    }
+    while (!ps_done(&ps)) {
+        if (ps_startswith_yaml_document_marker(ps)) {
+            return ps.s;
+        }
+        if (ps_skip_afterchr(&ps, '\n') < 0) {
+            break;
+        }
+    }
+
+    return ps.s_end;
+}
 
 static bool ps_startswith_yaml_quote(pstream_t ps)
 {
@@ -4971,6 +5041,7 @@ void yaml_parse_delete(yaml_parse_t **env)
 void yaml_parse_attach_ps(yaml_parse_t *env, pstream_t ps)
 {
     env->ps = ps;
+    env->stream_end = ps.s_end;
     env->pos_newline = ps.s;
     env->line_number = 1;
 }
@@ -5076,6 +5147,12 @@ static void set_unbound_variables_err(yaml_parse_t *env)
 int t_yaml_parse(yaml_parse_t *env, yaml_data_t *out, sb_t *out_err)
 {
     pstream_t saved_ps = env->ps;
+    yaml_span_t start_marker;
+    yaml_span_t end_marker;
+    bool has_start_marker;
+    bool has_end_marker;
+    bool on_marker_line = false;
+    bool has_data;
     int res = 0;
 
     if (env->flags & YAML_PARSE_GEN_PRES_DATA) {
@@ -5084,18 +5161,93 @@ int t_yaml_parse(yaml_parse_t *env, yaml_data_t *out, sb_t *out_err)
 
     assert(env->ps.s && "yaml_parse_attach_ps/file must be called first");
     p_clear(out, 1);
-    if (t_yaml_env_parse_data(env, 0, out) < 0) {
+
+    /* A single document is read, with an optional "---" before it, and an
+     * optional "..." after it. */
+    if (t_yaml_env_ltrim(env) < 0) {
         res = -1;
         goto end;
     }
+    /* The comments before "---" and the ones after it are the prefix
+     * comments of the root node. */
+    has_start_marker =
+        yaml_env_skip_document_marker(env, "---", &start_marker);
+    if (has_start_marker) {
+        pstream_t data_ps;
 
-    RETHROW(t_yaml_env_ltrim(env));
+        ps_skip_yaml_blanks(&env->ps);
+        on_marker_line = !ps_done(&env->ps) &&
+                         !ps_startswith_yaml_line_break(env->ps) &&
+                         ps_peekc(env->ps) != '#';
+
+        /* As in standard YAML, a block collection cannot start on the line
+         * of "---", even after a tag or an anchor. */
+        data_ps = env->ps;
+        while (ps_peekc(data_ps) == '!' || ps_peekc(data_ps) == '&') {
+            ps_skip_cspan(&data_ps, &ctype_isspace);
+            ps_skip_yaml_blanks(&data_ps);
+        }
+        if (on_marker_line && (ps_startswith_yaml_seq_prefix(&data_ps) ||
+                               ps_startswith_yaml_key(data_ps)))
+        {
+            env->ps = data_ps;
+            yaml_env_set_err(
+                env, YAML_ERR_WRONG_DATA,
+                "a block collection cannot start on the line of '---'"
+            );
+            res = -1;
+            goto end;
+        }
+    }
+
+    /* A marker line ends the document, even inside a block scalar or a
+     * quoted string: parse the document up to it, then check what
+     * follows. */
+    env->ps.s_end = yaml_env_find_document_end(env);
+    if (t_yaml_env_parse_data(env, 0, out) < 0 || t_yaml_env_ltrim(env) < 0) {
+        res = -1;
+        goto end;
+    }
+    env->ps.s_end = env->stream_end;
+
+    has_end_marker = yaml_env_skip_document_marker(env, "...", &end_marker);
+    if (has_end_marker) {
+        /* a comment after "..." is not the inline comment of the last
+         * node of the document */
+        if (env->pres) {
+            env->pres->last_node = NULL;
+        }
+        if (t_yaml_env_ltrim(env) < 0) {
+            res = -1;
+            goto end;
+        }
+    }
     if (!ps_done(&env->ps)) {
         yaml_env_set_err(
             env, YAML_ERR_EXTRA_DATA, "expected end of document"
         );
         res = -1;
         goto end;
+    }
+    /* Before, a marker was part of the string of a document that starts
+     * on its line, such as "--- text" or "--- !tag", or of a document of
+     * only "...". It made any other document invalid, except a marker line
+     * in a multi-line flow collection, which was a string: such a document
+     * is now an error. The span of the data cannot tell where the document
+     * starts: an included document has the span of its file. */
+    has_data = out->span.start.s != out->span.end.s;
+    if (has_start_marker && !has_end_marker && (!has_data || on_marker_line))
+    {
+        yaml_env_report_change(
+            env, &start_marker,
+            "'---' starts a document; before, it was part of a string"
+        );
+    }
+    if (has_end_marker && !has_start_marker && !has_data) {
+        yaml_env_report_change(
+            env, &end_marker,
+            "'...' ends a document; before, it was part of a string"
+        );
     }
 
     if (qh_len(lstr, &env->unbounded_vars) > 0 &&
@@ -5152,7 +5304,7 @@ static void yaml_span_pretty_print(
 
     /* find the end of the line */
     ps.s_end = one_liner ? span->end.s - 1 : ps.s;
-    while (ps.s_end < span->env->ps.s_end && *ps.s_end != '\n') {
+    while (ps.s_end < span->env->stream_end && *ps.s_end != '\n') {
         ps.s_end++;
     }
     if (ps_len(&ps) == 0) {
