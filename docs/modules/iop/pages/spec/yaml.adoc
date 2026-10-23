@@ -354,6 +354,7 @@ To check that a document keeps its meaning, parse it with the flag
 `YAML_PARSE_REPORT_CHANGES`: the parser then reports each of these
 constructs, in the document and in its included files. The IOP
 unpacker reports the strings in `bytes` fields.
+`yamlfmt --standard` converts a document to standard YAML.
 
 == Presentation round-trip
 

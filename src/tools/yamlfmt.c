@@ -27,6 +27,7 @@ static struct {
     const char *output_path;
     bool json_input;
     bool raw_mode;
+    bool standard;
     bool delete_input_files;
     bool help;
 } opts_g;
@@ -484,6 +485,126 @@ static void yaml_data_set_string_fields(
     }
 }
 
+/* Whether \p tag names a struct or a union, not a class. */
+static bool
+yaml_tag_names_struct(const iop_env_ctx_t *nonnull iop_env_ctx, lstr_t tag)
+{
+    const iop_struct_t *st;
+
+    if (!tag.s) {
+        return false;
+    }
+    st = iop_env_ctx_get_struct(iop_env_ctx, tag);
+
+    return st && !iop_struct_is_class(st);
+}
+
+/* Drop the tags that name a struct or a union in a value that the
+ * presentation keeps, as yaml_data_drop_struct_tags() does in the AST. */
+static void iop_data_drop_struct_tags(
+    const iop_env_ctx_t *nonnull iop_env_ctx, yaml__data__t *nonnull data
+)
+{
+    if (yaml_tag_names_struct(iop_env_ctx, data->tag)) {
+        data->tag = LSTR_NULL_V;
+    }
+    if (IOP_UNION_IS(yaml__data_value, &data->value, seq)) {
+        tab_for_each_ptr(elem, &data->value.seq.datas) {
+            iop_data_drop_struct_tags(iop_env_ctx, elem);
+        }
+    } else if (IOP_UNION_IS(yaml__data_value, &data->value, obj)) {
+        tab_for_each_ptr(kd, &data->value.obj.fields) {
+            iop_data_drop_struct_tags(iop_env_ctx, &kd->data);
+        }
+    }
+}
+
+/* In the original values that the overrides of an include, or the keys of
+ * a merge key, replaced, drop the struct tags: the packer writes these
+ * values back, for example in the included files. */
+static void yaml_pres_node_drop_struct_tags(
+    const iop_env_ctx_t *nonnull iop_env_ctx,
+    yaml__presentation_node__t *nonnull pnode
+)
+{
+    if (pnode->included) {
+        if (pnode->included->override) {
+            tab_for_each_ptr(node, &pnode->included->override->nodes) {
+                if (node->original_data) {
+                    iop_data_drop_struct_tags(
+                        iop_env_ctx, node->original_data
+                    );
+                }
+            }
+        }
+        /* the root node of the included file is out of the AST */
+        tab_for_each_ptr(
+            mapping, &pnode->included->document_presentation.mappings
+        )
+        {
+            if (lstr_equal(mapping->path, LSTR("!"))) {
+                yaml_pres_node_drop_struct_tags(iop_env_ctx, &mapping->node);
+            }
+        }
+    }
+    if (pnode->merge_key) {
+        tab_for_each_ptr(elem, &pnode->merge_key->elements) {
+            tab_for_each_ptr(key, &elem->keys) {
+                if (key->original_data) {
+                    iop_data_drop_struct_tags(
+                        iop_env_ctx, key->original_data
+                    );
+                }
+            }
+        }
+        /* so are the nodes of the sources */
+        if (pnode->merge_key->presentation) {
+            tab_for_each_ptr(
+                mapping, &pnode->merge_key->presentation->mappings
+            )
+            {
+                if (yaml_path_is_merge_key_source(mapping->path)) {
+                    yaml_pres_node_drop_struct_tags(
+                        iop_env_ctx, &mapping->node
+                    );
+                }
+            }
+        }
+    }
+}
+
+/* The standard packer writes the tag of an object as a "_class" key, which
+ * only a class can have. Drop the tags that name a struct or a union: the
+ * IOP unpacker accepts such a tag only on a value of that type, so the tag
+ * does not change the meaning. */
+static void yaml_data_drop_struct_tags(
+    const iop_env_ctx_t *nonnull iop_env_ctx, yaml_data_t *nonnull data
+)
+{
+    if (yaml_tag_names_struct(iop_env_ctx, data->tag)) {
+        data->tag = LSTR_NULL_V;
+    }
+
+    if (data->presentation) {
+        yaml_pres_node_drop_struct_tags(iop_env_ctx, data->presentation);
+    }
+
+    switch (data->type) {
+    case YAML_DATA_SCALAR:
+        break;
+    case YAML_DATA_SEQ:
+        tab_for_each_ptr(elem, &data->seq->datas) {
+            yaml_data_drop_struct_tags(iop_env_ctx, elem);
+        }
+        break;
+    case YAML_DATA_OBJ:
+        tab_for_each_ptr(kd, &data->obj->fields) {
+            yaml_data_drop_struct_tags(iop_env_ctx, &kd->data);
+        }
+        break;
+    }
+}
+
 /* Parse a document, and unpack it into its IOP type.
  *
  * Outside raw mode, the numbers and the booleans of the string fields
@@ -521,6 +642,9 @@ static int t_parse_yaml(
         } else {
             yaml_data_set_string_fields(iop_env_ctx, st, data);
         }
+        if (opts_g.standard) {
+            yaml_data_drop_struct_tags(iop_env_ctx, data);
+        }
     }
 
     return 0;
@@ -536,6 +660,9 @@ static int pack_yaml(
     int res = 0;
     unsigned flags = YAML_PACK_ALLOW_UNBOUND_VARIABLES;
 
+    if (opts_g.standard) {
+        flags |= YAML_PACK_STANDARD;
+    }
     pack_env = t_yaml_pack_env_new();
     if (opts_g.raw_mode) {
         /* use an empty document presentation to prevent any presentation
@@ -737,6 +864,15 @@ static const char *description[] = {
     "etc. With `-d`, it writes the IOP value instead: the fields come in ",
     "the order of the type, without the default values.",
     "",
+    "With `--standard`, the output is standard YAML that other YAML ",
+    "readers, such as PyYAML or Helm, read as the IOP parser does: a ",
+    "class is a `_class` key, and ambiguous strings are quoted. Without ",
+    "`-d`, the tag of a struct or a union is a `_class` key too, which ",
+    "the IOP unpacker refuses: with `-d`, the tags of the structs and the ",
+    "unions are dropped. Without `--raw`, the include tags, the variables ",
+    "and the merge keys of the input stay. The output without this option ",
+    "can still be read by older versions.",
+    "",
     "Here are a few examples:",
     "",
     "# reformat the input",
@@ -760,6 +896,9 @@ static const char *description[] = {
     "# Output the raw AST of a YAML document",
     "$ yamlfmt --raw doc.yml",
     "",
+    "# Output the whole document as standard YAML, for example for Helm",
+    "$ yamlfmt -d iop.so --raw --standard doc.yml",
+    "",
     NULL
 };
 
@@ -780,6 +919,10 @@ int main(int argc, char **argv)
         OPT_FLAG(
             'r', "raw", &opts_g.raw_mode,
             "Format without any presentation details."
+        ),
+        OPT_FLAG(
+            's', "standard", &opts_g.standard,
+            "Write standard YAML, for other YAML readers."
         ),
         OPT_FLAG(
             0, "delete", &opts_g.delete_input_files,

@@ -47,16 +47,11 @@ class YamlfmtTest(z.TestCase):
         with open(os.path.join(self.dir, name)) as f:
             self.assertEqual(f.read(), content)
 
-    def yamlfmt(self, *args: str) -> str:
+    def yamlfmt(self, *args: str, dso: bool = True) -> str:
+        if dso:
+            args = ('-d', TSTIOP_PLUGIN, '-t', 'tstiop.MyStructAOpt', *args)
         res = subprocess.run(
-            [
-                YAMLFMT,
-                '-d',
-                TSTIOP_PLUGIN,
-                '-t',
-                'tstiop.MyStructAOpt',
-                *args,
-            ],
+            [YAMLFMT, *args],
             cwd=self.dir,
             capture_output=True,
             text=True,
@@ -171,6 +166,58 @@ class YamlfmtTest(z.TestCase):
         os.mkdir(os.path.join(self.dir, 'out'))
         self.yamlfmt('main.yml', '-o', 'out/main.yml')
         self.check_file('out/neg.yml', 'j: -5\n')
+
+    # }}}
+    # {{{ Standard output
+
+    def test_standard_tags(self) -> None:
+        # Without -d, each tag of an object becomes a "_class" key. With -d,
+        # the tags of the structs and the unions are dropped: the IOP
+        # unpacker refuses a "_class" key on them.
+        self.write(
+            'tags.yml',
+            '!tstiop.MyStructAOpt\n'
+            'l: !tstiop.MyUnionA\n'
+            '  ua: 1\n'
+            'o: !tstiop.MyStructB\n'
+            '  a: 2\n'
+            'cls2: !tstiop.MyClass2\n'
+            '  int1: 1\n'
+            '  int2: 2\n',
+        )
+        self.assertEqual(
+            self.yamlfmt('--standard', 'tags.yml', dso=False),
+            '_class: tstiop.MyStructAOpt\n'
+            'l:\n'
+            '  _class: tstiop.MyUnionA\n'
+            '  ua: 1\n'
+            'o:\n'
+            '  _class: tstiop.MyStructB\n'
+            '  a: 2\n'
+            'cls2:\n'
+            '  _class: tstiop.MyClass2\n'
+            '  int1: 1\n'
+            '  int2: 2\n',
+        )
+        self.assertEqual(
+            self.yamlfmt('--standard', 'tags.yml'),
+            'l:\n'
+            '  ua: 1\n'
+            'o:\n'
+            '  a: 2\n'
+            'cls2:\n'
+            '  _class: tstiop.MyClass2\n'
+            '  int1: 1\n'
+            '  int2: 2\n',
+        )
+
+        # so are the tags of the values that the presentation keeps, such
+        # as a merge source that a key replaces
+        self.write('b.yml', 'o: !tstiop.MyStructB\n  a: 2\n')
+        self.write('main.yml', '<<: !include:b.yml\no:\n  a: 3\n')
+        os.mkdir(os.path.join(self.dir, 'out'))
+        self.yamlfmt('--standard', 'main.yml', '-o', 'out/main.yml')
+        self.check_file('out/b.yml', 'o:\n  a: 2\n')
 
     # }}}
 
