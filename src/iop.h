@@ -478,6 +478,14 @@ static inline check_constraints_f *nullable iop_field_get_constraints_cb(
     return NULL;
 }
 
+/** Return whether \p en rejects the values that it does not name. */
+static inline bool iop_enum_is_strict(const iop_enum_t *nonnull en)
+{
+    unsigned en_flags = en->flags;
+
+    return TST_BIT(&en_flags, IOP_ENUM_STRICT);
+}
+
 static inline bool iop_field_has_constraints(
     const iop_struct_t *nonnull desc, const iop_field_t *nonnull fdesc
 )
@@ -490,8 +498,8 @@ static inline bool iop_field_has_constraints(
     if (TST_BIT(&fdesc_flags, IOP_FIELD_NO_EMPTY_ARRAY)) {
         return true;
     }
-    if (fdesc->type == IOP_T_ENUM && fdesc->u1.en_desc->flags) {
-        return true;
+    if (fdesc->type == IOP_T_ENUM) {
+        return iop_enum_is_strict(fdesc->u1.en_desc);
     }
     return false;
 }

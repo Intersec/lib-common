@@ -5387,6 +5387,40 @@ Z_GROUP_EXPORT(iop) {
         c.c = 3;
         CHECK_VALID(st_c, &c, "c");
 
+        /* In a class field: B2 has no constraint of its own, but its value
+         * can be a C1, and B2 inherits the constraint of A1. */
+        {
+            tstiop_inheritance__class_container__t cc;
+            tstiop_inheritance__a1__t a1;
+            tstiop_inheritance__b2__t b2;
+            const iop_struct_t *st_cc =
+                &tstiop_inheritance__class_container__s;
+
+            iop_init(tstiop_inheritance__a1, &a1);
+            iop_init(tstiop_inheritance__b2, &b2);
+            iop_init(tstiop_inheritance__class_container, &cc);
+            cc.a1 = &a1;
+
+            cc.b2 = iop_obj_vcast(tstiop_inheritance__b2, &c);
+            c.c = 0;
+            CHECK_INVALID(
+                st_cc, &cc, "cc",
+                "in b2 of type tstiop_inheritance.C1: violation of"
+                " constraint nonZero on field c"
+            );
+            c.c = 3;
+
+            cc.b2 = &b2;
+            b2.a = 0;
+            CHECK_INVALID(
+                st_cc, &cc, "cc",
+                "in b2 of type tstiop_inheritance.A1: violation of"
+                " constraint nonZero on field a"
+            );
+            b2.a = 1;
+            CHECK_VALID(st_cc, &cc, "cc");
+        }
+
 #undef CHECK_TAB
 #undef CHECK_UNION
 #undef CHECK_VALID

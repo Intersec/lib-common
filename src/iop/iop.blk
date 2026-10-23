@@ -3785,7 +3785,7 @@ int iop_field_check_constraints(
     }
     switch (fdesc->type) {
     case IOP_T_ENUM:
-        if (TST_BIT(&fdesc->u1.en_desc->flags, IOP_ENUM_STRICT)) {
+        if (iop_enum_is_strict(fdesc->u1.en_desc)) {
             const iop_enum_t *en_desc = fdesc->u1.en_desc;
 
             for (int j = 0; j < n; j++) {
@@ -3868,6 +3868,34 @@ int iop_field_check_constraints(
     return 0;
 }
 
+/* Whether the constraint check of the struct can refuse the value of the
+ * field. The other fields are skipped: a struct with a single constrained
+ * field then costs little more to check than a struct without constraints. */
+static bool iop_field_needs_check(const iop_field_t *fdesc)
+{
+    unsigned fdesc_flags = fdesc->flags;
+
+    /* Test the flag, not iop_field_has_constraints(): the check reads the
+     * callback anyway, so the attributes are looked up once. */
+    if (TST_BIT(&fdesc_flags, IOP_FIELD_CHECK_CONSTRAINTS) ||
+        TST_BIT(&fdesc_flags, IOP_FIELD_NO_EMPTY_ARRAY))
+    {
+        return true;
+    }
+    if (fdesc->type == IOP_T_ENUM) {
+        return iop_enum_is_strict(fdesc->u1.en_desc);
+    }
+    if (fdesc->type == IOP_T_STRUCT || fdesc->type == IOP_T_UNION) {
+        unsigned st_flags = fdesc->u1.st_desc->flags;
+
+        /* The value of a class field can be of a child class, and a parent
+         * of the declared class can have constraints. */
+        return iop_field_is_class(fdesc) ||
+               TST_BIT(&st_flags, IOP_STRUCT_HAS_CONSTRAINTS);
+    }
+    return false;
+}
+
 static int
 __iop_check_constraints_struct(const iop_struct_t *desc, const void *val)
 {
@@ -3891,6 +3919,9 @@ __iop_check_constraints_struct(const iop_struct_t *desc, const void *val)
         const void *ptr = (char *)val + fdesc->data_offs;
         int n = 1;
 
+        if (!iop_field_needs_check(fdesc)) {
+            continue;
+        }
         if (fdesc->repeat == IOP_R_OPTIONAL) {
             if (!iop_opt_field_isset(fdesc->type, ptr)) {
                 continue;

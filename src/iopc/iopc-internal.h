@@ -898,7 +898,7 @@ static inline bool iopc_enum_is_strict(const iopc_enum_t *nonnull en)
 static inline bool iopc_field_enum_is_strict(const iopc_field_t *nonnull f)
 {
     if (f->has_external_type) {
-        return TST_BIT(&f->external_en->flags, IOP_ENUM_STRICT);
+        return iop_enum_is_strict(f->external_en);
     }
     return iopc_enum_is_strict(f->enum_def);
 }

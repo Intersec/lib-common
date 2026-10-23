@@ -1647,7 +1647,7 @@ iop__package_elem__t *mp_iopsq_elem_from_iop_enum(
 
     values = MP_IOP_ARRAY_NEW(mp, iop__enum_val, en->enum_len);
     desc->name = mp_lstr_dup(mp, iopsq_short_name(en->fullname));
-    desc->strict = TST_BIT(&en->flags, IOP_ENUM_STRICT);
+    desc->strict = iop_enum_is_strict(en);
 
     for (int i = 0; i < en->enum_len; i++) {
         iop__enum_val__t *v = &values.tab[i];
