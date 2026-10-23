@@ -2069,6 +2069,7 @@ static int t_yaml_env_parse_tag(
     }};
     yaml_pos_t tag_pos_start = yaml_env_get_pos(env);
     pstream_t tag;
+    bool is_std_tag;
 
     if (out->tag.s) {
         return yaml_env_set_err(
@@ -2079,13 +2080,25 @@ static int t_yaml_env_parse_tag(
     assert(ps_peekc(env->ps) == '!');
     yaml_env_skipc(env);
 
-    if (!isalpha(ps_peekc(env->ps))) {
+    /* "!!" starts a tag of standard YAML */
+    is_std_tag =
+        ps_has(&env->ps, 2) && env->ps.s[0] == '!' && isalpha(env->ps.s[1]);
+    if (!is_std_tag && !isalpha(ps_peekc(env->ps))) {
         return yaml_env_set_err(
             env, YAML_ERR_INVALID_TAG, "must start with a letter"
         );
     }
 
     tag = ps_get_span(&env->ps, &ctype_tag);
+    if (is_std_tag && !lstr_equal(LSTR_PS_V(&tag), LSTR("!binary"))) {
+        yaml_span_t span;
+
+        yaml_span_init(&span, env, tag_pos_start, yaml_env_get_pos(env));
+        return yaml_env_set_err_at(
+            env, &span, YAML_ERR_INVALID_TAG,
+            "only the !!binary tag of standard YAML is supported"
+        );
+    }
     if (!isspace(ps_peekc(env->ps)) && !ps_done(&env->ps)) {
         return yaml_env_set_err(
             env, YAML_ERR_INVALID_TAG, "wrong character in tag"
@@ -2097,7 +2110,8 @@ static int t_yaml_env_parse_tag(
     yaml_env_start_data_with_pos(
         env, YAML_DATA_SCALAR, tag_pos_start, true, out
     );
-    out->tag = LSTR_PS_V(&tag);
+    /* "!!binary" is the "!bin" tag of IOP YAML */
+    out->tag = is_std_tag ? LSTR("bin") : LSTR_PS_V(&tag);
     yaml_env_end_data(env, out);
     out->tag_span = t_new(yaml_span_t, 1);
     *out->tag_span = out->span;

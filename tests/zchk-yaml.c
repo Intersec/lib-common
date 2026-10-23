@@ -2938,6 +2938,25 @@ Z_GROUP_EXPORT(yaml) {
             z_check_yaml_scalar(&data, YAML_SCALAR_BYTES, 1, 1, 1, 10)
         );
         Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR_DATA_V("\xd7\x6d\xf8", 3));
+
+        /* "!!binary" is the binary tag of standard YAML */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "!!binary |\n"
+            "  SGVs\n"
+            "  bG8=\n",
+
+            "!bin \"SGVsbG8=\""
+        ));
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("Hello"));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "!!str a",
+
+            "<string>:1:1: invalid tag, only the !!binary tag of standard "
+            "YAML is supported\n"
+            "!!str a\n"
+            "^^^^^"
+        ));
     } Z_TEST_END;
 
     /* }}} */
