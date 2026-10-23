@@ -1092,6 +1092,20 @@ int strconv_hexencode(char *dest, int size, const void *src, int len)
     return len * 2;
 }
 
+int unicode_escape(char buf[static UNICODE_ESCAPE_LEN], int c)
+{
+    assert(c <= UNICODE_CODEPOINT_MAX);
+    if (c > 0xffff) {
+        int adj = c - 0x10000;
+
+        return snprintf(
+            buf, UNICODE_ESCAPE_LEN, "\\u%04x\\u%04x", 0xd800 + (adj >> 10),
+            0xdc00 + (adj & 0x3ff)
+        );
+    }
+    return snprintf(buf, UNICODE_ESCAPE_LEN, "\\u%04x", c);
+}
+
 static int utf8_strcmp_(
     const char *str1, int len1, const char *str2, int len2, bool strip,
     bool starts_with, uint32_t const str_conv[], int str_conv_len

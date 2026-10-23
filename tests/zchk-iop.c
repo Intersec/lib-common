@@ -3356,6 +3356,22 @@ Z_GROUP_EXPORT(iop) {
             );
         }
 
+        /* ps_getuc() decodes these invalid bytes as U+110000: they are
+         * written one by one, as the other invalid UTF-8 */
+        {
+            tstiop__string_test__t st;
+
+            st.test_string = LSTR("\xf4\x90\x80\x80");
+
+            sb_reset(&sb);
+            Z_ASSERT_N(iop_sb_jpack(
+                &sb, &tstiop__string_test__s, &st, IOP_JPACK_MINIMAL
+            ));
+            Z_ASSERT_STREQUAL(
+                sb.data, "{\"testString\":\"\\u00f4\\u0090\\u0080\\u0080\"}"
+            );
+        }
+
         /* Test full round-trip: encode -> decode -> encode */
         {
             tstiop__string_test__t orig;

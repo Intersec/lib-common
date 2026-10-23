@@ -111,6 +111,21 @@ static inline int unicode_tolower(int c)
                                                       : c;
 }
 
+/* Size of the buffer of unicode_escape(): a surrogate pair and a NUL. */
+#  define UNICODE_ESCAPE_LEN 13
+
+/* Write the escape sequence "\uXXXX" of the code point \p c in \p buf.
+ * Above U+FFFF, write a surrogate pair "\uXXXX\uXXXX", as JSON does.
+ * \p c is at most U+10FFFF.
+ *
+ * \return the length written.
+ */
+#  ifndef __cplusplus
+int unicode_escape(char buf[static UNICODE_ESCAPE_LEN], int c) __attr_leaf__;
+#  else
+int unicode_escape(char buf[], int c) __attr_leaf__;
+#  endif
+
 static inline uint8_t __pstrputuc(char *nonnull dst, int32_t c)
 {
     uint8_t len;

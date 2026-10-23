@@ -2518,6 +2518,24 @@ Z_GROUP_EXPORT(yaml) {
         ));
         Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("a\tb"));
 
+        /* a character above U+FFFF is written as a surrogate pair, which
+         * the parsers of 2024.6 and later read */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "\"\\U0001F600\"", "\"\\ud83d\\ude00\""
+        ));
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("\xf0\x9f\x98\x80"));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "\"\\ud83d\\ude00\"", NULL
+        ));
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("\xf0\x9f\x98\x80"));
+
+        /* ps_getuc() decodes these invalid bytes as U+110000: they are
+         * written one by one, as the other invalid UTF-8 */
+        yaml_data_set_string(&data, LSTR("\xf4\x90\x80\x80"));
+        Z_HELPER_RUN(z_yaml_test_pack(
+            &data, NULL, 0, "\"\\u00f4\\u0090\\u0080\\u0080\""
+        ));
+
         /* a code point above U+10FFFF is invalid */
         Z_HELPER_RUN(z_yaml_test_parse_fail(
             0, "\"\\U80000000\"",

@@ -76,7 +76,8 @@ else: empty, equal to `~`/`null`, starting with one of
 `! & * - . [ { '`, containing `:`/`#`/control characters/`$(`, or with
 leading/trailing whitespace. Inside a flow collection, a string that
 contains `, [ ] { }` is quoted too. Non-ASCII and invalid UTF-8 are written
-as `\uXXXX` escapes.
+as `\uXXXX` escapes, and the characters above U+FFFF as surrogate
+pairs of `\uXXXX` escapes, as in IOP JSON.
 
 == Sequences and objects
 

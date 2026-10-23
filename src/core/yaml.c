@@ -4646,6 +4646,7 @@ static int yaml_pack_quoted_string(
             0x00000000,
         }};
         const uint8_t *p = ps.b;
+        pstream_t uc_start;
         size_t nbchars;
         int c;
 
@@ -4656,9 +4657,13 @@ static int yaml_pack_quoted_string(
             break;
         }
 
-        /* Assume broken utf-8 is mixed latin1 */
+        /* Assume broken utf-8 is mixed latin1. ps_getuc() decodes some
+         * invalid sequences to values above U+10FFFF: they are broken
+         * too. */
+        uc_start = ps;
         c = ps_getuc(&ps);
-        if (unlikely(c < 0)) {
+        if (unlikely(c < 0 || c > UNICODE_CODEPOINT_MAX)) {
+            ps = uc_start;
             c = ps_getc(&ps);
         }
         switch (c) {
@@ -4714,7 +4719,10 @@ static int yaml_pack_quoted_string(
         default: {
             char ibuf[IBUF_LEN];
 
-            WRITE(ibuf, sprintf(ibuf, "\\u%04x", c));
+            /* Above U+FFFF, write a surrogate pair, as IOP JSON does. No
+             * released parser reads "\U", and the parsers of 2024.6 and
+             * later read a pair. */
+            WRITE(ibuf, unicode_escape(ibuf, c));
         } break;
         }
     }

@@ -2434,6 +2434,7 @@ static int write_string(
             }};
 
             const uint8_t *p = ps.b;
+            pstream_t uc_start;
             size_t nbchars;
             int c;
 
@@ -2443,30 +2444,17 @@ static int write_string(
             if (ps_done(&ps)) {
                 break;
             }
-            /* Assume broken utf-8 is mixed latin1 */
+            /* Assume broken utf-8 is mixed latin1. ps_getuc() decodes some
+             * invalid sequences to values above U+10FFFF: they are broken
+             * too. */
+            uc_start = ps;
             c = ps_getuc(&ps);
-            if (unlikely(c < 0)) {
+            if (unlikely(c < 0 || c > UNICODE_CODEPOINT_MAX)) {
+                ps = uc_start;
                 c = ps_getc(&ps);
             }
 
-            /* Handle characters beyond BMP using surrogate pairs */
-            if (c >= 0x10000 && c <= UNICODE_CODEPOINT_MAX) {
-                /* Calculate surrogate pair */
-                int adj = c - 0x10000;
-                int high_surrogate = 0xD800 + (adj >> 10);
-                int low_surrogate = 0xDC00 + (adj & 0x3FF);
-
-                /* Write surrogate pair */
-                WRITE(
-                    ibuf,
-                    sprintf(
-                        ibuf, "\\u%04x\\u%04x", high_surrogate, low_surrogate
-                    )
-                );
-            } else {
-                /* Write single Unicode escape */
-                WRITE(ibuf, sprintf(ibuf, "\\u%04x", c));
-            }
+            WRITE(ibuf, unicode_escape(ibuf, c));
         }
     }
 
