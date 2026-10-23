@@ -47,16 +47,21 @@ class YamlfmtTest(z.TestCase):
         with open(os.path.join(self.dir, name)) as f:
             self.assertEqual(f.read(), content)
 
-    def yamlfmt(self, *args: str, dso: bool = True) -> str:
+    def run_yamlfmt(
+        self, *args: str, dso: bool = True
+    ) -> subprocess.CompletedProcess[str]:
         if dso:
             args = ('-d', TSTIOP_PLUGIN, '-t', 'tstiop.MyStructAOpt', *args)
-        res = subprocess.run(
+        return subprocess.run(
             [YAMLFMT, *args],
             cwd=self.dir,
             capture_output=True,
             text=True,
             check=False,
         )
+
+    def yamlfmt(self, *args: str, dso: bool = True) -> str:
+        res = self.run_yamlfmt(*args, dso=dso)
         self.assertEqual(res.returncode, 0, res.stderr)
         return res.stdout
 
@@ -218,6 +223,86 @@ class YamlfmtTest(z.TestCase):
         os.mkdir(os.path.join(self.dir, 'out'))
         self.yamlfmt('--standard', 'main.yml', '-o', 'out/main.yml')
         self.check_file('out/b.yml', 'o:\n  a: 2\n')
+
+    # }}}
+
+    # {{{ Compatibility check
+
+    def test_check_compat_unbound_variable(self) -> None:
+        # The product refuses a file that it loads if a variable is unbound:
+        # with a type, the check refuses it too. Without a DSO, the check
+        # only reads the YAML.
+        self.write('unbound.yml', 'j: $(x)\n')
+        res = self.run_yamlfmt('--check-compat', 'unbound.yml')
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn('there are unbound variables: x', res.stderr)
+        self.yamlfmt('--check-compat', 'unbound.yml', dso=False)
+
+    def test_check_compat_report(self) -> None:
+        # each construct that changes meaning is printed, with the status 1
+        self.write('quote.yml', "j: 'x'\n")
+        res = self.run_yamlfmt('--check-compat', 'quote.yml', dso=False)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn(
+            'quote.yml:1:4: single quotes delimit the string', res.stdout
+        )
+
+        # only the IOP type tells that a string is in a bytes field
+        self.write('bytes.yml', 'i: abcd\n')
+        res = self.run_yamlfmt('--check-compat', 'bytes.yml', dso=False)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        res = self.run_yamlfmt('--check-compat', 'bytes.yml')
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn(
+            'bytes.yml:1:4: a string in a bytes field is decoded from Base64',
+            res.stdout,
+        )
+
+        # the report of a file comes before the error of the next one, and
+        # an error with no position names its file
+        self.write('unbound.yml', 'j: $(x)\n')
+        res = self.run_yamlfmt('--check-compat', 'quote.yml', 'unbound.yml')
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn('quote.yml:1:4: ', res.stdout)
+        self.assertIn('unbound.yml: ', res.stderr)
+
+        # a construct of an included file is reported in that file
+        self.write('include.yml', '!include:quote.yml\n')
+        res = self.run_yamlfmt('--check-compat', 'include.yml', dso=False)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn('include.yml:1:1: in included file', res.stdout)
+        self.assertIn(
+            'quote.yml:1:4: single quotes delimit the string', res.stdout
+        )
+
+    def test_check_compat_error_file_name(self) -> None:
+        # an error names its file once, even if the name of the file starts
+        # the text of the error
+        self.write('the', 'j: $(x)\n')
+        res = self.run_yamlfmt('--check-compat', 'the')
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertEqual(
+            res.stderr,
+            'the: the document is invalid: there are unbound variables: x\n',
+        )
+        res = self.run_yamlfmt('--check-compat', 'missing.yml')
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertEqual(res.stderr.count('missing.yml'), 1, res.stderr)
+
+    def test_check_compat_usage(self) -> None:
+        # a usage error exits with 2, wherever the option is
+        res = self.run_yamlfmt(
+            '--bogus', '--check-compat', 'a.yml', dso=False
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        res = self.run_yamlfmt(
+            '--check-compat', '--bogus', 'a.yml', dso=False
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+
+        # outside this mode, yamlfmt takes one file
+        res = self.run_yamlfmt('a.yml', 'b.yml', dso=False)
+        self.assertEqual(res.returncode, 1, res.stderr)
 
     # }}}
 

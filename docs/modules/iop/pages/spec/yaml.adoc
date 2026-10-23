@@ -353,7 +353,9 @@ follows standard YAML for them, and the IOP unpacker reads a string in a
 To check that a document keeps its meaning, parse it with the flag
 `YAML_PARSE_REPORT_CHANGES`: the parser then reports each of these
 constructs, in the document and in its included files. The IOP
-unpacker reports the strings in `bytes` fields.
+unpacker reports the strings in `bytes` fields. The tool
+`yamlfmt --check-compat <file>...` prints this report for configuration
+files, and exits with the status 1 if a construct changes meaning.
 `yamlfmt --standard` converts a document to standard YAML.
 
 == Presentation round-trip

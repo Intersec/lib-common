@@ -28,6 +28,7 @@ static struct {
     bool json_input;
     bool raw_mode;
     bool standard;
+    bool check_compat;
     bool delete_input_files;
     bool help;
 } opts_g;
@@ -607,44 +608,33 @@ static void yaml_data_drop_struct_tags(
 
 /* Parse a document, and unpack it into its IOP type.
  *
- * Outside raw mode, the numbers and the booleans of the string fields
- * become strings, see yaml_data_set_string_fields().
+ * \param[in,out] st     The IOP type of the document. If it is NULL and a
+ *                       DSO is given, it is set from the document.
+ * \param[out]    value  The IOP value, if \p st is set.
  */
 static int t_parse_yaml(
     yaml_parse_t *env, const iop_env_ctx_t *nonnull iop_env_ctx,
-    const iop_dso_t *nullable dso, const iop_struct_t *nullable st,
+    const char *nullable filename, const iop_dso_t *nullable dso,
+    const iop_struct_t * nullable * nonnull st, void *nullable *nonnull value,
     yaml_data_t *nonnull data, sb_t *nonnull err
 )
 {
+    *value = NULL;
     RETHROW(t_yaml_parse(env, data, err));
-    if (!st && dso) {
-        st = RETHROW_PN(get_document_type(iop_env_ctx, data, err));
+    if (!*st && dso) {
+        *st = get_document_type(iop_env_ctx, data, err);
+        if (!*st) {
+            if (filename) {
+                sb_prependf(err, "%s: ", filename);
+            }
+            return -1;
+        }
     }
 
-    if (st) {
-        void *out = NULL;
-
+    if (*st) {
         RETHROW(
-            t_iop_yunpack_ptr_yaml_data(iop_env_ctx, data, st, &out, 0, err)
+            t_iop_yunpack_ptr_yaml_data(iop_env_ctx, data, *st, value, 0, err)
         );
-        if (opts_g.raw_mode) {
-            lstr_t tag = data->tag;
-
-            /* Write the IOP value instead of the parsed document. The
-             * parsed AST does not know the IOP types: a number in a string
-             * field, such as "mnc: 01", would be written "mnc: 1". The AST
-             * of the IOP value has no tag on a struct: keep the tag of the
-             * document, so that its type is still known. */
-            t_iop_to_yaml_data(st, out, data);
-            if (!data->tag.s) {
-                data->tag = tag;
-            }
-        } else {
-            yaml_data_set_string_fields(iop_env_ctx, st, data);
-        }
-        if (opts_g.standard) {
-            yaml_data_drop_struct_tags(iop_env_ctx, data);
-        }
     }
 
     return 0;
@@ -697,6 +687,7 @@ static int repack_yaml(
     t_scope;
     yaml_parse_t *env;
     yaml_data_t data;
+    void *value;
     lstr_t file = LSTR_NULL_V;
     int res = 0;
     unsigned flags = YAML_PARSE_GEN_PRES_DATA;
@@ -721,11 +712,32 @@ static int repack_yaml(
         yaml_parse_attach_ps(env, ps_initlstr(&file));
     }
 
-    if (t_parse_yaml(env, iop_env_ctx, dso, st, &data, err) < 0) {
+    if (t_parse_yaml(
+            env, iop_env_ctx, filename, dso, &st, &value, &data, err
+        ) < 0)
+    {
         res = -1;
         goto end;
     }
 
+    if (st && opts_g.raw_mode) {
+        lstr_t tag = data.tag;
+
+        /* Write the IOP value instead of the parsed document. The parsed
+         * AST does not know the IOP types: a number in a string field, such
+         * as "mnc: 01", would be written "mnc: 1". The AST of the IOP value
+         * has no tag on a struct: keep the tag of the document, so that its
+         * type is still known. */
+        t_iop_to_yaml_data(st, value, &data);
+        if (!data.tag.s) {
+            data.tag = tag;
+        }
+    } else if (st) {
+        yaml_data_set_string_fields(iop_env_ctx, st, &data);
+    }
+    if (st && opts_g.standard) {
+        yaml_data_drop_struct_tags(iop_env_ctx, &data);
+    }
     res = pack_yaml(&data, NULL, err);
 
 end:
@@ -839,6 +851,109 @@ static int parse_and_repack(
     }
 }
 
+/* Check that a document and its included files keep their meaning with
+ * this version of the parser.
+ *
+ * The constructs are printed even when the document does not unpack into
+ * its IOP type.
+ *
+ * \param[out] err  Set on error.
+ * \return the number of constructs that older versions of the parser read
+ *         differently.
+ */
+static int check_compat(
+    const iop_env_ctx_t *nonnull iop_env_ctx, const char *nonnull filename,
+    const iop_dso_t *nullable dso, const iop_struct_t *nullable st,
+    sb_t *nonnull err
+)
+{
+    t_scope;
+    yaml_parse_t *env;
+    yaml_data_t data;
+    void *value;
+    SB_1k(changes);
+    unsigned flags = YAML_PARSE_REPORT_CHANGES;
+    int res = 0;
+
+    if (!dso && !st) {
+        /* no IOP validation, so variables can be unbound */
+        flags |= YAML_PARSE_ALLOW_UNBOUND_VARIABLES;
+    }
+
+    env = t_yaml_parse_new(flags);
+    if (t_yaml_parse_attach_file(env, filename, NULL, err) < 0) {
+        goto end;
+    }
+
+    /* With a DSO, check that the document still unpacks into its type.
+     * The IOP unpacker reports changes too, such as the strings in bytes
+     * fields. On an error, the changes found before it are still printed:
+     * they can explain the error. The caller prints the error. */
+    if (t_parse_yaml(
+            env, iop_env_ctx, filename, dso, &st, &value, &data, err
+        ) < 0)
+    {
+        const char *rest = NULL;
+
+        /* Name the file of an error that has no position, such as an
+         * unbound variable. A file name can start the text of an error,
+         * so check the ':' after it. */
+        if (!strstart(err->data, filename, &rest) || *rest != ':') {
+            sb_prependf(err, "%s: ", filename);
+        }
+    }
+
+    res = yaml_parse_print_changes(env, &changes);
+    printf("%.*s", changes.len, changes.data);
+
+end:
+    yaml_parse_delete(&env);
+    return res;
+}
+
+static int check_compat_files(
+    const iop_env_t *nonnull iop_env, int nb_files,
+    char *nonnull *nonnull files, const iop_dso_t *nullable dso
+)
+{
+    iop_env_ctx_scope(iop_env, iop_env_ctx);
+    const iop_struct_t *st = NULL;
+    int nb_changes = 0;
+    bool has_errors = false;
+    SB_1k(err);
+
+    if (opts_g.type_name) {
+        st = get_iop_type(iop_env_ctx, LSTR(opts_g.type_name), &err);
+        if (!st) {
+            fprintf(stderr, "%.*s\n", err.len, err.data);
+            return 2;
+        }
+    }
+
+    for (int i = 0; i < nb_files; i++) {
+        sb_reset(&err);
+        nb_changes += check_compat(iop_env_ctx, files[i], dso, st, &err);
+        /* The changes of a file can explain its error: write them first,
+         * even when stdout is a pipe. */
+        fflush(stdout);
+        if (err.len > 0) {
+            fprintf(stderr, "%.*s\n", err.len, err.data);
+            has_errors = true;
+        }
+    }
+
+    if (nb_changes > 0) {
+        fprintf(
+            stderr,
+            "%d construct(s) change meaning with this version, "
+            "see above\n",
+            nb_changes
+        );
+    }
+
+    return has_errors ? 2 : nb_changes > 0 ? 1 : 0;
+}
+
 static const char *description[] = {
     "Validate & reformat a YAML document.",
     "",
@@ -873,6 +988,19 @@ static const char *description[] = {
     "and the merge keys of the input stay. The output without this option ",
     "can still be read by older versions.",
     "",
+    "With `--check-compat`, the IOP-YAML files are only checked: each ",
+    "construct that older versions of the parser read differently is ",
+    "printed, in the files and in their included files. This mode takes ",
+    "one file or more, and does not read stdin. Give only the files that ",
+    "the product loads, since their included files are checked with ",
+    "them. The exit status is 0 if the files keep their meaning, 1 if ",
+    "some constructs change meaning, and 2 on error. ",
+    "With `-d`, the documents are also unpacked into their IOP type, ",
+    "given with `-t` or named by a tag or a `_class` field. Only then are ",
+    "the strings in `bytes` fields reported: the IOP type tells which ",
+    "fields are `bytes`. Only `-d` and `-t` apply in this mode: the other ",
+    "options are ignored.",
+    "",
     "Here are a few examples:",
     "",
     "# reformat the input",
@@ -898,6 +1026,11 @@ static const char *description[] = {
     "",
     "# Output the whole document as standard YAML, for example for Helm",
     "$ yamlfmt -d iop.so --raw --standard doc.yml",
+    "",
+    "# Check that the IOP-YAML configurations of two environments keep ",
+    "# their meaning",
+    "$ yamlfmt -d iop.so --check-compat prod/etc/product.yml "
+    "preprod/etc/product.yml",
     "",
     NULL
 };
@@ -925,6 +1058,10 @@ int main(int argc, char **argv)
             "Write standard YAML, for other YAML readers."
         ),
         OPT_FLAG(
+            0, "check-compat", &opts_g.check_compat,
+            "Only report the constructs that changed meaning."
+        ),
+        OPT_FLAG(
             0, "delete", &opts_g.delete_input_files,
             "Delete input files (if in JSON format only)."
         ),
@@ -932,18 +1069,34 @@ int main(int argc, char **argv)
     };
     SB_1k(err);
     int ret = EXIT_SUCCESS;
+    int err_status = EXIT_FAILURE;
 
     arg0 = NEXTARG(argc, argv);
+    /* With --check-compat, the status 1 means that constructs change
+     * meaning: an error exits with 2, a usage error too, even if parseopt()
+     * stops before it reads the option. */
+    for (int i = 0; i < argc; i++) {
+        if (strequal(argv[i], "--check-compat")) {
+            err_status = 2;
+        }
+    }
     argc = parseopt(argc, argv, options, 0);
-    if (argc < 0 || opts_g.help) {
-        makeusage(!opts_g.help, arg0, "[<file>]", description, options);
+    if (argc < 0 || opts_g.help || (opts_g.check_compat && argc == 0) ||
+        (!opts_g.check_compat && argc > 1))
+    {
+        makeusage(
+            opts_g.help ? EXIT_SUCCESS : err_status, arg0, "[<file>...]",
+            description, options
+        );
     }
 
     if (argc >= 1) {
-        filename = NEXTARG(argc, argv);
+        filename = argv[0];
     }
 
-    if (opts_g.json_input && (!opts_g.dso_path || !opts_g.type_name)) {
+    if (!opts_g.check_compat && opts_g.json_input &&
+        (!opts_g.dso_path || !opts_g.type_name))
+    {
         fprintf(stderr, "both `-d` and `-t`` are required with JSON input\n");
         return EXIT_FAILURE;
     }
@@ -956,9 +1109,14 @@ int main(int argc, char **argv)
             fprintf(
                 stderr, "cannot open dso `%s`: %pL\n", opts_g.dso_path, &err
             );
-            ret = EXIT_FAILURE;
+            ret = err_status;
             goto end;
         }
+    }
+
+    if (opts_g.check_compat) {
+        ret = check_compat_files(iop_env, argc, argv, dso);
+        goto end;
     }
 
     if (parse_and_repack(iop_env, filename, dso, &err) < 0) {
