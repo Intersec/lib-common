@@ -116,6 +116,7 @@ static lstr_t yaml_data_get_type_name(const yaml_data_t *nonnull data)
     return LSTR_NULL_V;
 }
 
+/* Parse a document, and unpack it into its IOP type. */
 static int t_parse_yaml(
     yaml_parse_t *env, const iop_env_ctx_t *nonnull iop_env_ctx,
     const iop_struct_t *nullable st, yaml_data_t *nonnull data,
@@ -144,6 +145,19 @@ static int t_parse_yaml(
         RETHROW(
             t_iop_yunpack_ptr_yaml_data(iop_env_ctx, data, st, &out, 0, err)
         );
+        if (opts_g.raw_mode) {
+            lstr_t tag = data->tag;
+
+            /* Write the IOP value instead of the parsed document. The
+             * parsed AST does not know the IOP types: a number in a string
+             * field, such as "mnc: 01", would be written "mnc: 1". The AST
+             * of the IOP value has no tag on a struct: keep the tag of the
+             * document, so that its type is still known. */
+            t_iop_to_yaml_data(st, out, data);
+            if (!data->tag.s) {
+                data->tag = tag;
+            }
+        }
     }
 
     return 0;
@@ -355,9 +369,10 @@ static const char *description[] = {
     "written, including subfiles. It is a good idea to thus always output ",
     "in a subdirectory, to avoid writing subfiles everywhere.",
     "",
-    "The whole document can also be written without any presentation ",
-    "details. This will write the whole YAML AST without includes, ",
-    "comments, etc."
+    "With `--raw`, the whole document is written without any ",
+    "presentation details: the YAML AST, without includes, comments, ",
+    "etc. With `-d`, it writes the IOP value instead: the fields come in ",
+    "the order of the type, without the default values.",
     "",
     "Here are a few examples:",
     "",
