@@ -4233,8 +4233,7 @@ static int yaml_pack_scalar(
         break;
 
     case YAML_SCALAR_BYTES: {
-        t_scope;
-        t_SB_1k(sb);
+        SB_1k(sb);
 
         sb_add_lstr_b64(&sb, scalar->s, -1);
         res += yaml_pack_string(env, LSTR_SB_V(&sb), pres);

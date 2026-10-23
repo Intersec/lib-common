@@ -1191,6 +1191,9 @@ Z_GROUP_EXPORT(iop_yaml) {
             "t: 20",
             NULL);
 
+        /* bytes, as the first data, packed into a small buffer */
+        TST(&tstiop__my_struct_a_opt__s, "i: !bin YmxvYg==", NULL);
+
         /* test uint unpacking into different IOP number sizes */
         TST(&tstiop__my_struct_a_opt__s,
             "a: 5\n"
