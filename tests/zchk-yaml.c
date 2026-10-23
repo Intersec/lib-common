@@ -2499,6 +2499,20 @@ Z_GROUP_EXPORT(yaml) {
         );
         Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("$(a"));
 
+        /* a '#' starts a comment only after a space */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "a#b # c\n", "\"a#b\" # c\n"
+        ));
+        Z_HELPER_RUN(
+            z_check_yaml_scalar(&data, YAML_SCALAR_STRING, 1, 1, 1, 4)
+        );
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("a#b"));
+
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "[a#b, c] # d\n", "[ \"a#b\", c ] # d\n"
+        ));
+        Z_ASSERT_LSTREQUAL(data.seq->datas.tab[0].scalar.s, LSTR("a#b"));
+
         /* single-quoted strings have no escape sequence, except "''" */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
             &data, NULL, NULL, 0, "'it''s: \\n'", "\"it's: \\\\n\""
@@ -5612,6 +5626,15 @@ Z_GROUP_EXPORT(yaml) {
             "plain_key.yml:6:4: a key with '.', '/', '$' or '+' starts a "
             "key-value pair; before, the key and its value were one string\n"
             "- [a.b: c]\n"
+            "   ^^^\n"
+        ));
+
+        Z_HELPER_RUN(z_write_yaml_file("hash.yml", "a: b#c # d"));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "hash.yml", 1,
+            "hash.yml:1:4: a '#' after a non-space character is part of the "
+            "value; before, it started a comment\n"
+            "a: b#c # d\n"
             "   ^^^\n"
         ));
 

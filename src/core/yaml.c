@@ -2383,13 +2383,20 @@ yaml_env_get_scalar_ps(yaml_parse_t *nonnull env, bool in_flow)
         0x00000000,
         0x00000000,
     }};
-    pstream_t scalar;
+    const ctype_desc_t *end_chars;
+    pstream_t scalar = env->ps;
 
-    if (in_flow) {
-        scalar = ps_get_cspan(&env->ps, &ctype_scalarflowend);
-    } else {
-        scalar = ps_get_cspan(&env->ps, &ctype_scalarend);
+    end_chars = in_flow ? &ctype_scalarflowend : &ctype_scalarend;
+    ps_skip_cspan(&env->ps, end_chars);
+    /* A '#' starts a comment at the start of the scalar, or after a
+     * space. */
+    while (ps_peekc(env->ps) == '#' && env->ps.s > scalar.s &&
+           !isspace(env->ps.s[-1]))
+    {
+        __ps_skip(&env->ps, 1);
+        ps_skip_cspan(&env->ps, end_chars);
     }
+    scalar.s_end = env->ps.s;
 
     /* need to rtrim to remove extra spaces */
     ps_rtrim(&scalar);
@@ -2672,6 +2679,13 @@ t_yaml_env_parse_scalar(yaml_parse_t *env, bool in_flow, yaml_data_t *out)
 
     line = LSTR_PS_V(&ps_line);
     yaml_env_end_data(env, out);
+    if (env->changes && lstr_contains(line, LSTR("#"))) {
+        yaml_env_report_change(
+            env, &out->span,
+            "a '#' after a non-space character is part of the value; before, "
+            "it started a comment"
+        );
+    }
 
     /* The Base64 text of a binary tag is a string, even "1234". */
     if (!lstr_equal(out->tag, LSTR("bin"))) {

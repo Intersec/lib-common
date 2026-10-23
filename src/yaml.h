@@ -190,6 +190,8 @@ typedef enum yaml_parse_flags_t {
      *  * a key with '.', '/', '$' or '+' that starts an object, such as
      *    "app.kubernetes.io/name: x": the key and its value were one
      *    string.
+     *  * a '#' after a non-space character in a plain scalar: it started a
+     *    comment.
      *
      * With this flag, the parser records each of these constructs in the
      * document and in its included files. Get them with

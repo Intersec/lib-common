@@ -15,7 +15,8 @@ compatibility rules] apply).
   document markers (content after the document is an error —
   `extra characters after data`).
 * *No anchors or aliases* (`&`, `*`).
-* Comments: `#` to end of line.
+* Comments: `#` to end of line. In a plain scalar, a `#` starts a
+  comment only after a space: `a#b` is a value.
 * Indentation is significant; *tab characters in indentation are
   forbidden* (`tab character detected`).
 * Block style: mappings `key: value`, sequences `- item`, with strict
@@ -54,7 +55,7 @@ compatibility rules] apply).
   suffixes)
 | doubles | `-15.23`, scientific notation accepted on input; special
   values `.Inf`, `-.Inf`, `.NaN` (case-insensitive)
-| strings | plain (unquoted, runs to end of line or `#`),
+| strings | plain (unquoted, runs to end of line or to a comment),
   *double-quoted* with escapes, or *single-quoted* with no escape
   except `''` for a quote. There are no block scalars (`\|`, `>`) and
   no multi-line plain scalars
@@ -254,6 +255,7 @@ standard YAML. The parser now follows standard YAML for them:
 | `'text'` | a string with the quotes | the string `text`
 | `'a': 1` | the string `'a': 1` | the key `a`, with the value `1`
 | `a.b: 1`, `$ref: x`, `/a: 1`, as the first key of an object | the string `a.b: 1` | the key `a.b`, with the value `1`
+| `a#b` | `a`, then a comment | the string `a#b`
 |===
 
 To check that a document keeps its meaning, parse it with the flag
