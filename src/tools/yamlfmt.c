@@ -116,27 +116,36 @@ static lstr_t yaml_data_get_type_name(const yaml_data_t *nonnull data)
     return LSTR_NULL_V;
 }
 
-/* Parse a document, and unpack it into its IOP type. */
-static int t_parse_yaml(
-    yaml_parse_t *env, const iop_env_ctx_t *nonnull iop_env_ctx,
-    const iop_struct_t *nullable st, yaml_data_t *nonnull data,
+/* Get the IOP type of a document, from its tag or from its "_class"
+ * field. */
+static const iop_struct_t *nullable get_document_type(
+    const iop_env_ctx_t *nonnull iop_env_ctx, const yaml_data_t *nonnull data,
     sb_t *nonnull err
 )
 {
+    lstr_t type_name = yaml_data_get_type_name(data);
+
+    if (!type_name.s) {
+        sb_setf(
+            err, "cannot find the IOP type of the document: give it with "
+                 "`-t`, or start the document with a tag or a `_class` field"
+        );
+        return NULL;
+    }
+
+    return get_iop_type(iop_env_ctx, type_name, err);
+}
+
+/* Parse a document, and unpack it into its IOP type. */
+static int t_parse_yaml(
+    yaml_parse_t *env, const iop_env_ctx_t *nonnull iop_env_ctx,
+    const iop_dso_t *nullable dso, const iop_struct_t *nullable st,
+    yaml_data_t *nonnull data, sb_t *nonnull err
+)
+{
     RETHROW(t_yaml_parse(env, data, err));
-
-    if (!st) {
-        lstr_t type_name = yaml_data_get_type_name(data);
-
-        if (!type_name.s) {
-            sb_setf(
-                err, "document should start with a tag, or have a `_class` "
-                     "field, equal to the fullname of the IOP type "
-                     "serialized"
-            );
-            return -1;
-        }
-        st = RETHROW_PN(get_iop_type(iop_env_ctx, type_name, err));
+    if (!st && dso) {
+        st = RETHROW_PN(get_document_type(iop_env_ctx, data, err));
     }
 
     if (st) {
@@ -231,7 +240,7 @@ static int repack_yaml(
         yaml_parse_attach_ps(env, ps_initlstr(&file));
     }
 
-    if (t_parse_yaml(env, iop_env_ctx, st, &data, err) < 0) {
+    if (t_parse_yaml(env, iop_env_ctx, dso, st, &data, err) < 0) {
         res = -1;
         goto end;
     }
