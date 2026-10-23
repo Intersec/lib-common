@@ -49,10 +49,10 @@ compatibility rules] apply).
   suffixes)
 | doubles | `-15.23`, scientific notation accepted on input; special
   values `.Inf`, `-.Inf`, `.NaN` (case-insensitive)
-| strings | plain (unquoted, runs to end of line or `#`) or
-  *double-quoted* with escapes. Single quotes have no special meaning;
-  there are no block scalars (`\|`, `>`) and no multi-line plain
-  scalars
+| strings | plain (unquoted, runs to end of line or `#`),
+  *double-quoted* with escapes, or *single-quoted* with no escape
+  except `''` for a quote. There are no block scalars (`\|`, `>`) and
+  no multi-line plain scalars
 | binary | `!bin "<Base64>"` — the tag is only valid on strings and
   the content must be valid Base64
 |===
@@ -64,7 +64,7 @@ the string.
 
 When *writing*, a string is quoted when it could parse as something
 else: empty, equal to `~`/`null`, starting with one of
-`! & * - . [ {`, containing `:`/`#`/control characters/`$(`, or with
+`! & * - . [ { '`, containing `:`/`#`/control characters/`$(`, or with
 leading/trailing whitespace. Inside a flow collection, a string that
 contains `, [ ] { }` is quoted too. Non-ASCII and invalid UTF-8 are written
 as `\uXXXX` escapes.
@@ -237,6 +237,22 @@ merged:
   keys, override what precedes — consistent with the override
   mechanism.
 
+== Changes from older versions
+
+Older versions of the parser read some constructs differently from
+standard YAML. The parser now follows standard YAML for them:
+
+[cols="2,3,3"]
+|===
+| Construct | Older versions | Now
+
+| `'text'` | a string with the quotes | the string `text`
+|===
+
+To check that a document keeps its meaning, parse it with the flag
+`YAML_PARSE_REPORT_CHANGES`: the parser then reports each of these
+constructs, in the document and in its included files.
+
 == Presentation round-trip
 
 Parsers can capture *presentation data* — comments, empty lines, flow
@@ -245,3 +261,6 @@ variable templates — as an IOP value (`yaml.DocumentPresentation`),
 and encoders can re-apply it, allowing tools to rewrite YAML
 configuration files while preserving their formatting and file
 layout.
+
+The presentation records that a string is quoted, not with which
+quote: the encoder writes a single-quoted string with double quotes.

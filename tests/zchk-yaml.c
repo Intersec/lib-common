@@ -458,6 +458,29 @@ static int z_yaml_write_eagain_once(
     return len;
 }
 
+static int z_yaml_test_changes(
+    const char *nonnull filepath, int nb_changes,
+    const char *nonnull expected_changes
+)
+{
+    t_scope;
+    yaml_parse_t *env = t_yaml_parse_new(YAML_PARSE_REPORT_CHANGES);
+    yaml_data_t data;
+    SB_1k(err);
+    SB_1k(changes);
+
+    Z_ASSERT_N(
+        t_yaml_parse_attach_file(env, filepath, z_tmpdir_g.s, &err), "%pL",
+        &err
+    );
+    Z_ASSERT_N(t_yaml_parse(env, &data, &err), "%pL", &err);
+    Z_ASSERT_EQ(yaml_parse_print_changes(env, &changes), nb_changes);
+    Z_ASSERT_STREQUAL(changes.data, expected_changes);
+    yaml_parse_delete(&env);
+
+    Z_HELPER_END;
+}
+
 /* }}} */
 
 Z_GROUP_EXPORT(yaml) {
@@ -497,6 +520,30 @@ Z_GROUP_EXPORT(yaml) {
             "<string>:1:20: expected string, missing closing '\"'\n"
             "\" unfinished string\n"
             "                   ^"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "'unfinished string",
+
+            "<string>:1:19: expected string, missing closing \"'\"\n"
+            "'unfinished string\n"
+            "                  ^"
+        ));
+        /* a single-quoted string is the whole value */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "a: 'x' y",
+
+            "<string>:1:8: wrong indentation, line not aligned with current "
+            "object\n"
+            "a: 'x' y\n"
+            "       ^"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "['x' y, b]",
+
+            "<string>:1:6: wrong type of data, expected another element of "
+            "sequence\n"
+            "['x' y, b]\n"
+            "     ^"
         ));
 
         /* wrong escaped code */
@@ -2383,6 +2430,39 @@ Z_GROUP_EXPORT(yaml) {
         );
         Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("$(a"));
 
+        /* single-quoted strings have no escape sequence, except "''" */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "'it''s: \\n'", "\"it's: \\\\n\""
+        ));
+        Z_HELPER_RUN(
+            z_check_yaml_scalar(&data, YAML_SCALAR_STRING, 1, 1, 1, 12)
+        );
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("it's: \\n"));
+
+        Z_HELPER_RUN(
+            t_z_yaml_test_parse_success(&data, NULL, NULL, 0, "''", "\"\"")
+        );
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR(""));
+
+        Z_HELPER_RUN(
+            t_z_yaml_test_parse_success(&data, NULL, NULL, 0, "\"'a\"", NULL)
+        );
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("'a"));
+
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "'true'", "\"true\""
+        ));
+        Z_HELPER_RUN(
+            z_check_yaml_scalar(&data, YAML_SCALAR_STRING, 1, 1, 1, 7)
+        );
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("true"));
+
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "['a, b', '', c]", "[ \"a, b\", \"\", c ]"
+        ));
+        Z_ASSERT_EQ(data.seq->datas.len, 3);
+        Z_ASSERT_LSTREQUAL(data.seq->datas.tab[0].scalar.s, LSTR("a, b"));
+
         /* null */
         Z_HELPER_RUN(
             t_z_yaml_test_parse_success(&data, NULL, NULL, 0, "~", NULL)
@@ -3204,6 +3284,10 @@ Z_GROUP_EXPORT(yaml) {
         t_yaml_data_new_seq(&data2, 1);
         yaml_seq_add_data(&data2, data);
         Z_HELPER_RUN(z_check_yaml_pack(&data2, NULL, "- - true"));
+
+        /* a string that starts with a single quote is quoted */
+        yaml_data_set_string(&scalar, LSTR("'a"));
+        Z_HELPER_RUN(z_check_yaml_pack(&scalar, NULL, "\"'a\""));
     } Z_TEST_END;
 
     Z_TEST(pack_write_error) {
@@ -5264,6 +5348,40 @@ Z_GROUP_EXPORT(yaml) {
 
         yaml_data_set_string(&d2, LSTR("~"));
         TST(&d1, &d2, false, true);
+    } Z_TEST_END;
+
+    /* }}} */
+    /* {{{ Standard YAML */
+
+    Z_TEST(report_changes) {
+        t_scope;
+
+        Z_HELPER_RUN(z_write_yaml_file(
+            "changes_inner.yml", "a: plain\n"
+                                 "b: 'quoted'"
+        ));
+        Z_HELPER_RUN(z_write_yaml_file(
+            "changes.yml", "a: 'it''s'\n"
+                           "b: \"double\"\n"
+                           "c: !include:changes_inner.yml"
+        ));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "changes.yml", 2,
+            "changes.yml:1:4: single quotes delimit the string; before, they "
+            "were part of its value\n"
+            "a: 'it''s'\n"
+            "   ^^^^^^^\n"
+            "changes.yml:3:4: in included file\n"
+            "c: !include:changes_inner.yml\n"
+            "   ^ starting here\n"
+            "changes_inner.yml:2:4: single quotes delimit the string; "
+            "before, they were part of its value\n"
+            "b: 'quoted'\n"
+            "   ^^^^^^^^\n"
+        ));
+
+        Z_HELPER_RUN(z_write_yaml_file("no_changes.yml", "a: \"b\""));
+        Z_HELPER_RUN(z_yaml_test_changes("no_changes.yml", 0, ""));
     } Z_TEST_END;
 
     /* }}} */

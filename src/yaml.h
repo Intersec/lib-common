@@ -174,6 +174,20 @@ typedef enum yaml_parse_flags_t {
      * interpreted.
      */
     YAML_PARSE_ALLOW_UNBOUND_VARIABLES = 1 << 2,
+
+    /** Report the constructs that older versions of this parser read
+     * differently.
+     *
+     * The parser follows standard YAML for some constructs that older
+     * versions read another way:
+     *  * a single-quoted string: the quotes were part of the value.
+     *
+     * With this flag, the parser records each of these constructs in the
+     * document and in its included files. Get them with
+     * yaml_parse_print_changes(). Use it to check that a document keeps
+     * its meaning after an upgrade.
+     */
+    YAML_PARSE_REPORT_CHANGES = 1 << 3,
 } yaml_parse_flags_t;
 
 /** Create a new YAML parsing object.
@@ -228,6 +242,20 @@ int t_yaml_parse_attach_file(
  */
 int t_yaml_parse(
     yaml_parse_t *nonnull self, yaml_data_t *nonnull out, sb_t *nonnull err
+);
+
+/** Print the constructs that older versions of the parser read differently.
+ *
+ * Each construct is printed in the format of
+ * yaml_parse_pretty_print_err(), followed by a newline.
+ *
+ * \warning the flag YAML_PARSE_REPORT_CHANGES must have been used when
+ * parsing.
+ *
+ * \return the number of constructs printed.
+ */
+int yaml_parse_print_changes(
+    const yaml_parse_t *nonnull self, sb_t *nonnull out
 );
 
 /** Pretty print an error message related to a parsed span.

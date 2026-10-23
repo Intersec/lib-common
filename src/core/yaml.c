@@ -530,6 +530,15 @@ bool yaml_data_equals(
 
 qvector_t(yaml_parse, yaml_parse_t *);
 
+/* A construct that older versions of the parser read differently. */
+typedef struct yaml_change_t {
+    yaml_span_t span;
+
+    /* How the meaning changed. */
+    const char *nonnull msg;
+} yaml_change_t;
+qvector_t(yaml_change, yaml_change_t);
+
 typedef struct yaml_included_file_t {
     /* Parsing context that included the current file. */
     const yaml_parse_t *nonnull parent;
@@ -612,6 +621,13 @@ typedef struct yaml_parse_t {
 
     /* Hash of unbounded vars in the document. */
     qh_t(lstr) unbounded_vars;
+
+    /* Constructs that older versions of the parser read differently.
+     *
+     * Shared with the included files. NULL unless the flag
+     * YAML_PARSE_REPORT_CHANGES is set.
+     */
+    qv_t(yaml_change) *nullable changes;
 } yaml_parse_t;
 
 /* }}} */
@@ -867,6 +883,16 @@ static int yaml_env_set_err(
     return yaml_env_set_err_at(env, &span, type, msg);
 }
 
+static void yaml_env_report_change(
+    yaml_parse_t *nonnull env, const yaml_span_t *nonnull span,
+    const char *nonnull msg
+)
+{
+    if (env->changes) {
+        qv_append(env->changes, ((yaml_change_t){.span = *span, .msg = msg}));
+    }
+}
+
 /* }}} */
 /* {{{ Presentation utils */
 
@@ -881,6 +907,15 @@ t_yaml_env_pres_get_current_node(yaml_env_presentation_t *nonnull pres)
         *pres->last_node = t_iop_new(yaml__presentation_node);
     }
     return *pres->last_node;
+}
+
+/* Record that the scalar just parsed is quoted, so that the packer quotes
+ * it again. */
+static void t_yaml_env_pres_set_quoted(yaml_parse_t *nonnull env)
+{
+    if (env->flags & YAML_PARSE_GEN_PRES_DATA) {
+        t_yaml_env_pres_get_current_node(env->pres)->quoted = true;
+    }
 }
 
 static yaml__presentation_node__t *nonnull
@@ -1661,6 +1696,7 @@ static int t_yaml_env_do_include(
         YAML_PARSE_GEN_PRES_DATA | YAML_PARSE_ALLOW_UNBOUND_VARIABLES
     );
     subfile->rootdirpath = env->rootdirpath;
+    subfile->changes = env->changes;
     if (t_yaml_parse_attach_file(
             subfile, t_fmt("%pL", &path), dirpath, &err
         ) < 0)
@@ -2259,6 +2295,66 @@ static int yaml_parse_quoted_string(
     return yaml_env_set_err(env, YAML_ERR_BAD_STRING, "missing closing '\"'");
 }
 
+/* Parse a single-quoted string: there is no escape sequence, except "''"
+ * for a quote. */
+static int
+yaml_parse_single_quoted_string(yaml_parse_t *nonnull env, sb_t *nonnull buf)
+{
+    pstream_t start = env->ps;
+
+    while (!ps_done(&env->ps)) {
+        switch (ps_peekc(env->ps)) {
+        case '\n':
+            return yaml_env_set_err(
+                env, YAML_ERR_BAD_STRING, "missing closing \"'\""
+            );
+
+        case '\'':
+            sb_add(buf, start.p, env->ps.s - start.s);
+            ps_skip(&env->ps, 1);
+            if (ps_peekc(env->ps) != '\'') {
+                return 0;
+            }
+            /* "''": the second quote is the first character of the next
+             * chunk. */
+            start = env->ps;
+            ps_skip(&env->ps, 1);
+            break;
+
+        default:
+            ps_skip(&env->ps, 1);
+            break;
+        }
+    }
+
+    return yaml_env_set_err(
+        env, YAML_ERR_BAD_STRING, "missing closing \"'\""
+    );
+}
+
+static int t_yaml_env_parse_single_quoted_string(
+    yaml_parse_t *nonnull env, yaml_data_t *nonnull out
+)
+{
+    t_SB(buf, 128);
+
+    assert(ps_peekc(env->ps) == '\'');
+    yaml_env_skipc(env);
+
+    RETHROW(yaml_parse_single_quoted_string(env, &buf));
+
+    yaml_env_end_data(env, out);
+    out->scalar.type = YAML_SCALAR_STRING;
+    out->scalar.s = LSTR_SB_V(&buf);
+    yaml_env_report_change(
+        env, &out->span,
+        "single quotes delimit the string; before, they were part of its "
+        "value"
+    );
+
+    return 0;
+}
+
 static int t_yaml_env_parse_quoted_string(
     yaml_parse_t *env, yaml_data_t *out, qv_t(u8) *nonnull var_bitmap,
     bool *nonnull has_escaped_dollars
@@ -2366,12 +2462,7 @@ t_yaml_env_parse_scalar(yaml_parse_t *env, bool in_flow, yaml_data_t *out)
             env, out, &var_bitmap, &has_escaped_dollars
         ));
 
-        if (env->flags & YAML_PARSE_GEN_PRES_DATA) {
-            yaml__presentation_node__t *node;
-
-            node = t_yaml_env_pres_get_current_node(env->pres);
-            node->quoted = true;
-        }
+        t_yaml_env_pres_set_quoted(env);
 
         if (var_bitmap.len > 0) {
             if (has_escaped_dollars) {
@@ -2384,6 +2475,14 @@ t_yaml_env_parse_scalar(yaml_parse_t *env, bool in_flow, yaml_data_t *out)
                 RETHROW(t_yaml_env_add_variables(env, out, true, NULL));
             }
         }
+
+        return 0;
+    }
+    if (ps_peekc(env->ps) == '\'') {
+        RETHROW(t_yaml_env_parse_single_quoted_string(env, out));
+
+        t_yaml_env_pres_set_quoted(env);
+        RETHROW(t_yaml_env_add_variables(env, out, true, NULL));
 
         return 0;
     }
@@ -3168,6 +3267,9 @@ yaml_parse_t *t_yaml_parse_new(int flags)
     t_sb_init(&env->err, 1024);
     t_qv_init(&env->subfiles, 0);
     t_qh_init(lstr, &env->unbounded_vars, 0);
+    if (flags & YAML_PARSE_REPORT_CHANGES) {
+        env->changes = t_qv_new(yaml_change, 0);
+    }
 
     return env;
 }
@@ -3329,17 +3431,22 @@ end:
     return res;
 }
 
-void yaml_parse_pretty_print_err(
-    const yaml_span_t *nonnull span, lstr_t error_msg, sb_t *nonnull out
+/* Pretty print a message related to a parsed span.
+ *
+ * If the span is in an included file, each inclusion is printed first, with
+ * the message \p include_msg.
+ */
+static void yaml_span_pretty_print(
+    const yaml_span_t *nonnull span, lstr_t msg, lstr_t include_msg,
+    sb_t *nonnull out
 )
 {
     pstream_t ps;
     bool one_liner;
 
     if (span->env->included) {
-        yaml_parse_pretty_print_err(
-            &span->env->included->data.span, LSTR("error in included file"),
-            out
+        yaml_span_pretty_print(
+            &span->env->included->data.span, include_msg, include_msg, out
         );
         sb_addc(out, '\n');
     }
@@ -3349,7 +3456,7 @@ void yaml_parse_pretty_print_err(
     } else {
         sb_adds(out, "<string>:");
     }
-    sb_addf(out, YAML_POS_FMT ": %pL", YAML_POS_ARG(span->start), &error_msg);
+    sb_addf(out, YAML_POS_FMT ": %pL", YAML_POS_ARG(span->start), &msg);
 
     one_liner = span->end.line_nb == span->start.line_nb &&
                 span->end.col_nb != span->start.col_nb;
@@ -3380,6 +3487,30 @@ void yaml_parse_pretty_print_err(
     } else {
         sb_adds(out, "^ starting here");
     }
+}
+
+void yaml_parse_pretty_print_err(
+    const yaml_span_t *nonnull span, lstr_t error_msg, sb_t *nonnull out
+)
+{
+    yaml_span_pretty_print(
+        span, error_msg, LSTR("error in included file"), out
+    );
+}
+
+int yaml_parse_print_changes(
+    const yaml_parse_t *nonnull env, sb_t *nonnull out
+)
+{
+    assert(env->changes && "YAML_PARSE_REPORT_CHANGES must be set");
+    tab_for_each_ptr(change, env->changes) {
+        yaml_span_pretty_print(
+            &change->span, LSTR(change->msg), LSTR("in included file"), out
+        );
+        sb_addc(out, '\n');
+    }
+
+    return env->changes->len;
 }
 
 /* }}} */
@@ -3993,7 +4124,7 @@ static bool yaml_string_must_be_quoted(
         0x00000000,
         0x00000000,
     }};
-    /* '!', '&', '*', '-', '"' and '.' have special YAML meaning.
+    /* '!', '&', '*', '-', '"', '\'' and '.' have special YAML meaning.
      * Technically, '-' is only forbidden if followed by a space,
      * but it is simpler that way.
      * Also forbid starting with '[' or '{'. In YAML, this indicates inline
@@ -4002,7 +4133,7 @@ static bool yaml_string_must_be_quoted(
      */
     static ctype_desc_t const yaml_invalid_raw_string_start = {{
         0x00000000,
-        0x00006446,
+        0x000064c6,
         0x08000000,
         0x08000000,
         0x00000000,
