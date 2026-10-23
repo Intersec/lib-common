@@ -1087,15 +1087,16 @@ mod iop_tests {
         // valid after the ctx that resolved the descriptor is gone.
         let owned = {
             let ctx = setup_env_with_packages();
-            let t_scope = TScope::new_scope();
-            let desc = ctx
-                .get_struct_desc("ic.Tracer")
-                .expect("ic.Tracer should exist");
-            let obj = ctx
-                .t_junpack_desc(&t_scope, r#"{"token": 1, "epoch": 2}"#, desc, 0)
-                .expect("valid JSON should unpack");
+            TScope::scope(|t_scope| {
+                let desc = ctx
+                    .get_struct_desc("ic.Tracer")
+                    .expect("ic.Tracer should exist");
+                let obj = ctx
+                    .t_junpack_desc(t_scope, r#"{"token": 1, "epoch": 2}"#, desc, 0)
+                    .expect("valid JSON should unpack");
 
-            obj.as_generic().dup()
+                obj.as_generic().dup()
+            })
         };
 
         assert_eq!(
@@ -1115,6 +1116,11 @@ mod iop_tests {
         z_void_only__tag_t,
     };
 
+    /// Check at compile time that the type of the argument of `f` is the type
+    /// that `f` returns. Since Rust 1.100, a closure is `#[must_use]`, so the
+    /// tests cannot bind it to `_`.
+    fn check_type<A, R>(_f: impl FnOnce(A) -> R) {}
+
     #[test]
     fn an_alias_of_an_enum_value_is_that_value() {
         assert_eq!(tstiop__my_enum_a__e::A_ALIAS, tstiop__my_enum_a__e::A);
@@ -1126,17 +1132,17 @@ mod iop_tests {
     fn a_ctype_names_the_type() {
         // The `@ctype` name keeps the lifetime of a borrowing type, and its
         // `_raw` alias pins it to `'static` like the other C names.
-        let _ = |st: z_first_diff_st__t<'static>| -> tstiop__first_diff_st__t<'static> { st };
-        let _ = |st: z_first_diff_st__t_raw| -> tstiop__first_diff_st__t<'static> { st };
-        let _ = |cl: z_first_diff_c1__t| -> tstiop__first_diff_c1__t { cl };
+        check_type(|st: z_first_diff_st__t<'static>| -> tstiop__first_diff_st__t<'static> { st });
+        check_type(|st: z_first_diff_st__t_raw| -> tstiop__first_diff_st__t<'static> { st });
+        check_type(|cl: z_first_diff_c1__t| -> tstiop__first_diff_c1__t { cl });
 
         // The `@ctype` of a union names its tag enum too.
-        let _ = |tag: z_void_only__tag_t| -> tstiop_void_type__void_only__tag_t { tag };
+        check_type(|tag: z_void_only__tag_t| -> tstiop_void_type__void_only__tag_t { tag });
 
         // It names the C array of the type, and the C option of an enum.
-        let _ = |a: z_first_diff_st__array_t| -> tstiop__first_diff_st__array_t_raw { a };
-        let _ = |a: http_code__array_t| -> core__http_code__array_t_raw { a };
-        let _ = |o: http_code__opt_t| -> core__http_code__opt_t_raw { o };
+        check_type(|a: z_first_diff_st__array_t| -> tstiop__first_diff_st__array_t_raw { a });
+        check_type(|a: http_code__array_t| -> core__http_code__array_t_raw { a });
+        check_type(|o: http_code__opt_t| -> core__http_code__opt_t_raw { o });
     }
 
     #[test]
@@ -1160,7 +1166,6 @@ mod iop_tests {
         MY_ENUM_A_count, MY_ENUM_A_max, MY_ENUM_A_min, tstiop__my_class2__class_id,
         tstiop__my_enum_a__edesc, z_first_diff_c1__class_id,
     };
-    use std::slice;
 
     #[test]
     fn the_constants_of_an_enum_match_its_descriptor() {
@@ -1212,13 +1217,16 @@ mod iop_tests {
     fn an_rpc_reusing_a_struct_names_that_struct() {
         // `funC in MyStructA out MyStructB`. The alias keeps the lifetime of
         // the struct.
-        let _ = |a: tstiop__my_iface_a__fun_c_args__t<'static>| -> tstiop__my_struct_a__t<'static> {
-            a
-        };
-        let _ =
-            |r: tstiop__my_iface_a__fun_c_res__t<'static>| -> tstiop__my_struct_b__t<'static> { r };
+        check_type(
+            |a: tstiop__my_iface_a__fun_c_args__t<'static>| -> tstiop__my_struct_a__t<'static> {
+                a
+            },
+        );
+        check_type(
+            |r: tstiop__my_iface_a__fun_c_res__t<'static>| -> tstiop__my_struct_b__t<'static> { r },
+        );
         // `funH in void out void`.
-        let _ = |r: tstiop__my_iface_a__fun_h_res__t| -> iop__void__t { r };
+        check_type(|r: tstiop__my_iface_a__fun_h_res__t| -> iop__void__t { r });
 
         let rpc = my_iface_a_rpc(tstiop__my_iface_a__fun_c__rpc__tag);
 
@@ -1338,9 +1346,9 @@ mod iop_tests {
     fn the_marker_of_an_rpc_names_its_types() {
         // `funC in MyStructA out MyStructB`, a struct of the package.
         type Rpc = tstiop__both_iface__a__fun_c__rpc;
-        let _ = |a: <Rpc as IopRPC>::Arg<'static>| -> tstiop__my_struct_a__t<'static> { a };
-        let _ = |r: <Rpc as IopRPC>::Res<'static>| -> tstiop__my_struct_b__t<'static> { r };
-        let _ = |e: <Rpc as IopRPC>::Exn<'static>| -> iop__void__t { e };
+        check_type(|a: <Rpc as IopRPC>::Arg<'static>| -> tstiop__my_struct_a__t<'static> { a });
+        check_type(|r: <Rpc as IopRPC>::Res<'static>| -> tstiop__my_struct_b__t<'static> { r });
+        check_type(|e: <Rpc as IopRPC>::Exn<'static>| -> iop__void__t { e });
     }
 
     // }}}
@@ -1387,9 +1395,13 @@ mod iop_tests {
         // bindgen renames each C name of a typedef with `_raw`. In C, the
         // name designates the struct, union, class or enum of the typedef,
         // without the array of its declaration.
-        let _ = |en: tstiop_typedef__enum1_list__t_raw| -> tstiop_backward_compat__enum1__e { en };
-        let _ = |st: tstiop_typedef__remote_struct__t_raw| -> tstiop__basic_struct__t { st };
-        let _ = |cl: tstiop_typedef__remote_typedef_class__t_raw| -> tstiop__small_class__t { cl };
+        check_type(
+            |en: tstiop_typedef__enum1_list__t_raw| -> tstiop_backward_compat__enum1__e { en },
+        );
+        check_type(|st: tstiop_typedef__remote_struct__t_raw| -> tstiop__basic_struct__t { st });
+        check_type(
+            |cl: tstiop_typedef__remote_typedef_class__t_raw| -> tstiop__small_class__t { cl },
+        );
     }
 
     // }}}
@@ -1397,15 +1409,33 @@ mod iop_tests {
 
     #[test]
     fn a_non_strict_enum_holds_a_value_that_it_does_not_name() {
-        let t_scope = TScope::new_scope();
-        let obj = ENV
-            .t_junpack_desc(&t_scope, r#"{"e": 7}"#, tstiop__full_opt__t::CDESC, 0)
-            .expect("a non-strict enum should accept any value");
-        // SAFETY: `obj` holds a `tstiop.FullOpt`, which `t_scope` keeps
-        // alive.
-        let opt = unsafe { &*obj.get_cptr().cast::<tstiop__full_opt__t<'_>>() };
+        use crate::bindings::{tstiop__my_enum_a__e, tstiop__my_struct_l__t};
 
-        assert_eq!(Option::from(opt.e), Some(tstiop__test_enum__e(7)));
+        TScope::scope(|t_scope| {
+            let obj = ENV
+                .t_junpack_desc(
+                    t_scope,
+                    r#"{"a": 7, "b": "A", "btab": [], "c": 1}"#,
+                    tstiop__my_struct_l__t::CDESC,
+                    0,
+                )
+                .expect("a non-strict enum should accept any value");
+            // SAFETY: `obj` holds a `tstiop.MyStructL`, which `t_scope` keeps
+            // alive.
+            let st = unsafe { &*obj.get_cptr().cast::<tstiop__my_struct_l__t<'_>>() };
+
+            assert_eq!(st.a, tstiop__my_enum_a__e(7));
+        });
+    }
+
+    #[test]
+    fn a_strict_enum_refuses_a_value_that_it_does_not_name() {
+        TScope::scope(|t_scope| {
+            assert!(
+                ENV.t_junpack_desc(t_scope, r#"{"e": 7}"#, tstiop__full_opt__t::CDESC, 0)
+                    .is_err()
+            );
+        });
     }
 
     // }}}

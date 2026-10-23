@@ -881,6 +881,28 @@ GENERIC_NEW(iopc_enum_t, iopc_enum);
 GENERIC_DELETE(iopc_enum_t, iopc_enum);
 qvector_t(iopc_enum, iopc_enum_t *);
 
+/** Return whether the unpackers must reject the unnamed values of \p en.
+ *
+ * An enum is strict unless it carries @nonStrict.
+ */
+static inline bool iopc_enum_is_strict(const iopc_enum_t *nonnull en)
+{
+    return iopc_attr_check(&en->attrs, IOPC_ATTR_NON_STRICT, NULL) < 0;
+}
+
+/** Return whether the enum of the enum field \p f is strict.
+ *
+ * A field whose type comes from the IOP environment takes its enum as a
+ * compiled descriptor, so the strictness is read from that descriptor.
+ */
+static inline bool iopc_field_enum_is_strict(const iopc_field_t *nonnull f)
+{
+    if (f->has_external_type) {
+        return TST_BIT(&f->external_en->flags, IOP_ENUM_STRICT);
+    }
+    return iopc_enum_is_strict(f->enum_def);
+}
+
 typedef enum iopc_fun_struct_type_t {
     IOPC_FUN_ARGS,
     IOPC_FUN_RES,

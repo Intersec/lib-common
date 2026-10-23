@@ -360,7 +360,7 @@ static void iopc_enum_dump_json(
     LINE_CKEY_VAL_CSTR(wbuf, "type", "enum");
     iopc_dox_dump_json(wbuf, en);
 
-    if (iopc_attr_check(&en->attrs, IOPC_ATTR_STRICT, NULL) >= 0) {
+    if (iopc_enum_is_strict(en)) {
         LINE_START_OBJ_CKEY(wbuf, "constraints");
         LINE_CKEY_TRUE(wbuf, "strict");
         LINE_END_OBJ(wbuf);

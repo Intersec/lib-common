@@ -17,6 +17,9 @@
 				"details": "Detailed description\n    for MyEnumA.\n2nd paragraph\n3rd paragraph, 3rd paragraph continue here, and also here.",
 				"warning": "this is a warning for MyEnumA"
 			},
+			"constraints": {
+				"strict": true
+			},
 			"values": {
 				"A": {
 					"value": 0,
@@ -77,6 +80,9 @@
 			"type": "enum",
 			"help": {
 				"brief": "comment for MyEnumC"
+			},
+			"constraints": {
+				"strict": true
 			},
 			"genAttrs": {
 				"test:gen1": {

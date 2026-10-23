@@ -974,19 +974,22 @@ Z_GROUP_EXPORT(iopsq) {
             t_package_load(&pkg, iop_env, "enum-strict-aliases.yml")
         );
 
-        /* StrictEnum: @strict maps to the IOP_ENUM_STRICT flag. */
+        /* StrictEnum: an enum is strict by default. */
         en = pkg->enums[0];
         Z_ASSERT_LSTREQUAL(en->name, LSTR("StrictEnum"));
         Z_ASSERT(TST_BIT(&en->flags, IOP_ENUM_STRICT));
+        Z_ASSERT(!TST_BIT(&en->flags, IOP_ENUM_NON_STRICT));
         Z_ASSERT(!TST_BIT(&en->flags, IOP_ENUM_ALIASES));
         Z_ASSERT_NULL(en->aliases);
 
-        /* AliasEnum: value aliases build an iop_enum_aliases_t table, with
-         * one entry per alias pointing at the position of its value. */
+        /* AliasEnum: `strict: false` gives a @nonStrict enum, and value
+         * aliases build an iop_enum_aliases_t table, with one entry per
+         * alias pointing at the position of its value. */
         en = pkg->enums[1];
         Z_ASSERT_LSTREQUAL(en->name, LSTR("AliasEnum"));
         Z_ASSERT(TST_BIT(&en->flags, IOP_ENUM_ALIASES));
         Z_ASSERT(!TST_BIT(&en->flags, IOP_ENUM_STRICT));
+        Z_ASSERT(TST_BIT(&en->flags, IOP_ENUM_NON_STRICT));
         Z_ASSERT_P(en->aliases);
         Z_ASSERT_EQ(en->aliases->len, 3);
         Z_ASSERT_EQ(en->aliases->aliases[0].pos, 0);

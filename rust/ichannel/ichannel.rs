@@ -485,7 +485,7 @@ impl<RPC: IopRPC> IcReplySlot<RPC> {
             // of the same `RPC`, and the slot is answered once since
             // replying consumes it.
             unsafe {
-                __ic_reply(ic, slot, status.0, -1, desc, value.get_cptr());
+                __ic_reply(ic, slot, status as i32, -1, desc, value.get_cptr());
             }
         } else {
             // `value` can die before the main C thread runs.
@@ -497,7 +497,7 @@ impl<RPC: IopRPC> IcReplySlot<RPC> {
                 __ic_reply(
                     ptr::null_mut(),
                     slot,
-                    status.0,
+                    status as i32,
                     -1,
                     value.cdesc(),
                     value.as_raw(),
@@ -532,12 +532,12 @@ impl<RPC: IopRPC> IcReplySlot<RPC> {
             // callback runs, and NULL after it, as a deferred reply
             // requires.
             unsafe {
-                ic_reply_err(ic, slot, status.0);
+                ic_reply_err(ic, slot, status as i32);
             }
         } else {
             // SAFETY: a NULL channel names the query by its slot only.
             main_c_queue_schedule(move || unsafe {
-                ic_reply_err(ptr::null_mut(), slot, status.0);
+                ic_reply_err(ptr::null_mut(), slot, status as i32);
             });
         }
     }

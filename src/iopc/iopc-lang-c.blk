@@ -3492,13 +3492,9 @@ static void iopc_enum_dump_src(
         sb_addf(buf, "    LSTR_IMMED(\"%s\"),\n", value->name);
     }
     sb_adds(buf, "};\n");
-    tab_for_each_entry(attr, &en->attrs) {
-        if (attr->desc->id == IOPC_ATTR_STRICT) {
-            SET_BIT(&flags, IOP_ENUM_STRICT);
-            break;
-        }
-    }
-    if (iopc_attr_check(&en->attrs, IOPC_ATTR_NON_STRICT, NULL) >= 0) {
+    if (iopc_enum_is_strict(en)) {
+        SET_BIT(&flags, IOP_ENUM_STRICT);
+    } else {
         SET_BIT(&flags, IOP_ENUM_NON_STRICT);
     }
 
@@ -3664,13 +3660,7 @@ static void iopc_struct_check_constraints(iopc_struct_t *st)
             break;
 
         case IOP_T_ENUM:
-            if (f->has_external_type) {
-                if (TST_BIT(&f->external_en->flags, IOP_ENUM_STRICT)) {
-                    st->has_constraints = true;
-                }
-                break;
-            }
-            if (iopc_has_constraints(&f->enum_def->attrs)) {
+            if (iopc_field_enum_is_strict(f)) {
                 st->has_constraints = true;
             }
             break;
@@ -5670,13 +5660,9 @@ mp_iopc_enum_to_desc(mem_pool_t *mp, iopc_enum_t *en, const iopc_pkg_t *pkg)
         const iop_enum_aliases_t *aliases =
             mp_iopc_enum_build_aliases(mp, en, &flags);
 
-        tab_for_each_entry(attr, &en->attrs) {
-            if (attr->desc->id == IOPC_ATTR_STRICT) {
-                SET_BIT(&flags, IOP_ENUM_STRICT);
-                break;
-            }
-        }
-        if (iopc_attr_check(&en->attrs, IOPC_ATTR_NON_STRICT, NULL) >= 0) {
+        if (iopc_enum_is_strict(en)) {
+            SET_BIT(&flags, IOP_ENUM_STRICT);
+        } else {
             SET_BIT(&flags, IOP_ENUM_NON_STRICT);
         }
 

@@ -103,16 +103,11 @@ static bool iopc_rust_field_is_emitted(const iopc_field_t *f)
     return f->kind != IOP_T_VOID || f->repeat == IOP_R_OPTIONAL;
 }
 
-static bool iopc_rust_enum_is_strict(const iopc_enum_t *en)
-{
-    return iopc_attr_check(&en->attrs, IOPC_ATTR_STRICT, NULL) >= 0;
-}
-
 /* Whether zero is a valid Rust value of the enum `en`. The Rust enum of a
  * strict enum holds only the values that it names. */
 static bool iopc_rust_enum_accepts_zero(const iopc_enum_t *en)
 {
-    if (!iopc_rust_enum_is_strict(en)) {
+    if (!iopc_enum_is_strict(en)) {
         return true;
     }
     tab_for_each_entry(v, &en->values) {
@@ -1233,7 +1228,7 @@ iopc_rust_dump_enum(sb_t *buf, const char *tbase, const iopc_enum_t *en)
     t_scope;
     lstr_t en_name = t_format_item_name(tbase, "e", "");
 
-    if (iopc_rust_enum_is_strict(en)) {
+    if (iopc_enum_is_strict(en)) {
         iopc_rust_dump_strict_enum_type(buf, en_name, en);
     } else {
         iopc_rust_dump_open_enum_type(buf, en_name, en);

@@ -578,6 +578,68 @@ Z_GROUP_EXPORT(iop_rpc) {
         }
     } Z_TEST_END;
 
+    Z_TEST(ic_unknown_status) {
+        /* A peer, such as a newer one, can answer a status that this version
+         * does not name. The callback gets IC_MSG_INVALID instead. */
+        int sv[2];
+        ichannel_t *ic = ic_new();
+        byte query[BUFSIZ];
+        byte reply[IC_MSG_HDR_LEN];
+        ssize_t len = -1;
+        ssize_t pos = 0;
+
+        ic->no_autodel = true;
+        ic->iop_env = _G.iop_env;
+        ic->on_event = dummy_on_event;
+
+        Z_ASSERT_N(socketpairx(AF_UNIX, SOCK_SEQPACKET, 0, O_NONBLOCK, sv));
+        ic_spawn(ic, sv[0], NULL);
+        Z_ASSERT(ic->is_connected);
+        ic->peer_version = IC_VERSION + 1;
+
+        g_result_init();
+        ic_query2(
+            ic, ic_msg(ctx_t, .u = 0), core__core, log, set_root_level,
+            .level = 0
+        );
+        for (int i = 0; len < 0 && i < 100; i++) {
+            el_fd_loop(ic->elh, 10, EV_FDLOOP_HANDLE_TIMERS);
+            len = read(sv[1], query, sizeof(query));
+        }
+
+        /* Skip the stream control messages that come before the query: only
+         * a query has a positive command. */
+        while (len >= IC_MSG_HDR_LEN &&
+               (int32_t)get_unaligned_le32(query + pos + IC_MSG_CMD_OFFSET) <=
+                   0)
+        {
+            ssize_t msg_len =
+                IC_MSG_HDR_LEN +
+                get_unaligned_le32(query + pos + IC_MSG_DLEN_OFFSET);
+
+            pos += msg_len;
+            len -= msg_len;
+        }
+        Z_ASSERT_GE(len, IC_MSG_HDR_LEN);
+
+        put_unaligned_le32(
+            reply, get_unaligned_le32(query + pos) & IC_MSG_SLOT_MASK
+        );
+        put_unaligned_le32(reply + IC_MSG_CMD_OFFSET, -42);
+        put_unaligned_le32(reply + IC_MSG_DLEN_OFFSET, 0);
+        Z_ASSERT_EQ(
+            write(sv[1], reply, sizeof(reply)), (ssize_t)sizeof(reply)
+        );
+
+        for (int i = 0; _G.status == (ic_status__t)-1 && i < 100; i++) {
+            el_fd_loop(ic->elh, 10, EV_FDLOOP_HANDLE_TIMERS);
+        }
+        Z_ASSERT_EQ(_G.status, (ic_status__t)IC_MSG_INVALID);
+
+        ic_delete(&ic);
+        p_close(&sv[1]);
+    } Z_TEST_END;
+
     Z_TEST(ic_local_async) {
         ichannel_t ic;
         qm_t(ic_cbs) impl = QM_INIT(ic_cbs, impl);

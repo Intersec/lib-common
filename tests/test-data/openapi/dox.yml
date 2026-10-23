@@ -294,7 +294,7 @@ components:
           description: "local comment for MyIface.funA.in.b\n\ncomment for b of funA.in"
           allOf:
             - $ref: "#/components/schemas/tstiop_dox.MyStruct"
-      example: "{\"aParam\":1,\"b\":{\"fieldA\":11,\"fieldB\":12,\"fieldC\":13}}"
+      example: "{\"aParam\":1,\"b\":{\"fieldA\":11,\"fieldB\":\"VAL_B\",\"fieldC\":13}}"
     tstiop_dox.MyClass:
       type: object
       properties:

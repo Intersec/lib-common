@@ -119,6 +119,7 @@ const iop_struct_t typedef_valid__my_struct__s = {
     .ranges_len = countof(iop__ranges__1) / 2,
     .fields_len = countof(typedef_valid__my_struct__desc_fields),
     .size       = sizeof(typedef_valid__my_struct__t),
+    .flags      = 2,
 };
 
 /* }}} */

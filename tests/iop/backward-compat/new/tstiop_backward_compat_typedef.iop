@@ -34,7 +34,6 @@ typedef tstiop_backward_compat_remote_typedef.MyClassRemote MyClass1;
 
 typedef tstiop_backward_compat_remote_typedef.MyEnumA MyEnumA;
 
-@strict
 enum MovedMyEnumB {
     A,
     B,

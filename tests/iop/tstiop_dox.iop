@@ -67,7 +67,7 @@ interface MyIface {
         *  @example "aParam": 1,
         *           "b": {
         *               "fieldA": 11,
-        *               "fieldB": 12,
+        *               "fieldB": "VAL_B",
         *               "fieldC": 13
         *           }
         */

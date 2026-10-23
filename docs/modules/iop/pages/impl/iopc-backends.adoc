@@ -72,7 +72,7 @@ Per kind:
 Enums::
   `values` — object keyed by value name with `value` (int), optional
   `aliases` (array) and `genAttrs`; `valuesHelp` for documented
-  values; `constraints: {"strict": true}` for `@strict`. The C
+  values; `constraints: {"strict": true}` unless `@nonStrict`. The C
   `@prefix` is *not* exported.
 Structs/unions/classes::
   `fields` — object keyed by field name; each field has `type` (scalar

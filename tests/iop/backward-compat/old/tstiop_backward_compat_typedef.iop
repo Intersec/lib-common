@@ -50,7 +50,6 @@ enum MyEnumA {
     D = 0x10,
 };
 
-@strict
 enum MyEnumB {
     A,
     B,

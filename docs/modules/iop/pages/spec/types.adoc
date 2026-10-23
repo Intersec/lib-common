@@ -134,9 +134,9 @@ struct Foo {
 The default value must also satisfy the field's
 xref:../spec/attributes.adoc[constraint attributes] (`violation of @min
 constraint`, `violation of @max constraint`, `violation of @nonZero
-constraint`, `violation of @maxLength constraint`, …), and for a
-`@strict` enum it must be one of the declared values (`invalid default
-value on strict enum field`).
+constraint`, `violation of @maxLength constraint`, …), and for an enum
+that is not `@nonStrict` it must be one of the declared values (`invalid
+default value on strict enum field`).
 
 == Tags
 

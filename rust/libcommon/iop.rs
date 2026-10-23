@@ -33,11 +33,11 @@
 //! |----------|-----------|
 //! | struct or class | `<pkg>__<name>__t`: a struct with `pub` fields |
 //! | union | `<pkg>__<name>__u`: a `#[repr(C, u32)]` enum with one variant for each field, or `#[repr(u32)]` if all the fields are void |
-//! | strict enum | `<pkg>__<name>__e`: a Rust enum |
-//! | other enum | `<pkg>__<name>__e`: a newtype of `i32`, with one associated constant for each value |
+//! | enum (strict by default) | `<pkg>__<name>__e`: a Rust enum |
+//! | `@nonStrict` enum | `<pkg>__<name>__e`: a newtype of `i32`, with one associated constant for each value |
 //!
-//! An enum that is not strict can hold a value that it does not name, so a Rust enum cannot hold
-//! it. A type that holds a string, an array or a pointer has a lifetime `'a`: it borrows these
+//! A `@nonStrict` enum can hold a value that it does not name, so a Rust enum cannot hold it.
+//! A type that holds a string, an array or a pointer has a lifetime `'a`: it borrows these
 //! values. Its `_raw` alias, such as `ic__simple_hdr__t_raw`, is the type with the `'static`
 //! lifetime.
 //!

@@ -1,6 +1,5 @@
 package defval_enum_strict;
 
-@strict
 enum Myenum {
     A,
     B,

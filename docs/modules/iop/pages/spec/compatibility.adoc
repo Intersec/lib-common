@@ -190,9 +190,10 @@ it stays compatible in both families (see <<_authoring_guidelines>>).
 
 * Making a `@nonStrict` enum strict: *break* (old data may carry
   undeclared values). Making a non-strict enum without `@nonStrict`
-  strict is not reported, because the checker cannot see the data. Old
-  data that carry undeclared values then fail to decode, so check them
-  first. Strict → non-strict: OK.
+  strict is not reported, because the checker cannot see the data. Such
+  an enum comes from an `iopc` older than `@nonStrict`. Old data that
+  carry undeclared values then fail to decode, so check them first.
+  Strict → non-strict: OK.
 * Removing a numeric value: *break in binary* (deliberately, even for
   non-strict enums). The JSON/YAML/XML family only detects the
   disappearance of the *name*: changing a value's number while keeping

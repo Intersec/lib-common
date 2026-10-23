@@ -2,13 +2,13 @@ name: foo
 elems:
   - !iopsq.Enum
     name: StrictEnum
-    strict: true
     values:
       - name: A
       - name: B
       - name: C
   - !iopsq.Enum
     name: AliasEnum
+    strict: false
     values:
       - name: A
         aliases:

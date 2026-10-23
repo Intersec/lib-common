@@ -172,14 +172,14 @@ enum field`.
   names. After `@prefix(A)`, member `VAL` is referred to as `A_VAL`. Using
   the original un-prefixed name in a constant expression is reported as
   ambiguous (warning).
-`@strict`::
-  By default, decoders accept unknown numeric values for an enum (they pass
-  through where representable). A strict enum rejects values that are not
-  declared: decoding an undeclared value fails, and default values of
-  fields typed with the enum must be declared values. Making an existing
-  enum strict is a xref:../spec/compatibility.adoc[backward-compatibility] break
-  when old data carry undeclared values.
 `@nonStrict`::
-  Declares an enum non-strict explicitly. An enum cannot carry both
-  `@strict` and `@nonStrict`. The backward-compatibility check reports a
-  `@nonStrict` enum that becomes strict.
+  By default, an enum is strict: decoding an undeclared value fails, and
+  the default values of the fields typed with the enum must be declared
+  values. A non-strict enum accepts any int32: an undeclared value passes
+  through where representable. Use it for flags whose fields hold ORed
+  values, and for codes read from the wire. Removing `@nonStrict` is a
+  xref:../spec/compatibility.adoc[backward-compatibility] break, because
+  old data may carry undeclared values.
+`@strict`::
+  Has no effect, and `iopc` warns about it, because enums are strict by
+  default. An enum cannot carry both `@strict` and `@nonStrict`.

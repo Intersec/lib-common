@@ -61,8 +61,8 @@ does not apply to typedefs`).
   struct, union, enum, class | — | yes
 | `@nowarn` | silence a warning category | ident, ≥1 | all | all | yes
 | `@prefix` | override the enum-constant prefix | ident, 1 | enum | — | no
-| `@strict` | reject undeclared enum values | — | enum | — | no
 | `@nonStrict` | accept undeclared enum values | — | enum | — | no
+| `@strict` | no effect: enums are strict by default | — | enum | — | no
 | `@min` `@max` | numeric value bounds | int/double | — | int and double
   fields, any cardinality | yes
 | `@minLength` `@maxLength` | string/bytes length bounds | int (non-zero)
@@ -151,8 +151,8 @@ constraint`, …).
   on the same field`); every name must exist in the target type
   (`unknown field c in MyUnion`); a default value must satisfy the
   restriction (`invalid default value on enum field`, or `invalid
-  default value on strict enum field` when the enum is `@strict`).
-`@strict` (enum declarations)::
+  default value on strict enum field` when the enum is not `@nonStrict`).
+`@nonStrict`, `@strict` (enum declarations)::
   See xref:../spec/structs-unions-enums.adoc#_enum_level_attributes[Enums].
 
 Example:

@@ -18,6 +18,7 @@
 
 package test;
 
+@nonStrict
 enum EnumA {
     @alias(A_ALIAS)
     A = 1 << 0,
@@ -161,7 +162,6 @@ struct StructToDict {
  * \warning Warning enum documentation.
  */
 @(test:gen1, 1)
-@strict
 enum EnumDescription {
     /** A brief documentation.
      *

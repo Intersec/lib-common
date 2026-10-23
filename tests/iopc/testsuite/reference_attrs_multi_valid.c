@@ -30,6 +30,7 @@ iop_enum_t const attrs_multi_valid__my_enum__e = {
     .ranges       = iop__ranges__1,
     .ranges_len   = countof(iop__ranges__1) / 2,
     .enum_len     = 3,
+    .flags        = 2,
 };
 
 /* }}} */

@@ -780,8 +780,9 @@ cdef class EnumBase(Basic):
         """Set the value.
 
         See values() for allowed argument (can be passed as int or string).
-        When underlying enum is not @strict, usage as bitfield is allowed,
+        When underlying enum is @nonStrict, usage as bitfield is allowed,
         like:
+        @nonStrict
         enum Toto {
             A = 1 <<  0,
             B = 1 <<  1,

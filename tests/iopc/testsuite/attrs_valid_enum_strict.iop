@@ -1,0 +1,7 @@
+package attrs_valid_enum_strict;
+
+@strict
+enum MyEnum {
+    A,
+    B,
+};

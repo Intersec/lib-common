@@ -19,7 +19,11 @@
 package core;
 
 /** List of supported log levels.
+ *
+ * A level above TRACE is TRACE plus a verbosity, so the enum holds values
+ * that it does not name.
  */
+@nonStrict
 enum LogLevel {
     EMERG   = 0, /**< system is unusable */
     ALERT   = 1, /**< action must be taken immediately */
@@ -481,7 +485,11 @@ enum IopHttpMethod {
     PATCH   = 8,
 };
 
+/* The HTTP parser stores any status from 100 to 599, so the enum holds
+ * values that it does not name.
+ */
 @ctype(http_code__t)
+@nonStrict
 enum HttpCode {
     /*-- Informational --*/
     CONTINUE                 = 100,

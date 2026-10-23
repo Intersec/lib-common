@@ -651,7 +651,6 @@ static void init_attributes(void)
 
     d = add_attr(IOPC_ATTR_STRICT, "strict");
     d->flags |= IOPC_ATTR_F_DECL;
-    d->flags |= IOPC_ATTR_F_CONSTRAINT;
     d->types |= IOPC_ATTR_T_ENUM;
 
     d = add_attr(IOPC_ATTR_NON_STRICT, "nonStrict");
@@ -2759,10 +2758,11 @@ static int __parse_enum_stmt(
     EAT_KW(pp, "enum");
     out->name = RETHROW_PN(iopc_upper_ident(pp));
     RETHROW(check_name(out->name, out->loc, &out->attrs));
-    if (iopc_attr_check(attrs, IOPC_ATTR_STRICT, NULL) >= 0 &&
-        iopc_attr_check(attrs, IOPC_ATTR_NON_STRICT, NULL) >= 0)
-    {
-        throw_loc("cannot use both @strict and @nonStrict", out->loc);
+    if (iopc_attr_check(attrs, IOPC_ATTR_STRICT, NULL) >= 0) {
+        if (iopc_attr_check(attrs, IOPC_ATTR_NON_STRICT, NULL) >= 0) {
+            throw_loc("cannot use both @strict and @nonStrict", out->loc);
+        }
+        warn_loc("remove @strict: enums are strict by default", out->loc);
     }
     EAT(pp, '{');
 

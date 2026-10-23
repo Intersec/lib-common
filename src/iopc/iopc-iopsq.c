@@ -1070,8 +1070,8 @@ static iopc_enum_t *iopc_enum_load(const iop__enum__t *en_desc, sb_t *err)
 
     en = iopc_enum_new();
     en->name = p_dupz(en_desc->name.s, en_desc->name.len);
-    if (en_desc->strict) {
-        qv_append(&en->attrs, iopsq_attr_new(IOPC_ATTR_STRICT));
+    if (!en_desc->strict) {
+        qv_append(&en->attrs, iopsq_attr_new(IOPC_ATTR_NON_STRICT));
     }
     next_val = 0;
     tab_for_each_ptr(enum_val, &en_desc->values) {

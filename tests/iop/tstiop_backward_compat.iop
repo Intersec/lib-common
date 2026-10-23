@@ -283,7 +283,6 @@ enum Enum2 {
     VAL1 = 1,
 };
 
-@strict
 enum StrictEnum1 {
     VAL1 = 1,
     VAL2 = 2,

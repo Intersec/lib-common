@@ -99,7 +99,7 @@ iop_enum_t const tstjson__my_enum_a__e = {
     .ranges       = iop__ranges__1,
     .ranges_len   = countof(iop__ranges__1) / 2,
     .enum_len     = 4,
-    .flags        = 1,
+    .flags        = 3,
     .en_attrs     = &tstjson__my_enum_a__e_desc_attrs,
     .values_attrs = tstjson__my_enum_a__e_desc_values_attrs,
 };
@@ -185,7 +185,7 @@ iop_enum_t const tstjson__my_enum_c__e = {
     .ranges       = iop__ranges__3,
     .ranges_len   = countof(iop__ranges__3) / 2,
     .enum_len     = 2,
-    .flags        = 1,
+    .flags        = 3,
     .en_attrs     = &tstjson__my_enum_c__e_desc_attrs,
 };
 

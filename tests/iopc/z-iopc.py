@@ -1252,6 +1252,10 @@ class IopcTest(z.TestCase):
         f = 'attrs_invalid_private_enum.iop'
         self.run_iopc(f, False, 'attribute private does not apply to enum')
 
+    def test_attrs_valid_enum_strict(self) -> None:
+        f = 'attrs_valid_enum_strict.iop'
+        self.run_iopc(f, True, 'remove @strict: enums are strict by default')
+
     def test_defval_enum_non_strict(self) -> None:
         self.run_iopc_pass('defval_enum_non_strict.iop')
 

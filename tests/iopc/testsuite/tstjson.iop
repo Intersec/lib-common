@@ -33,7 +33,6 @@ enum MyEnumA {
     D,
 };
 
-@strict
 enum MyEnumB {
     A,
     B,

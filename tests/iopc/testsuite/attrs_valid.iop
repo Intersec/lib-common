@@ -3,7 +3,6 @@ package attrs_valid;
 @(namespace:subnamespace:attr, true)
 @ctype(my_enum_a__t) @ctype(type = enum_a__t)
 @prefix(A)
-@strict
 enum MyEnumA {
     A = 0x0,
     B = 0x1,

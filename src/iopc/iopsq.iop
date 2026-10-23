@@ -166,7 +166,7 @@ struct EnumVal {
 local class Enum : 3 : PackageElem {
     EnumVal[] values;
     /** Reject unknown integer values when (un)packing. */
-    bool strict = false;
+    bool strict = true;
 };
 
 /* }}} */

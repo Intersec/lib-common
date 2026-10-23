@@ -6,6 +6,9 @@
 			"name": "MyEnumA",
 			"fullName": "tstgen.MyEnumA",
 			"type": "enum",
+			"constraints": {
+				"strict": true
+			},
 			"genAttrs": {
 				"test:gen1": {
 					"type": "boolean",

@@ -11,6 +11,9 @@
 				"details": "details for MyEnumA \\word [a, b] not a recognized keyword",
 				"warning": "warn for MyEnumA"
 			},
+			"constraints": {
+				"strict": true
+			},
 			"values": {
 				"VAL_A": {
 					"value": 0
@@ -35,6 +38,9 @@
 			"name": "MyEnumB",
 			"fullName": "tstdox.MyEnumB",
 			"type": "enum",
+			"constraints": {
+				"strict": true
+			},
 			"values": {
 				"VAL_A": {
 					"value": 0
@@ -67,6 +73,9 @@
 			"name": "MyEnumD",
 			"fullName": "tstdox.MyEnumD",
 			"type": "enum",
+			"constraints": {
+				"strict": true
+			},
 			"values": {
 				"VAL_A": {
 					"value": 0

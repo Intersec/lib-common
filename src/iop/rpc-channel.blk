@@ -821,6 +821,8 @@ static void ic_proxify(
 
 void __ic_msg_reply_err(ichannel_t *ic, ic_msg_t *msg, ic_status__t status)
 {
+    assert(iop_enum_exists(ic_status, status));
+
     if (msg->canceled) {
         return;
     }
@@ -1289,6 +1291,15 @@ static ALWAYS_INLINE int ic_read_process_answer(
     } else if (cmd == IC_MSG_EXN) {
         st = tmp->rpc->exn;
     } else {
+        if (unlikely(!iop_enum_exists(ic_status, cmd))) {
+            /* A peer can answer a status that this version does not name,
+             * and the callbacks take only a named one. The header check
+             * lets it pass from a newer peer, and checks a reply only when
+             * its data comes in a later read. */
+            ic_msg_trace(tmp, "unknown status %d", cmd);
+            cmd = IC_MSG_INVALID;
+            dlen = 0;
+        }
         assert(dlen == 0 || cmd == IC_MSG_INVALID);
         if (dlen > 0) {
             lstr_t err = LSTR_INIT_V(data, dlen - 1);
@@ -2996,6 +3007,7 @@ ic_reply_err2(ichannel_t *ic, uint64_t slot, int err, const lstr_t *err_str)
     ic_msg_t *msg;
 
     assert(!ic_slot_is_async(slot));
+    assert(iop_enum_exists(ic_status, err));
 
     if (unlikely(ic_slot_is_http(slot))) {
         __ichttp_reply_err(slot, err, err_str);

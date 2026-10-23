@@ -23,7 +23,6 @@ enum MyEnumB {
 };
 
 /// comment for MY_ENUM_C
-@strict
 enum MyEnumC {
     VAL_A,
 };

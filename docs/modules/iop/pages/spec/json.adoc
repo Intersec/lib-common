@@ -143,11 +143,9 @@ field during decoding; a violation is an error.
 
 Enum values are matched by *name, ASCII case-insensitively*, including
 `@alias` names (a name matching no declared value is an error). A
-quoted integer, a bare integer or an expression is also accepted with
-only an int32 range check — *undeclared values are
-accepted even for `@strict` enums*; this is an implementation quirk of
-the reference decoder: do not rely on it, strict enums should be fed
-declared values only.
+quoted integer, a bare integer or an expression is also accepted. Its
+value must be a declared one, unless the enum is `@nonStrict`: then any
+int32 is accepted.
 
 === Field matching, unknown and missing fields
 

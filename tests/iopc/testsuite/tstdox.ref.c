@@ -79,7 +79,7 @@ iop_enum_t const tstdox__my_enum_a__e = {
     .ranges       = iop__ranges__1,
     .ranges_len   = countof(iop__ranges__1) / 2,
     .enum_len     = 3,
-    .flags        = 1,
+    .flags        = 3,
     .en_attrs     = &tstdox__my_enum_a__e_desc_attrs,
     .values_attrs = tstdox__my_enum_a__e_desc_values_attrs,
 };
@@ -103,6 +103,7 @@ iop_enum_t const tstdox__my_enum_b__e = {
     .ranges       = iop__ranges__1,
     .ranges_len   = countof(iop__ranges__1) / 2,
     .enum_len     = 3,
+    .flags        = 2,
 };
 
 /* }}} */
@@ -185,7 +186,7 @@ iop_enum_t const tstdox__my_enum_d__e = {
     .ranges       = iop__ranges__1,
     .ranges_len   = countof(iop__ranges__1) / 2,
     .enum_len     = 3,
-    .flags        = 1,
+    .flags        = 3,
     .values_attrs = tstdox__my_enum_d__e_desc_values_attrs,
 };
 
