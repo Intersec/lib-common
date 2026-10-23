@@ -177,7 +177,9 @@ enum field`.
   through where representable). A strict enum rejects values that are not
   declared: decoding an undeclared value fails, and default values of
   fields typed with the enum must be declared values. Making an existing
-  enum strict is a xref:../spec/compatibility.adoc[backward-compatibility] break.
+  enum strict is a xref:../spec/compatibility.adoc[backward-compatibility] break
+  when old data carry undeclared values.
 `@nonStrict`::
   Declares an enum non-strict explicitly. An enum cannot carry both
-  `@strict` and `@nonStrict`.
+  `@strict` and `@nonStrict`. The backward-compatibility check reports a
+  `@nonStrict` enum that becomes strict.

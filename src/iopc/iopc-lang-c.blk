@@ -3498,6 +3498,9 @@ static void iopc_enum_dump_src(
             break;
         }
     }
+    if (iopc_attr_check(&en->attrs, IOPC_ATTR_NON_STRICT, NULL) >= 0) {
+        SET_BIT(&flags, IOP_ENUM_NON_STRICT);
+    }
 
     for (int i = 0; i < en->values.len; i++) {
         t_scope;
@@ -5655,6 +5658,9 @@ mp_iopc_enum_to_desc(mem_pool_t *mp, iopc_enum_t *en, const iopc_pkg_t *pkg)
                 SET_BIT(&flags, IOP_ENUM_STRICT);
                 break;
             }
+        }
+        if (iopc_attr_check(&en->attrs, IOPC_ATTR_NON_STRICT, NULL) >= 0) {
+            SET_BIT(&flags, IOP_ENUM_NON_STRICT);
         }
 
         iop_enum_t _en_desc = {

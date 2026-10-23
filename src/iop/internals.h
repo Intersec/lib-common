@@ -308,6 +308,10 @@ enum iop_enum_flags_t {
     IOP_ENUM_EXTENDED, /**< to access en_attrs and values_attrs */
     IOP_ENUM_STRICT,   /**< strict packing/unpacking of enum values */
     IOP_ENUM_ALIASES,  /**< aliases of enum values */
+    /** The enum carries @nonStrict. An iopc older than @nonStrict never
+     * sets it, so the flag separates an enum that is non-strict on purpose
+     * from an enum that was non-strict by default. */
+    IOP_ENUM_NON_STRICT,
 };
 
 /*}}}*/

@@ -272,11 +272,13 @@ struct InfiniteRecur2 {
 /* }}} */
 /* {{{ Enums */
 
+@nonStrict
 enum Enum1 {
     VAL1 = 1,
     VAL2 = 2,
 };
 
+@nonStrict
 enum Enum2 {
     VAL1 = 1,
 };
@@ -287,6 +289,7 @@ enum StrictEnum1 {
     VAL2 = 2,
 };
 
+@nonStrict
 enum InvertedEnum1 {
     VAL1 = 2,
     VAL2 = 1,

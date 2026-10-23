@@ -10683,11 +10683,52 @@ Z_GROUP_EXPORT(iop) {
                 struct_strict_enum1, &strict_enum_1, struct_strict_enum1
             );
 
-            /* Not strict -> strict is always forbidden. */
+            /* @nonStrict -> strict is forbidden. */
             T_KO_ALL(
                 struct_enum1, &enum_1, struct_strict_enum1,
-                "field `en`:" INDENT_LVL1 "enum is strict and was not before"
+                "field `en`:" INDENT_LVL1
+                "enum is strict and was @nonStrict before"
             );
+
+            /* An iopc older than @nonStrict left its non-strict enums
+             * without IOP_ENUM_NON_STRICT. Making such an enum strict is
+             * allowed: only the data that hold unnamed values fail to
+             * decode. */
+            {
+                t_scope;
+                iop_env_ctx_scope(_G.iop_env, iop_env_ctx);
+                const iop_struct_t *st1 =
+                    &tstiop_backward_compat__struct_enum1__s;
+                const iop_struct_t *st2 =
+                    &tstiop_backward_compat__struct_strict_enum1__s;
+                iop_struct_t *legacy_st1 = t_dup(st1, 1);
+                iop_field_t *legacy_field = t_dup(st1->fields, 1);
+                iop_enum_t *legacy_en = t_dup(st1->fields[0].u1.en_desc, 1);
+                void *strict_val = NULL;
+                lstr_t packed;
+
+                RST_BIT(&legacy_en->flags, IOP_ENUM_NON_STRICT);
+                legacy_field->u1.en_desc = legacy_en;
+                legacy_st1->fields = legacy_field;
+
+                enum_1.en = ENUM1_VAL1;
+                Z_HELPER_RUN(iop_check_struct_backward_compat(
+                    legacy_st1, st2, IOP_COMPAT_BIN, NULL, &enum_1
+                ));
+                Z_HELPER_RUN(iop_check_struct_backward_compat(
+                    legacy_st1, st2, IOP_COMPAT_JSON, NULL, &enum_1
+                ));
+                Z_HELPER_RUN(iop_check_struct_backward_compat(
+                    legacy_st1, st2, IOP_COMPAT_ALL, NULL, NULL
+                ));
+
+                enum_1.en = 12;
+                packed = t_iop_bpack_struct(legacy_st1, &enum_1);
+                Z_ASSERT_NEG(iop_bunpack_ptr(
+                    t_pool(), iop_env_ctx, st2, &strict_val,
+                    ps_initlstr(&packed), false
+                ));
+            }
 
             /* A value disappears from an enum, this is always forbidden.
              * Note that this actually "works" in binary if the new enum is

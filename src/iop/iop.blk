@@ -7997,10 +7997,13 @@ static int __iop_enum_check_backward_compat(
         return 0;
     }
 
-    if (!TST_BIT(&en1->flags, IOP_ENUM_STRICT) &&
+    /* A non-strict enum without IOP_ENUM_NON_STRICT is non-strict by
+     * default, not on purpose. The check cannot see its data, so it
+     * reports only a @nonStrict enum that becomes strict. */
+    if (TST_BIT(&en1->flags, IOP_ENUM_NON_STRICT) &&
         TST_BIT(&en2->flags, IOP_ENUM_STRICT))
     {
-        iop_compat_add_err(ctx, "enum is strict and was not before");
+        iop_compat_add_err(ctx, "enum is strict and was @nonStrict before");
         res = -1;
     }
 
