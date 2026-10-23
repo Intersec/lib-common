@@ -32,8 +32,8 @@ compatibility rules] apply).
   its aliases and of the values of its variables count too.
 * Comments: `#` to end of line. In a plain scalar, a `#` starts a
   comment only after a space: `a#b` is a value.
-* Indentation is significant; *tab characters in indentation are
-  forbidden* (`tab character detected`).
+* Indentation is significant; *tab characters outside the scalars are
+  forbidden*, even in comments (`tab character detected`).
 * Block style: mappings `key: value`, sequences `- item`, with strict
   alignment per collection (a sequence may sit at the same indentation
   as its parent key); misaligned content is a `wrong indentation`
@@ -67,8 +67,8 @@ compatibility rules] apply).
   null. Canonical output: `~`
 | booleans | `true` / `false`, case-insensitive on input, lowercase on
   output
-| integers | decimal only: `154`, `-23` (no hex/octal, no unit
-  suffixes)
+| integers | decimal only: `154`, `-23` (no octal, no unit suffixes;
+  a hexadecimal number reads as a double)
 | doubles | `-15.23`, scientific notation accepted on input; special
   values `.Inf`, `-.Inf`, `.NaN` (case-insensitive). Output: always with
   a `.`, so that standard readers read a double as a double: `1.0`,
@@ -187,6 +187,7 @@ is two spaces.
 With the packing flag `YAML_PACK_STANDARD`, the output is standard
 YAML that YAML 1.1 readers (PyYAML, the Go libraries of Kubernetes) and
 YAML 1.2 readers read as the parser does.
+See <<Differences from standard YAML>>.
 
 The include tags stay when the packer writes the included files, or
 with `YAML_PACK_NO_SUBFILES`. Other readers do not resolve them, and
@@ -325,6 +326,113 @@ merged:
   keys, override what precedes — consistent with the override
   mechanism.
 
+== Differences from standard YAML
+
+Most documents in standard YAML read the same in the parser and in other
+YAML readers. The differences are the IOP extensions, the constructs
+that YAML 1.1 readers read another way, some leniency for the documents
+written by hand, the constructs that the parser rejects, and the
+constructs that the parser reads another way than the other readers.
+The lists below give the main cases.
+
+Extensions that other readers do not know:
+
+* the include tags `!include:<path>` and `!includeraw:<path>`, and the
+  overrides under an include;
+* the variables `$(name)`, in plain and quoted strings;
+* the tags `!bin` and `!pkg.Type` (an IOP type name); the standard form
+  of a class is the `_class` field.
+
+Constructs that YAML 1.1 readers, such as PyYAML and the Go libraries,
+read another way:
+
+* merge keys are *last wins*, see <<Merge keys>>: YAML 1.1 readers keep
+  the first source that sets a key. Only a document written by hand can
+  have this difference, because standard writers do not write merge
+  keys, and `YAML_PACK_STANDARD` writes the merged object when two
+  sources set the same key, or when the packer has no presentation
+  data;
+* the parser reads some plain values as YAML 1.2 does: `yes`, `no`,
+  `on`, `off` are strings, not booleans, also as keys, and so are `y`
+  and `n`, which the Go libraries read as booleans; `0123` is 123, not
+  the octal 83; `08` is 8, not a string; `2024-01-01` is a string, not a
+  timestamp; `1_000`, `0b101` and `1:20` are strings, not 1000, 5 and
+  80; `1e3` is a double, not a string. `YAML_PACK_STANDARD` quotes the
+  strings, and writes the numbers in a form that every reader reads the
+  same;
+* the characters U+0085, U+2028 and U+2029 are content, as in YAML
+  1.2. In a plain scalar, YAML 1.1 readers read them as line breaks. In
+  a double-quoted string, PyYAML reads U+0085 as a space, and keeps the
+  other two. `YAML_PACK_STANDARD` escapes them.
+
+Leniency: the parser accepts these constructs, which standard YAML
+rejects. `YAML_PACK_STANDARD` never writes them:
+
+* a plain scalar that starts with `@`, `` ` ``, `%`, `,`, `]` or `}`,
+  or a value that contains `: `, such as `k: a b: c`;
+* a compact mapping or sequence on the line of its key: `a: b: c`,
+  `a: - b`;
+* in a flow collection, a plain scalar that starts with `>`, `|` or
+  `- `, such as `[>foo]` or `[- a]`;
+* a value that starts with `? ` after a key, such as `k: ? a`;
+* a block scalar whose first empty lines hold more spaces than its
+  content lines, such as `a: |`, then a line of 3 spaces, then `  x`;
+* the escape sequences `\'`, `\1oo`, `\2oo`, `\$(`, and the unknown
+  ones, kept as is, and an unpaired surrogate such as `\ud800`, which
+  libyaml rejects.
+
+The parser rejects these constructs, so it never reads them another way:
+
+* the `%YAML` and `%TAG` directives, and more than one document per
+  stream;
+* the `!` and `!<…>` tags, and the `!!` tags other than `!!binary`;
+* a `?` complex key followed by its `:` line, and the anchors on keys;
+* the merge keys in a flow object, and a quoted `"<<"` key next to a
+  merge key or in an include override;
+* a plain key that starts with a digit, `-`, `~` or `<`, such as
+  `10: x`. Quote such a key;
+* a space between a quoted key and its colon: `"a" : x`;
+* a colon with no space after it, even after a quoted key in a flow
+  collection: the compact JSON `{"a":1}` is rejected;
+* an empty value in a flow collection: `{a: }`, `[a: ]`, `{a, b}`;
+* a tab character outside a scalar, even in a comment or at the end of
+  a line: `a:<tab>b`, `a: 1  # x<tab>y`. libyaml accepts most of them.
+
+The parser reads these constructs another way than the other readers,
+with no error and no report:
+
+* the keywords in any letter case (`tRUE`, `nULL`), `inf`, `nan` and
+  `infinity` are booleans, nulls and doubles, but other readers read
+  them as strings. `YAML_PACK_STANDARD` quotes these strings;
+* the hexadecimal numbers are doubles: `0x1A` is the double 26.0, which
+  an integer field refuses, but other readers read the integer 26;
+  `0x1p3` is 8.0, but other readers read a string;
+* `+.inf` is a string, but other readers read an infinite double.
+  `YAML_PACK_STANDARD` quotes it;
+* `0o17` is a string, as for YAML 1.1 readers, but YAML 1.2 readers
+  read 15. `YAML_PACK_STANDARD` quotes it;
+* the keys `true`, `null` and `.5` are strings, but other readers read
+  a boolean, a null and a double. `YAML_PACK_STANDARD` quotes them;
+* a plain value that starts with `? ` at the start of an entry, such as
+  `- ? a`, is a string, but other readers read a `?` complex key.
+  `YAML_PACK_STANDARD` quotes such a string;
+* a byte order mark at the start of the document is content: the line
+  `a: 1` after it is a string, but other readers skip the mark;
+* a tag before a key on its line, such as `- !t k: 1`, is the tag of
+  the object, but standard YAML puts it on the key. Write the tag on its
+  own line;
+* an unquoted key with a space, or with a character other than a
+  letter, a digit or one of `_~<./$+-`, such as `foo bar`, `a : 1` or
+  `a@b`, is not a key: if it is the only key of its object, the whole
+  line is a plain string, else the document is an error. Quote such a
+  key, and write no space before its colon;
+* an unquoted key that does not start with a letter or one of `_$/.`,
+  but holds one of `./$+`, such as `1.5` or `~/bin`, is not a key
+  either: `- 1.5: x` holds the string `1.5: x`, as in older versions.
+  Quote such a key;
+* a tag in a flow collection is part of a plain string:
+  `[!!binary aGk=]` holds the string `!!binary aGk=`.
+
 == Changes from older versions
 
 Older versions read some constructs differently. The parser now
@@ -346,16 +454,55 @@ follows standard YAML for them, and the IOP unpacker reads a string in a
 | `&a value`, `*a` | part of a string | an anchor, an alias
 | a block scalar header, `\|` or `>` with its indicators such as `\|-` or `>2`, with no content line, or with lines that all start with `#` or hold only blanks | the header as a string, such as `\|-`, and comments or empty lines | a block scalar
 | `"a\<line break>b"` | a backslash and a line break | the lines joined: `ab`
-| `---` before a document on one line, such as `--- text`, or a document of only `...` | part of the string | a document marker
+| `---` before a document that starts on its line, such as `--- text` or `--- !tag`, or a document of only `...` | part of the string | a document marker
 | a string in a `bytes` field | the bytes of the string | the bytes decoded from Base64
 |===
 
+Some constructs that were valid are now errors:
+
+* A block value that starts with `|` or `>` and goes on with other
+  text, such as `a: >foo`, is an invalid block scalar header. In a flow
+  collection, `[>foo]` is still the string `>foo`. Quote such a value.
+* A plain value that starts with `*` or `&`, such as `*.log`, is an
+  alias or an anchor. The parser rejects it if no anchor has that name,
+  if the name is missing, if an anchor comes before a key on its line
+  (`&x k: 1`), if other text follows an alias (`*y z`), if a value has
+  two anchors (`&a &b x`), or if an anchor or a tag comes before an
+  alias (`&a *y`, `!t *y`). Quote such a value.
+* A document that nests more than 100 collections is an error, see
+  <<The supported YAML subset>>.
+* A flow value that starts with a key with `.`, `/`, `$` or `+`, such
+  as `{a: b.c: x}`, was a string. Standard YAML refuses it, and so does
+  the parser. Quote such a value.
+* A line that starts with `---` or `...` in a multi-line flow
+  collection was a string. It now ends the document, so the collection
+  has no end. Quote such a value, or indent it.
+* A block mapping or sequence on the line of `---`, such as
+  `--- a: 1`, was part of a string. Standard YAML refuses it, and so
+  does the parser. Start it on the next line.
+* A plain `<<` key in a flow object, such as `{ <<: x }`, was an
+  ordinary key. Standard YAML reads a merge key there, so the parser
+  rejects it. Quote it for an ordinary key, or use a block object for
+  a merge.
+* A `\U` that is not followed by 8 hexadecimal digits in a
+  double-quoted string, such as `"C:\Users"`, is an invalid escape
+  sequence. Write `\\U`, or use single quotes.
+* A plain value that starts with `'` but is not a whole single-quoted
+  string, such as `'abc` or `'x' y`, is an error, unless the next lines
+  close the quote and are indented more than its key or its `-`. Quote
+  such a value with double quotes.
+* A string in a `bytes` field that is not valid Base64 was taken as
+  is. The IOP unpacker now rejects it. Encode the data in Base64, or
+  put it in a file that `!includeraw` reads.
+
 To check that a document keeps its meaning, parse it with the flag
-`YAML_PARSE_REPORT_CHANGES`: the parser then reports each of these
-constructs, in the document and in its included files. The IOP
-unpacker reports the strings in `bytes` fields. The tool
-`yamlfmt --check-compat <file>...` prints this report for configuration
-files, and exits with the status 1 if a construct changes meaning.
+`YAML_PARSE_REPORT_CHANGES`: the parser then reports each construct of
+the table above, except the strings in `bytes` fields, in the document
+and in its included files. The IOP unpacker reports the strings in
+`bytes` fields. The tool `yamlfmt --check-compat <file>...` prints this
+report for configuration files, and exits with the status 1 if a
+construct changes meaning. Give it the IOP types with `-d <dso>`:
+without them, it cannot see the strings in `bytes` fields.
 `yamlfmt --standard` converts a document to standard YAML.
 
 == Presentation round-trip
