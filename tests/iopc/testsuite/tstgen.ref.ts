@@ -28,6 +28,37 @@ export interface MyEnumA_ModelIf extends Enumeration<MyEnumA_Str, MyEnumA_Int> {
     VAL_C: 'VAL_C';
 }
 export const MyEnumA_Model: MyEnumA_ModelIf = enumeration<MyEnumA_Str, MyEnumA_Int>('tstgen.MyEnumA') as any;
+
+export type MyEnumNonStrict_Int = 0
+    | 1;
+export type MyEnumNonStrict_Str = 'VAL_A'
+    | 'VAL_B';
+export type MyEnumNonStrict = MyEnumNonStrict_Str | number;
+export interface MyEnumNonStrict_ModelIf extends Enumeration<MyEnumNonStrict_Str, MyEnumNonStrict_Int> {
+    VAL_A: 'VAL_A';
+    VAL_B: 'VAL_B';
+}
+export const MyEnumNonStrict_Model: MyEnumNonStrict_ModelIf = enumeration<MyEnumNonStrict_Str, MyEnumNonStrict_Int>('tstgen.MyEnumNonStrict') as any;
+const MyStructEnums_fullname = 'tstgen.MyStructEnums';
+export interface MyStructEnums {
+    strictEnum: MyEnumA;
+    nonStrictEnum: MyEnumNonStrict;
+}
+export interface MyStructEnums_ModelParam {
+    strictEnum: MyEnumA_Str;
+    nonStrictEnum: MyEnumNonStrict;
+}
+export class MyStructEnums_Model extends StructModel<MyStructEnums_ModelParam> {
+    declare public strictEnum: MyEnumA_Str;
+    declare public nonStrictEnum: MyEnumNonStrict;
+    declare public icQuery: (rpc: never) => never;
+};
+registerModel(MyStructEnums_Model, MyStructEnums_fullname);
+export class MyStructEnums_Collection extends IopCollection<MyStructEnums_Model> {
+    declare public icQuery: MyStructEnums_Model['icQuery'];
+};
+registerCollection<MyStructEnums_Model>(MyStructEnums_Collection, MyStructEnums_fullname);
+
 const MyStructA_fullname = 'tstgen.MyStructA';
 export interface MyStructA {
     i: number;

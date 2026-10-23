@@ -22,6 +22,24 @@ typedef IOP_OPT_OF(enum tstgen__my_enum_a__t) tstgen__my_enum_a__opt_t;
 #define MY_ENUM_A_min   0
 #define MY_ENUM_A_max   2
 
+/// @iop enum
+typedef enum tstgen__my_enum_non_strict__t {
+    MY_ENUM_NON_STRICT_VAL_A,
+    MY_ENUM_NON_STRICT_VAL_B,
+} tstgen__my_enum_non_strict__t;
+typedef IOP_ARRAY_OF(enum tstgen__my_enum_non_strict__t) tstgen__my_enum_non_strict__array_t;
+#ifdef OPT_OF
+typedef OPT_OF(enum tstgen__my_enum_non_strict__t) tstgen__my_enum_non_strict__opt_t;
+#else
+typedef IOP_OPT_OF(enum tstgen__my_enum_non_strict__t) tstgen__my_enum_non_strict__opt_t;
+#endif
+#define MY_ENUM_NON_STRICT_count 2
+#define MY_ENUM_NON_STRICT_min   0
+#define MY_ENUM_NON_STRICT_max   1
+
+typedef struct tstgen__my_struct_enums__t tstgen__my_struct_enums__t;
+typedef IOP_ARRAY_OF(tstgen__my_struct_enums__t) tstgen__my_struct_enums__array_t;
+
 typedef struct tstgen__my_struct_a__t tstgen__my_struct_a__t;
 typedef IOP_ARRAY_OF(tstgen__my_struct_a__t) tstgen__my_struct_a__array_t;
 

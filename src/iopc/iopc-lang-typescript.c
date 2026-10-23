@@ -321,7 +321,11 @@ static void iopc_dump_enum(
     }
     sb_adds(buf, ";\n");
 
-    sb_addf(buf, "%sexport type %s = %s_Str;\n", indent, en->name, en->name);
+    /* The JSON packer writes an unnamed value as a bare integer. */
+    sb_addf(
+        buf, "%sexport type %s = %s_Str%s;\n", indent, en->name, en->name,
+        iopc_enum_is_strict(en) ? "" : " | number"
+    );
 
     sb_addf(
         buf,
@@ -397,6 +401,7 @@ static void iopc_dump_field_basetype(
         break;
 
     case IOP_T_STRUCT:
+    case IOP_T_UNION:
         iopc_dump_package_member(
             buf, pkg, field->type_pkg, field->type_path, field->type_name
         );
@@ -405,14 +410,11 @@ static void iopc_dump_field_basetype(
         }
         break;
 
-    case IOP_T_UNION:
     case IOP_T_ENUM:
         iopc_dump_package_member(
             buf, pkg, field->type_pkg, field->type_path, field->type_name
         );
-        if (field->kind == IOP_T_UNION && suffix) {
-            sb_adds(buf, suffix);
-        } else if (suffix) {
+        if (suffix && iopc_field_enum_is_strict(field)) {
             sb_adds(buf, "_Str");
         }
         break;

@@ -110,7 +110,11 @@ Generates an ES module per package:
 * dependencies are imported as `import * as a__b__c from
   "iop/a/b/c.iop";` and referenced as `a__b__c.Type`;
 * *enums* become three aliases: `Foo_Int` (numeric literal union),
-  `Foo_Str` (name literal union) and `Foo = Foo_Str`;
+  `Foo_Str` (name literal union) and `Foo = Foo_Str`. For a
+  `@nonStrict` enum, `Foo = Foo_Str | number`, because the JSON packer
+  writes an unnamed value as a bare integer. The model fields typed
+  with a non-strict enum use `Foo`, and the ones typed with a strict
+  enum use `Foo_Str`;
 * *structs/classes* become `export interface Foo { … }`; classes
   `extend` their parent and root classes carry a `_class: string`
   discriminant. Scalars map to `number` (`long`/`ulong`: `number |

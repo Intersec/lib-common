@@ -13,6 +13,17 @@ enum MyEnumA {
     VAL_C,
 };
 
+@nonStrict
+enum MyEnumNonStrict {
+    VAL_A,
+    VAL_B,
+};
+
+struct MyStructEnums {
+    MyEnumA strictEnum;
+    MyEnumNonStrict nonStrictEnum;
+};
+
 @(test:gen2, 10)
 @(test:gen3, "test")
 @(test:gen4, false)

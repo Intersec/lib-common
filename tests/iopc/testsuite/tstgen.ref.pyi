@@ -19,6 +19,97 @@ class MyEnumA(iopy.Enum): ...
 MyEnumA_ParamType: typing_extensions.TypeAlias = MyEnumA | int | str
 
 # }}}
+# {{{ MyEnumNonStrict
+
+@typing.type_check_only
+class MyEnumNonStrict(iopy.Enum): ...
+
+MyEnumNonStrict_ParamType: typing_extensions.TypeAlias = MyEnumNonStrict | int | str
+
+# }}}
+# {{{ MyStructEnums
+
+MyStructEnums_fields_DictType = typing.TypedDict('MyStructEnums_fields_DictType', {
+    'strictEnum': str,
+    'nonStrictEnum': str,
+})
+
+@typing.type_check_only
+class MyStructEnums_DictType(MyStructEnums_fields_DictType):
+    ...
+
+MyStructEnums_fields_ParamDictType = typing.TypedDict('MyStructEnums_fields_ParamDictType', {
+    'strictEnum': MyEnumA_ParamType,
+    'nonStrictEnum': MyEnumNonStrict_ParamType,
+})
+
+@typing.type_check_only
+class MyStructEnums_ParamDictType(MyStructEnums_fields_ParamDictType):
+    ...
+
+@typing.type_check_only
+class MyStructEnums(iopy.Struct):
+    strictEnum: MyEnumA
+    nonStrictEnum: MyEnumNonStrict
+
+    @typing.overload
+    def __init__(
+        self, *,
+        _json: str | bytes,
+        _ignore_unknown: bool = False,
+        _forbid_private: bool = False,
+        _use_c_case: bool = False,
+    ) -> None: ...
+
+    @typing.overload
+    def __init__(
+        self, *,
+        _yaml: str | bytes,
+        _ignore_unknown: bool = False,
+        _forbid_private: bool = False,
+    ) -> None: ...
+
+    @typing.overload
+    def __init__(
+        self, *,
+        _xml: str | bytes,
+        _ignore_unknown: bool = False,
+        _forbid_private: bool = False,
+    ) -> None: ...
+
+    @typing.overload
+    def __init__(
+        self, *,
+        _hex: str | bytes,
+        _forbid_private: bool = False,
+    ) -> None: ...
+
+    @typing.overload
+    def __init__(
+        self, *,
+        _bin: str | bytes,
+        _forbid_private: bool = False,
+    ) -> None: ...
+
+    @typing.overload
+    def __init__(self, obj: MyStructEnums_ParamType, /) -> None: ...
+
+    @typing.overload
+    def __init__(self, **kwargs: typing_extensions.Unpack[MyStructEnums_ParamDictType]) -> None: ...
+
+    def to_dict(  # pyrefly: ignore
+        self, skip_private: bool | None = None,
+        skip_default: bool | None = None,
+        skip_empty_arrays: bool | None = None,
+        skip_empty_structs: bool | None = None,
+        skip_class_names: bool | None = None,
+        skip_optional_class_names: bool | None = None,
+        minimal: bool | None = None,
+    ) -> MyStructEnums_DictType: ...
+
+MyStructEnums_ParamType: typing_extensions.TypeAlias = MyStructEnums | MyStructEnums_ParamDictType | MyStructEnums_DictType
+
+# }}}
 # {{{ MyStructA
 
 MyStructA_fields_DictType = typing.TypedDict('MyStructA_fields_DictType', {
@@ -692,6 +783,8 @@ class _Package(iopy.Package):
     interfaces: _Interfaces  # pyrefly: ignore
 
     MyEnumA = MyEnumA
+    MyEnumNonStrict = MyEnumNonStrict
+    MyStructEnums = MyStructEnums
     MyStructA = MyStructA
     MyUnionA = MyUnionA
     Optimized = Optimized

@@ -97,6 +97,70 @@ iop_enum_t const tstgen__my_enum_a__e = {
 };
 
 /* }}} */
+/* Enum tstgen.MyEnumNonStrict {{{ */
+
+static int const tstgen__my_enum_non_strict__values[] = {
+ 0, 1,
+};
+static int const iop__ranges__2[] = {
+    0, 0,
+    2,
+};
+static const lstr_t tstgen__my_enum_non_strict__names[] = {
+    LSTR_IMMED("VAL_A"),
+    LSTR_IMMED("VAL_B"),
+};
+iop_enum_t const tstgen__my_enum_non_strict__e = {
+    .name         = LSTR_IMMED("MyEnumNonStrict"),
+    .fullname     = LSTR_IMMED("tstgen.MyEnumNonStrict"),
+    .names        = tstgen__my_enum_non_strict__names,
+    .values       = tstgen__my_enum_non_strict__values,
+    .ranges       = iop__ranges__2,
+    .ranges_len   = countof(iop__ranges__2) / 2,
+    .enum_len     = 2,
+    .flags        = 8,
+};
+
+/* }}} */
+/* Structure tstgen.MyStructEnums {{{ */
+
+static iop_field_t const tstgen__my_struct_enums__desc_fields[] = {
+    {
+        .name      = LSTR_IMMED("strictEnum"),
+        .tag       = 1,
+        .tag_len   = 0,
+        .repeat    = IOP_R_REQUIRED,
+        .type      = IOP_T_ENUM,
+        .data_offs = offsetof(tstgen__my_struct_enums__t, strict_enum),
+        .size      = fieldsizeof(tstgen__my_struct_enums__t, strict_enum),
+        .u1        = { .en_desc = &tstgen__my_enum_a__e },
+    },
+    {
+        .name      = LSTR_IMMED("nonStrictEnum"),
+        .tag       = 2,
+        .tag_len   = 0,
+        .repeat    = IOP_R_REQUIRED,
+        .type      = IOP_T_ENUM,
+        .data_offs = offsetof(tstgen__my_struct_enums__t, non_strict_enum),
+        .size      = fieldsizeof(tstgen__my_struct_enums__t, non_strict_enum),
+        .u1        = { .en_desc = &tstgen__my_enum_non_strict__e },
+    },
+};
+static int const iop__ranges__3[] = {
+    0, 1,
+    2,
+};
+const iop_struct_t tstgen__my_struct_enums__s = {
+    .fullname   = LSTR_IMMED("tstgen.MyStructEnums"),
+    .fields     = tstgen__my_struct_enums__desc_fields,
+    .ranges     = iop__ranges__3,
+    .ranges_len = countof(iop__ranges__3) / 2,
+    .fields_len = countof(tstgen__my_struct_enums__desc_fields),
+    .size       = sizeof(tstgen__my_struct_enums__t),
+    .flags      = 2,
+};
+
+/* }}} */
 /* Structure tstgen.MyStructA {{{ */
 
 static iop_field_attr_t const tstgen__my_struct_a__j__attrs[] = {
@@ -189,7 +253,7 @@ static iop_field_t const tstgen__my_struct_a__desc_fields[] = {
         .u1        = { .st_desc = &pkg_a__a__s },
     },
 };
-static int const iop__ranges__2[] = {
+static int const iop__ranges__4[] = {
     0, 1,
     5,
 };
@@ -219,8 +283,8 @@ static const iop_struct_attrs_t tstgen__my_struct_a__s_desc_attrs = {
 const iop_struct_t tstgen__my_struct_a__s = {
     .fullname   = LSTR_IMMED("tstgen.MyStructA"),
     .fields     = tstgen__my_struct_a__desc_fields,
-    .ranges     = iop__ranges__2,
-    .ranges_len = countof(iop__ranges__2) / 2,
+    .ranges     = iop__ranges__4,
+    .ranges_len = countof(iop__ranges__4) / 2,
     .fields_len = countof(tstgen__my_struct_a__desc_fields),
     .size       = sizeof(tstgen__my_struct_a__t),
     .flags      = 1,
@@ -251,7 +315,7 @@ static iop_field_t const tstgen__my_union_a__desc_fields[] = {
         .size      = fieldsizeof(tstgen__my_union_a__t, f4),
     },
 };
-static int const iop__ranges__3[] = {
+static int const iop__ranges__5[] = {
     0, 1,
     1, 4,
     2,
@@ -259,8 +323,8 @@ static int const iop__ranges__3[] = {
 const iop_struct_t tstgen__my_union_a__s = {
     .fullname   = LSTR_IMMED("tstgen.MyUnionA"),
     .fields     = tstgen__my_union_a__desc_fields,
-    .ranges     = iop__ranges__3,
-    .ranges_len = countof(iop__ranges__3) / 2,
+    .ranges     = iop__ranges__5,
+    .ranges_len = countof(iop__ranges__5) / 2,
     .fields_len = countof(tstgen__my_union_a__desc_fields),
     .size       = sizeof(tstgen__my_union_a__t),
     .is_union   = true,
@@ -307,15 +371,15 @@ static iop_field_t const tstgen__optimized__desc_fields[] = {
         .size      = fieldsizeof(tstgen__optimized__t, f4),
     },
 };
-static int const iop__ranges__4[] = {
+static int const iop__ranges__6[] = {
     0, 1,
     4,
 };
 const iop_struct_t tstgen__optimized__s = {
     .fullname   = LSTR_IMMED("tstgen.Optimized"),
     .fields     = tstgen__optimized__desc_fields,
-    .ranges     = iop__ranges__4,
-    .ranges_len = countof(iop__ranges__4) / 2,
+    .ranges     = iop__ranges__6,
+    .ranges_len = countof(iop__ranges__6) / 2,
     .fields_len = countof(tstgen__optimized__desc_fields),
     .size       = sizeof(tstgen__optimized__t),
 };
@@ -325,7 +389,7 @@ const iop_struct_t tstgen__optimized__s = {
 
 static iop_field_t const tstgen__my_class_a__desc_fields[] = {
 };
-static int const iop__ranges__5[] = {
+static int const iop__ranges__7[] = {
     0,
 };
 static const iop_class_attrs_t tstgen__my_class_a__class_s = {
@@ -334,8 +398,8 @@ static const iop_class_attrs_t tstgen__my_class_a__class_s = {
 const iop_struct_t tstgen__my_class_a__s = {
     .fullname   = LSTR_IMMED("tstgen.MyClassA"),
     .fields     = tstgen__my_class_a__desc_fields,
-    .ranges     = iop__ranges__5,
-    .ranges_len = countof(iop__ranges__5) / 2,
+    .ranges     = iop__ranges__7,
+    .ranges_len = countof(iop__ranges__7) / 2,
     .fields_len = countof(tstgen__my_class_a__desc_fields),
     .size       = sizeof(tstgen__my_class_a__t),
     .flags      = 13,
@@ -362,15 +426,15 @@ static iop_field_t const tstgen__my_iface_a__fun_a_args__desc_fields[] = {
         .size      = fieldsizeof(tstgen__my_iface_a__fun_a_args__t, a),
     },
 };
-static int const iop__ranges__6[] = {
+static int const iop__ranges__8[] = {
     0, 1,
     1,
 };
 const iop_struct_t tstgen__my_iface_a__fun_a_args__s = {
     .fullname   = LSTR_IMMED("tstgen.MyIfaceA.funAArgs"),
     .fields     = tstgen__my_iface_a__fun_a_args__desc_fields,
-    .ranges     = iop__ranges__6,
-    .ranges_len = countof(iop__ranges__6) / 2,
+    .ranges     = iop__ranges__8,
+    .ranges_len = countof(iop__ranges__8) / 2,
     .fields_len = countof(tstgen__my_iface_a__fun_a_args__desc_fields),
     .size       = sizeof(tstgen__my_iface_a__fun_a_args__t),
 };
@@ -447,10 +511,12 @@ static const iop_pkg_t *const tstgen__deps[] = {
 
 static const iop_enum_t *const tstgen__enums[] = {
     &tstgen__my_enum_a__e,
+    &tstgen__my_enum_non_strict__e,
     NULL,
 };
 
 static const iop_struct_t *const tstgen__structs[] = {
+    &tstgen__my_struct_enums__s,
     &tstgen__my_struct_a__s,
     &tstgen__my_union_a__s,
     &tstgen__optimized__s,

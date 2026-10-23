@@ -18,6 +18,14 @@ typedef tstgen__my_enum_a__array_t my_enum_a__array_t;
 typedef tstgen__my_enum_a__opt_t my_enum_a__opt_t;
 #define my_enum_a__e  tstgen__my_enum_a__e
 
+EXPORT iop_enum_t const tstgen__my_enum_non_strict__e;
+
+/// @iop struct { strict_enum: enum:tstgen__my_enum_a__t, non_strict_enum: enum:tstgen__my_enum_non_strict__t }
+struct tstgen__my_struct_enums__t {
+    tstgen__my_enum_a__t strict_enum;
+    tstgen__my_enum_non_strict__t non_strict_enum;
+};
+EXPORT iop_struct_t const tstgen__my_struct_enums__s;
 /// @iop struct { i: i32, j: i32, d1: float, weak_ref1: struct:pkg_a__a__t&?, weak_ref2: struct:pkg_a__a__t&? }
 struct tstgen__my_struct_a__t {
     int32_t  i;
