@@ -2450,7 +2450,7 @@ static int write_string(
             }
 
             /* Handle characters beyond BMP using surrogate pairs */
-            if (c >= 0x10000 && c <= 0x10FFFF) {
+            if (c >= 0x10000 && c <= UNICODE_CODEPOINT_MAX) {
                 /* Calculate surrogate pair */
                 int adj = c - 0x10000;
                 int high_surrogate = 0xD800 + (adj >> 10);

@@ -35,6 +35,9 @@ extern uint16_t const __str_unicode_lower[512];
 extern uint32_t const __str_unicode_general_ci[512];
 extern uint32_t const __str_unicode_general_cs[512];
 
+/* The highest code point of Unicode. */
+#  define UNICODE_CODEPOINT_MAX 0x10ffff
+
 #  define STR_COLLATE_MASK 0xffff
 #  define STR_COLLATE_SHIFT(c) ((unsigned)(c) >> 16)
 

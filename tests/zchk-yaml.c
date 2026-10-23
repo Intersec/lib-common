@@ -2499,6 +2499,79 @@ Z_GROUP_EXPORT(yaml) {
         );
         Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("$(a"));
 
+        /* escape sequences of standard YAML */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "\"\\x41\\xe9\\U000000e9\\N\\_\\L\\P\\ \\t\\0\"",
+            "\"A\\u00e9\\u00e9\\u0085\\u00a0\\u2028\\u2029 \\t\\u0000\""
+        ));
+        Z_ASSERT_LSTREQUAL(
+            data.scalar.s, LSTR_IMMED_V(
+                               "A\xc3\xa9\xc3\xa9\xc2\x85\xc2\xa0\xe2\x80\xa8"
+                               "\xe2\x80\xa9 \t\0"
+                           )
+        );
+
+        /* a backslash before a tab character */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "\"a\\\tb\"", "\"a\\tb\""
+        ));
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("a\tb"));
+
+        /* a code point above U+10FFFF is invalid */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "\"\\U80000000\"",
+
+            "<string>:1:2: expected string, invalid backslash\n"
+            "\"\\U80000000\"\n"
+            " ^"
+        ));
+
+        /* "\0" is a null character, even before digits */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "\"\\012\"", "\"\\u000012\""
+        ));
+        Z_ASSERT_LSTREQUAL(
+            data.scalar.s, LSTR_IMMED_V(
+                               "\0"
+                               "12"
+                           )
+        );
+
+        /* escape sequences that only IOP accepts */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "\"\\'\\101\\q\"", "\"'A\\\\q\""
+        ));
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("'A\\q"));
+
+        /* an escaped '$' before a '(' is not a variable */
+        Z_HELPER_RUN(
+            z_write_yaml_file("escaped_dollar.yml", "\"\\u0024(a) $(b)\"")
+        );
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "!include:escaped_dollar.yml\n"
+            "variables:\n"
+            "  b: c",
+
+            "\"\\$(a) c\""
+        ));
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("$(a) c"));
+
+        /* idem when the escape sequences write the whole "$(" */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "escaped_dollar2.yml", "\"\\x24\\x28a) \\x24(b) $(c)\""
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "!include:escaped_dollar2.yml\n"
+            "variables:\n"
+            "  c: d",
+
+            "\"\\$(a) \\$(b) d\""
+        ));
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("$(a) $(b) d"));
+
         /* a '#' starts a comment only after a space */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
             &data, NULL, NULL, 0, "a#b # c\n", "\"a#b\" # c\n"
@@ -5636,6 +5709,57 @@ Z_GROUP_EXPORT(yaml) {
             "value; before, it started a comment\n"
             "a: b#c # d\n"
             "   ^^^\n"
+        ));
+
+        /* "$(" given by an escape sequence in a string with a variable */
+        Z_HELPER_RUN(
+            z_write_yaml_file("escaped_var.yml", "\"\\x24(a) $(b)\"")
+        );
+        Z_HELPER_RUN(z_write_yaml_file(
+            "escaped_var_root.yml", "a: !include:escaped_var.yml\n"
+                                    "  variables:\n"
+                                    "    b: c"
+        ));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "escaped_var_root.yml", 1,
+            "escaped_var_root.yml:1:4: in included file\n"
+            "a: !include:escaped_var.yml\n"
+            "   ^ starting here\n"
+            "escaped_var.yml:1:1: an escape sequence that gives \"$(\" is "
+            "not "
+            "a variable; before, it was one in a string with a variable\n"
+            "\"\\x24(a) $(b)\"\n"
+            "^^^^^^^^^^^^^^\n"
+        ));
+
+        Z_HELPER_RUN(z_write_yaml_file(
+            "escapes.yml", "a: \"\\xe9\"\n"
+                           "b: \"\\x41\\N\"\n"
+                           "c: \"\\012\"\n"
+                           "d: \"\\101\\0\""
+        ));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "escapes.yml", 3,
+            "escapes.yml:1:4: '\\x' gives a character; before, it gave a "
+            "byte\n"
+            "a: \"\\xe9\"\n"
+            "   ^^^^^^\n"
+            "escapes.yml:2:4: this escape sequence is decoded; before, it "
+            "was kept as is\n"
+            "b: \"\\x41\\N\"\n"
+            "   ^^^^^^^^\n"
+            "escapes.yml:3:4: '\\0' is a null character; before, it started "
+            "an octal escape sequence\n"
+            "c: \"\\012\"\n"
+            "   ^^^^^^\n"
+        ));
+        Z_HELPER_RUN(z_write_yaml_file("tab_escape.yml", "a: \"x\\\ty\""));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "tab_escape.yml", 1,
+            "tab_escape.yml:1:4: this escape sequence is decoded; before, it "
+            "was kept as is\n"
+            "a: \"x\\\ty\"\n"
+            "   ^^^^^^\n"
         ));
 
         Z_HELPER_RUN(z_write_yaml_file("no_changes.yml", "a: \"b\""));

@@ -2018,10 +2018,28 @@ static bool yaml_key_is_valid(const lstr_t key)
 
 static int yaml_parse_quoted_string(
     yaml_parse_t *nonnull env, sb_t *nonnull buf,
-    qv_t(u8) *nullable var_bitmap, bool *nullable has_escaped_dollars
+    qv_t(u8) *nullable var_bitmap, bool *nullable has_escaped_dollars,
+    const char *nullable *nonnull change
 );
 static int
 yaml_parse_single_quoted_string(yaml_parse_t *nonnull env, sb_t *nonnull buf);
+
+/* Get the value of a quoted string, decoded in \p buf, from its opening
+ * quote at \p start to the end of its closing quote at \p end.
+ *
+ * Without an escape sequence, a "''" or a line break, the value is the input
+ * between the quotes: take it, as for a plain scalar, rather than a copy.
+ */
+static lstr_t t_yaml_get_quoted_value(
+    const sb_t *nonnull buf, const char *nonnull start,
+    const char *nonnull end
+)
+{
+    lstr_t value = LSTR_SB_V(buf);
+    lstr_t input = LSTR_PTR_V(start + 1, end - 1);
+
+    return lstr_equal(value, input) ? input : t_lstr_dup(value);
+}
 
 /* A quoted key can hold any string, for example a name that a YAML 1.1
  * reader takes as a boolean when it is unquoted, such as "y". */
@@ -2029,15 +2047,18 @@ static int
 t_yaml_env_parse_quoted_key(yaml_parse_t *nonnull env, lstr_t *nonnull key)
 {
     int quote = ps_peekc(env->ps);
-    t_SB(buf, 64);
+    yaml_pos_t pos_start = yaml_env_get_pos(env);
+    SB_1k(buf);
 
     if (quote == '"') {
+        const char *change;
+
         /* a key takes no variables: "$(name)" is its text */
-        RETHROW(yaml_parse_quoted_string(env, &buf, NULL, NULL));
+        RETHROW(yaml_parse_quoted_string(env, &buf, NULL, NULL, &change));
     } else {
         RETHROW(yaml_parse_single_quoted_string(env, &buf));
     }
-    *key = LSTR_SB_V(&buf);
+    *key = t_yaml_get_quoted_value(&buf, pos_start.s, env->ps.s);
 
     return 0;
 }
@@ -2408,18 +2429,134 @@ yaml_env_get_scalar_ps(yaml_parse_t *nonnull env, bool in_flow)
     return scalar;
 }
 
-/* Parse a double-quoted string. Record its variables in \p var_bitmap, and
- * whether it has an escaped "$(" in \p has_escaped_dollars, unless they are
- * NULL. */
-static int yaml_parse_quoted_string(
-    yaml_parse_t *nonnull env, sb_t *nonnull buf,
-    qv_t(u8) *nullable var_bitmap, bool *nullable has_escaped_dollars
+/* Decode the code point of a "\xHH" or "\UHHHHHHHH" escape sequence,
+ * from its \p nb_digits hexadecimal digits. */
+static int ps_get_yaml_escaped_codepoint(pstream_t *nonnull ps, int nb_digits)
+{
+    uint32_t codepoint = 0;
+
+    for (int i = 0; i < nb_digits; i += 2) {
+        codepoint = (codepoint << 8) | RETHROW(ps_hexdecode(ps));
+        if (codepoint > UNICODE_CODEPOINT_MAX) {
+            return -1;
+        }
+    }
+
+    return codepoint;
+}
+
+/* Decode an escape sequence of a double-quoted string.
+ *
+ * The escape sequences of standard YAML are decoded as YAML does. The
+ * others of parse_backslash() stay accepted: "\'", the octal ones, and
+ * the unknown ones, kept as is.
+ *
+ * \param[out] change  Set if older versions of the parser read the escape
+ *                     sequence differently.
+ */
+static int yaml_parse_backslash(
+    pstream_t *nonnull ps, sb_t *nonnull buf,
+    const char *nullable *nonnull change
 )
 {
+    pstream_t start = *ps;
     int line_nb = 0;
     int col_nb = 0;
+    int codepoint;
+
+    if (!ps_has(ps, 2)) {
+        return -1;
+    }
+
+    __ps_skip(ps, 2);
+    switch (start.b[1]) {
+    case '0':
+        sb_addc(buf, '\0');
+        if (ps_has(ps, 2) && '0' <= ps->b[0] && ps->b[0] <= '7' &&
+            '0' <= ps->b[1] && ps->b[1] <= '7')
+        {
+            *change = "'\\0' is a null character; before, it started an "
+                      "octal escape sequence";
+        }
+        return 0;
+
+    case 'x':
+        codepoint = ps_get_yaml_escaped_codepoint(ps, 2);
+        if (codepoint < 0) {
+            /* report the error on the backslash */
+            *ps = start;
+            return -1;
+        }
+        if (codepoint >= 0x80) {
+            *change = "'\\x' gives a character; before, it gave a byte";
+        }
+        sb_adduc(buf, codepoint);
+        return 0;
+
+    case 'U':
+        codepoint = ps_get_yaml_escaped_codepoint(ps, 8);
+        if (codepoint < 0) {
+            *ps = start;
+            return -1;
+        }
+        break;
+
+    case 'N':
+        codepoint = 0x85;
+        break;
+    case '_':
+        codepoint = 0xa0;
+        break;
+    case 'L':
+        codepoint = 0x2028;
+        break;
+    case 'P':
+        codepoint = 0x2029;
+        break;
+    case ' ':
+    case '\t':
+        codepoint = start.b[1];
+        break;
+
+    default:
+        *ps = start;
+        return parse_backslash(ps, buf, &line_nb, &col_nb);
+    }
+
+    *change = "this escape sequence is decoded; before, it was kept as is";
+    sb_adduc(buf, codepoint);
+
+    return 0;
+}
+
+/* Whether an escape sequence, just decoded in \p buf, wrote a "$(" in full
+ * or in part, such as "\u0024(" or "\x24\x28". Like "\$(", it is not a
+ * variable. */
+static bool
+yaml_escape_writes_dollar_paren(const sb_t *nonnull buf, pstream_t ps)
+{
+    lstr_t decoded = LSTR_SB_V(buf);
+
+    return lstr_endswith(decoded, LSTR("$(")) ||
+           (lstr_endswithc(decoded, '$') && ps_peekc(ps) == '(');
+}
+
+/* Parse a double-quoted string. Record its variables in \p var_bitmap, and
+ * whether it has an escaped "$(" in \p has_escaped_dollars, unless they are
+ * NULL. Set \p change to the message of a construct that older versions
+ * read differently, or to NULL. */
+static int yaml_parse_quoted_string(
+    yaml_parse_t *nonnull env, sb_t *nonnull buf,
+    qv_t(u8) *nullable var_bitmap, bool *nullable has_escaped_dollars,
+    const char *nullable *nonnull change
+)
+{
     pstream_t start;
     int var_pos = 0;
+    /* whether an escape sequence, such as "\x24(", gave a "$(" */
+    bool escape_gives_dollar = false;
+
+    *change = NULL;
 
     assert(ps_peekc(env->ps) == '"');
     yaml_env_skipc(env);
@@ -2434,6 +2571,13 @@ static int yaml_parse_quoted_string(
         case '"':
             sb_add(buf, start.p, env->ps.s - start.s);
             ps_skip(&env->ps, 1);
+            /* Before, every "$(" of a string with a variable was a
+             * variable. */
+            if (escape_gives_dollar && var_bitmap && var_bitmap->len > 0) {
+                *change = "an escape sequence that gives \"$(\" is not a "
+                          "variable; before, it was one in a string with a "
+                          "variable";
+            }
             return 0;
 
         case '\\':
@@ -2448,11 +2592,16 @@ static int yaml_parse_quoted_string(
                 if (has_escaped_dollars) {
                     *has_escaped_dollars = true;
                 }
-            } else if (parse_backslash(&env->ps, buf, &line_nb, &col_nb) < 0)
-            {
+            } else if (yaml_parse_backslash(&env->ps, buf, change) < 0) {
                 return yaml_env_set_err(
                     env, YAML_ERR_BAD_STRING, "invalid backslash"
                 );
+            } else if (yaml_escape_writes_dollar_paren(buf, env->ps)) {
+                escape_gives_dollar = true;
+                var_pos += 1;
+                if (has_escaped_dollars) {
+                    *has_escaped_dollars = true;
+                }
             }
             start = env->ps;
             break;
@@ -2519,41 +2668,36 @@ yaml_parse_single_quoted_string(yaml_parse_t *nonnull env, sb_t *nonnull buf)
     );
 }
 
-static int t_yaml_env_parse_single_quoted_string(
-    yaml_parse_t *nonnull env, yaml_data_t *nonnull out
-)
-{
-    t_SB(buf, 128);
-
-    RETHROW(yaml_parse_single_quoted_string(env, &buf));
-
-    yaml_env_end_data(env, out);
-    out->scalar.type = YAML_SCALAR_STRING;
-    out->scalar.s = LSTR_SB_V(&buf);
-    yaml_env_report_change(
-        env, &out->span,
-        "single quotes delimit the string; before, they were part of its "
-        "value"
-    );
-
-    return 0;
-}
-
+/* Parse a quoted string, '"' or '\'', as a string scalar.
+ *
+ * \p var_bitmap and \p has_escaped_dollars are only filled for a
+ * double-quoted string.
+ */
 static int t_yaml_env_parse_quoted_string(
     yaml_parse_t *env, yaml_data_t *out, qv_t(u8) *nonnull var_bitmap,
     bool *nonnull has_escaped_dollars
 )
 {
-    sb_t buf;
+    const char *start = env->ps.s;
+    const char *change = NULL;
+    SB_1k(buf);
 
-    t_sb_init(&buf, 128);
-    RETHROW(
-        yaml_parse_quoted_string(env, &buf, var_bitmap, has_escaped_dollars)
-    );
+    if (ps_peekc(env->ps) == '"') {
+        RETHROW(yaml_parse_quoted_string(
+            env, &buf, var_bitmap, has_escaped_dollars, &change
+        ));
+    } else {
+        RETHROW(yaml_parse_single_quoted_string(env, &buf));
+        change = "single quotes delimit the string; before, they were part "
+                 "of its value";
+    }
 
     yaml_env_end_data(env, out);
     out->scalar.type = YAML_SCALAR_STRING;
-    out->scalar.s = LSTR_SB_V(&buf);
+    out->scalar.s = t_yaml_get_quoted_value(&buf, start, env->ps.s);
+    if (change) {
+        yaml_env_report_change(env, &out->span, change);
+    }
 
     return 0;
 }
@@ -2634,7 +2778,8 @@ t_yaml_env_parse_scalar(yaml_parse_t *env, bool in_flow, yaml_data_t *out)
     pstream_t ps_line;
 
     yaml_env_start_data(env, YAML_DATA_SCALAR, out);
-    if (ps_peekc(env->ps) == '"') {
+    if (ps_startswith_yaml_quote(env->ps)) {
+        bool double_quoted = ps_peekc(env->ps) == '"';
         qv_t(u8) var_bitmap;
         bool has_escaped_dollars = false;
 
@@ -2645,25 +2790,14 @@ t_yaml_env_parse_scalar(yaml_parse_t *env, bool in_flow, yaml_data_t *out)
 
         t_yaml_env_pres_set_quoted(env);
 
-        if (var_bitmap.len > 0) {
-            if (has_escaped_dollars) {
-                RETHROW(
-                    t_yaml_env_add_variables(env, out, true, &var_bitmap)
-                );
-            } else {
-                /* fast case: has variables but no escaping: do not bother
-                 * with the bitmap */
-                RETHROW(t_yaml_env_add_variables(env, out, true, NULL));
-            }
+        /* The bitmap of a double-quoted string marks its variables. The
+         * single-quoted parser fills no bitmap: every "$(" is a variable.
+         * Without an escaped "$(", the bitmap is not needed either. */
+        if (!double_quoted || var_bitmap.len > 0) {
+            RETHROW(t_yaml_env_add_variables(
+                env, out, true, has_escaped_dollars ? &var_bitmap : NULL
+            ));
         }
-
-        return 0;
-    }
-    if (ps_peekc(env->ps) == '\'') {
-        RETHROW(t_yaml_env_parse_single_quoted_string(env, out));
-
-        t_yaml_env_pres_set_quoted(env);
-        RETHROW(t_yaml_env_add_variables(env, out, true, NULL));
 
         return 0;
     }

@@ -63,10 +63,13 @@ compatibility rules] apply).
   the content must be valid Base64
 |===
 
-Double-quoted escapes: `\a \b \e \f \n \r \t \v \" \\ \' \/`, `\0`,
-octal `\ooo`, `\xHH`, and `\uHHHH` with *exactly four* hex digits
-(surrogate pairs recombine); a backslash before a newline continues
-the string.
+Double-quoted escapes are the ones of standard YAML:
+`\0 \a \b \t \n \v \f \r \e \" \/ \\`, `\` followed by a space or a
+tab, `\N \_ \L \P`, and the characters `\xHH`, `\uHHHH` (surrogate
+pairs recombine) and `\UHHHHHHHH`. The parser also accepts `\'`, the
+octal escapes `\1oo` and `\2oo`, and `\$(` (see Variables); it keeps
+an unknown escape sequence as is. A backslash before a newline
+continues the string.
 
 When *writing*, a string is quoted when it could parse as something
 else: empty, equal to `~`/`null`, starting with one of
@@ -256,6 +259,10 @@ standard YAML. The parser now follows standard YAML for them:
 | `'a': 1` | the string `'a': 1` | the key `a`, with the value `1`
 | `a.b: 1`, `$ref: x`, `/a: 1`, as the first key of an object | the string `a.b: 1` | the key `a.b`, with the value `1`
 | `a#b` | `a`, then a comment | the string `a#b`
+| `"\xE9"` | the byte 0xE9 | the character U+00E9
+| `"\0DD"` | the octal escape `\0DD` | a null character, then `DD`
+| `"\N"`, `"\_"`, `"\L"`, `"\P"`, `"\U…"`, `"\ "`, `"\<tab>"` | kept as is | decoded
+| `"\x24(a) $(b)"` | `$(a)` and `$(b)` are variables | `$(a)` is a string
 |===
 
 To check that a document keeps its meaning, parse it with the flag

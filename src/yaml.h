@@ -192,6 +192,11 @@ typedef enum yaml_parse_flags_t {
      *    string.
      *  * a '#' after a non-space character in a plain scalar: it started a
      *    comment.
+     *  * the escape sequences "\xHH", "\0", "\N", "\_", "\L",
+     *    "\P", "\U", and a backslash before a space or a tab: they gave
+     *    a byte, an octal escape, or were kept as is.
+     *  * an escape sequence that gives "$(" in a string with a variable,
+     *    such as "\x24(a) $(b)": it was a variable too.
      *
      * With this flag, the parser records each of these constructs in the
      * document and in its included files. Get them with
