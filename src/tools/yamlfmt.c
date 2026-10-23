@@ -97,6 +97,25 @@ static qh_t(lstr) *t_get_repacked_yaml_pres_subfiles(
     return res;
 }
 
+/* Get the IOP type name of a document, from its tag or from its "_class"
+ * field. */
+static lstr_t yaml_data_get_type_name(const yaml_data_t *nonnull data)
+{
+    if (data->tag.s || data->type != YAML_DATA_OBJ) {
+        return data->tag;
+    }
+    tab_for_each_ptr(kd, &data->obj->fields) {
+        if (lstr_equal(kd->key, LSTR("_class")) &&
+            kd->data.type == YAML_DATA_SCALAR &&
+            kd->data.scalar.type == YAML_SCALAR_STRING)
+        {
+            return kd->data.scalar.s;
+        }
+    }
+
+    return LSTR_NULL_V;
+}
+
 static int t_parse_yaml(
     yaml_parse_t *env, const iop_env_ctx_t *nonnull iop_env_ctx,
     const iop_struct_t *nullable st, yaml_data_t *nonnull data,
@@ -106,14 +125,17 @@ static int t_parse_yaml(
     RETHROW(t_yaml_parse(env, data, err));
 
     if (!st) {
-        if (!data->tag.s) {
+        lstr_t type_name = yaml_data_get_type_name(data);
+
+        if (!type_name.s) {
             sb_setf(
-                err, "document should start with a tag equals to the "
-                     "fullname of the IOP type serialized"
+                err, "document should start with a tag, or have a `_class` "
+                     "field, equal to the fullname of the IOP type "
+                     "serialized"
             );
             return -1;
         }
-        st = RETHROW_PN(get_iop_type(iop_env_ctx, data->tag, err));
+        st = RETHROW_PN(get_iop_type(iop_env_ctx, type_name, err));
     }
 
     if (st) {
@@ -321,7 +343,8 @@ static const char *description[] = {
     "If an IOP dso is provided, the input will be validated as a serialized ",
     "IOP struct. The IOP type can be provided with the `-t` option. If not ",
     "provided, and the input is in YAML, the document must start with the ",
-    "name of the IOP type as a tag.",
+    "name of the IOP type as a tag, or have a `_class` field that names ",
+    "it.",
     "",
     "The input can be provided in JSON, using the `-j` flag. Both a DSO ",
     "path and an IOP type name are required in that case.",

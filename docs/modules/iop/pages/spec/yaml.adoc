@@ -25,10 +25,11 @@ compatibility rules] apply).
 * Flow style: `[a, b]` and `{k: v}`, nested flow only, trailing comma
   allowed; only `key: value` pairs inside `{…}`; tags and variables
   are not available inside flow collections.
-* Keys: `[a-zA-Z][a-zA-Z0-9_~-]*`, followed by `:` and a space or end
-  of line (a key without its `:` is a `missing colon` error, and a `:`
-  where none is expected an `unexpected colon`). Duplicate keys are an
-  error.
+* Keys: `[a-zA-Z][a-zA-Z0-9_~-]*`, or the two reserved keys `<<` (the
+  merge key) and `_class` (the class of an object), followed by `:` and
+  a space or end of line (a key without its `:` is a `missing colon`
+  error, and a `:` where none is expected an `unexpected colon`).
+  Duplicate keys are an error.
 * Tags: a single `!name` per node (declaring more is `two tags have
   been declared`). Three reserved tags — `!bin`,
   `!include:<path>`, `!includeraw:<path>` — everything else is an IOP
@@ -103,6 +104,21 @@ instance is of exactly the static type (which must not be abstract).
 Fields appear parents-first. A tag naming the exact expected type is
 also tolerated on structs and unions (and dropped on re-encoding);
 tags on scalar fields are an error.
++
+A `_class` field gives the class the same way, as in
+xref:../spec/json.adoc[IOP JSON], and keeps the document in standard
+YAML. It can be at any position in the object. An object cannot have
+both a tag and a `_class` field. As in IOP JSON, only a class has a
+`_class` field: on a struct, it is an unknown field, and on a union, a
+second key.
++
+[source,yaml]
+----
+resource:
+  _class: test.UserResource
+  name: "n"
+  userLogin: "u"
+----
 * `~` decodes into a struct or class *with no mandatory scalar
   fields*, into an absent optional, an empty array, an absent
   string, or a present `void`.

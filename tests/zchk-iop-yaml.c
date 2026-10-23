@@ -891,6 +891,59 @@ Z_GROUP_EXPORT(iop_yaml) {
             "   ^^^^^^^^^^^^^^^^"
         );
 
+        /* unknown class in a "_class" field */
+        TST_ERROR(
+            0,
+            "o:\n"
+            "  _class: foo\n"
+            "  i: 42",
+            "<string>:2:11: " ERR_COMMON ": cannot set field `o`: "
+            "cannot unpack YAML as a `tstiop.TestClass` IOP struct: "
+            "unknown type `foo` provided in `_class` field, "
+            "or not a child of `tstiop.TestClass`\n"
+            "  _class: foo\n"
+            "          ^^^"
+        );
+
+        /* both a tag and a "_class" field */
+        TST_ERROR(
+            0,
+            "o: !tstiop.TestClassChild\n"
+            "  _class: tstiop.TestClassChild\n"
+            "  i: 42",
+            "<string>:2:3: " ERR_COMMON ": cannot set field `o`: "
+            "cannot unpack YAML as a `tstiop.TestClass` IOP struct: "
+            "the type cannot be given by both a tag and a `_class` field\n"
+            "  _class: tstiop.TestClassChild\n"
+            "  ^^^^^^"
+        );
+
+        /* as in IOP JSON, a struct or a union has no "_class" field */
+        TST_ERROR(
+            0,
+            "un:\n"
+            "  _class: tstiop.TestUnion\n"
+            "  i: 42",
+            "<string>:2:3: " ERR_COMMON ": cannot set field `un`: "
+            "cannot unpack YAML as a `tstiop.TestUnion` IOP union: "
+            "a single key must be specified\n"
+            "  _class: tstiop.TestUnion\n"
+            "  ^ starting here"
+        );
+
+        /* "_class" field that is not a string */
+        TST_ERROR(
+            0,
+            "o:\n"
+            "  _class: 42\n"
+            "  i: 42",
+            "<string>:2:11: " ERR_COMMON ": cannot set field `o`: "
+            "cannot unpack YAML as a `tstiop.TestClass` IOP struct: "
+            "the `_class` field must be a string\n"
+            "  _class: 42\n"
+            "          ^^"
+        );
+
         st = &tstiop__struct_with_mandatory_abstract_object__s;
 #undef ERR_COMMON
 #define ERR_COMMON                                                           \
@@ -949,6 +1002,17 @@ Z_GROUP_EXPORT(iop_yaml) {
             "unpacked\n"
             "myClass: !tstiop.MyClass2Priv\n"
             "         ^ starting here"
+        );
+
+        /* as in IOP JSON, a struct has no "_class" field */
+        st = &tstiop__my_struct_a_opt__s;
+#undef ERR_COMMON
+#define ERR_COMMON "cannot unpack YAML as a `tstiop.MyStructAOpt` IOP struct"
+        TST_ERROR(
+            0, "_class: tstiop.MyStructAOpt",
+            "<string>:1:1: " ERR_COMMON ": unknown field `_class`\n"
+            "_class: tstiop.MyStructAOpt\n"
+            "^^^^^^"
         );
 
         /* test unpacking directly as a union */
@@ -1158,6 +1222,39 @@ Z_GROUP_EXPORT(iop_yaml) {
             "bool1: true\n"
             "string1: a",
             NULL);
+
+        /* the type can be given by a "_class" field, as in IOP JSON. It is
+         * repacked as a tag. */
+        TST(&tstiop__my_class2__s,
+            "_class: tstiop.MyClass3\n"
+            "int1: 1\n"
+            "int2: 2\n"
+            "int3: 3\n"
+            "bool1: true",
+            "!tstiop.MyClass3\n"
+            "int1: 1\n"
+            "int2: 2\n"
+            "int3: 3\n"
+            "bool1: true");
+        TST(&tstiop__my_class2__s,
+            "int1: 1\n"
+            "_class: tstiop.MyClass2\n"
+            "int2: 2",
+            "!tstiop.MyClass2\n"
+            "int1: 1\n"
+            "int2: 2");
+        TST(&tstiop__my_struct_a_opt__s,
+            "cls2:\n"
+            "  _class: tstiop.MyClass3\n"
+            "  int1: 1\n"
+            "  int2: 2\n"
+            "  int3: 3\n"
+            "  bool1: false",
+            "cls2: !tstiop.MyClass3\n"
+            "  int1: 1\n"
+            "  int2: 2\n"
+            "  int3: 3\n"
+            "  bool1: false");
 
         /* Test with a parent with more fields than the child */
         TST(&tstiop__small_child__s,

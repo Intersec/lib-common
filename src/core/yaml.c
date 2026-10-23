@@ -1832,6 +1832,14 @@ static int t_yaml_env_parse_seq(
 /* }}} */
 /* {{{ Obj */
 
+/* A key starts with a letter, except two reserved keys: "<<" is the merge
+ * key, and "_class" gives the class of an object, as in IOP JSON. */
+static bool yaml_key_is_valid(const lstr_t key)
+{
+    return isalpha(key.s[0]) || lstr_equal(key, LSTR("<<")) ||
+           lstr_equal(key, LSTR("_class"));
+}
+
 static int t_yaml_env_parse_key(
     yaml_parse_t *nonnull env, lstr_t *nonnull key,
     yaml_span_t *nonnull key_span,
@@ -1855,10 +1863,7 @@ static int t_yaml_env_parse_key(
         return yaml_env_set_err(
             env, YAML_ERR_BAD_KEY, "invalid character used"
         );
-    } else if (
-        unlikely(!isalpha(ps_key.s[0]) && !lstr_equal(*key, LSTR("<<")))
-    )
-    {
+    } else if (unlikely(!yaml_key_is_valid(*key))) {
         return yaml_env_set_err_at(
             env, key_span, YAML_ERR_BAD_KEY,
             "name must start with an alphabetic character"

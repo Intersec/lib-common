@@ -549,6 +549,10 @@ static void yaml_data_find_extra_key(
 )
 {
     tab_for_each_ptr(pair, &data->obj->fields) {
+        if (iop_struct_is_class(st) && lstr_equal(pair->key, LSTR("_class")))
+        {
+            continue;
+        }
         if (iop_field_find_by_name(st, pair->key, NULL, NULL) < 0) {
             sb_setf(&env->err.buf, "unknown field `%pL`", &pair->key);
             env->err.span = &pair->key_span;
@@ -559,44 +563,105 @@ static void yaml_data_find_extra_key(
     assert(false);
 }
 
-static const iop_struct_t *nullable get_struct_from_tag(
+/* Get the type named by a tag, or by a "_class" field.
+ *
+ * \param[in] source  What names the type, for the error messages.
+ * \param[in] span    Where the type is named, for the error messages.
+ */
+static const iop_struct_t *nullable get_struct_from_name(
     yunpack_env_t *nonnull env, const iop_struct_t *nonnull st,
-    const lstr_t tag, sb_t *nonnull err
+    const lstr_t name, const char *nonnull source,
+    const yaml_span_t *nonnull span
 )
 {
+    sb_t *err = &env->err.buf;
+
     if (iop_struct_is_class(st)) {
         const iop_struct_t *real_st;
 
-        real_st = iop_get_class_by_fullname(env->iop_env_ctx, st, tag);
+        real_st = iop_get_class_by_fullname(env->iop_env_ctx, st, name);
         if (!real_st) {
             sb_setf(
                 err,
-                "unknown type `%pL` provided in tag, "
+                "unknown type `%pL` provided in %s, "
                 "or not a child of `%pL`",
-                &tag, &st->fullname
+                &name, source, &st->fullname
             );
-            return NULL;
+            goto error;
         }
         if (!iop_class_is_a(real_st, st)) {
             sb_setf(
-                err, "provided tag `%pL` is not a child of `%pL`",
+                err, "provided %s `%pL` is not a child of `%pL`", source,
                 &real_st->fullname, &st->fullname
             );
-            return NULL;
+            goto error;
         }
 
         return real_st;
     } else {
-        if (!lstr_equal(st->fullname, tag)) {
+        if (!lstr_equal(st->fullname, name)) {
             sb_setf(
-                err, "wrong type `%pL` provided in tag, expected `%pL`", &tag,
-                &st->fullname
+                err, "wrong type `%pL` provided in %s, expected `%pL`", &name,
+                source, &st->fullname
             );
-            return NULL;
+            goto error;
         }
 
         return st;
     }
+
+error:
+    env->err.span = span;
+    return NULL;
+}
+
+/* Get the type of a struct from its tag, or from its "_class" field.
+ *
+ * The "_class" field is the form of standard YAML, and the one of IOP JSON.
+ * A document can use one form or the other, but not both on the same
+ * object.
+ */
+static const iop_struct_t *nullable yaml_data_get_real_struct(
+    yunpack_env_t *nonnull env, const yaml_data_t *nonnull data,
+    const iop_struct_t *nonnull st, bool *nonnull has_class_field
+)
+{
+    const yaml_key_data_t *kd;
+
+    *has_class_field = false;
+    /* As in IOP JSON, only a class has a "_class" field: on a struct or a
+     * union, it is an unknown field. */
+    kd = iop_struct_is_class(st)
+             ? yaml_data_get_field_value(data, LSTR("_class"))
+             : NULL;
+    if (!kd) {
+        if (!data->tag.s) {
+            return st;
+        }
+        return get_struct_from_name(
+            env, st, data->tag, "tag", data->tag_span
+        );
+    }
+
+    if (data->tag.s) {
+        sb_setf(
+            &env->err.buf,
+            "the type cannot be given by both a tag and a `_class` field"
+        );
+        env->err.span = &kd->key_span;
+        return NULL;
+    }
+    if (kd->data.type != YAML_DATA_SCALAR ||
+        kd->data.scalar.type != YAML_SCALAR_STRING)
+    {
+        sb_setf(&env->err.buf, "the `_class` field must be a string");
+        env->err.span = &kd->data.span;
+        return NULL;
+    }
+    *has_class_field = true;
+    return get_struct_from_name(
+        env, st, kd->data.scalar.s, "`_class` field", &kd->data.span
+    );
 }
 
 static int t_yaml_data_to_typed_struct(
@@ -605,6 +670,7 @@ static int t_yaml_data_to_typed_struct(
 )
 {
     const iop_struct_t *real_st = st;
+    bool has_class_field;
     int nb_fields_matched;
 
     switch (data->type) {
@@ -624,13 +690,10 @@ static int t_yaml_data_to_typed_struct(
         break;
     }
 
-    if (data->tag.s) {
-        real_st = get_struct_from_tag(env, st, data->tag, &env->err.buf);
-        if (!real_st) {
-            env->err.span = data->tag_span;
-            real_st = st;
-            goto error;
-        }
+    real_st = yaml_data_get_real_struct(env, data, st, &has_class_field);
+    if (!real_st) {
+        real_st = st;
+        goto error;
     }
 
     if (st->is_union) {
@@ -650,7 +713,7 @@ static int t_yaml_data_to_typed_struct(
     }
 
     st = real_st;
-    nb_fields_matched = 0;
+    nb_fields_matched = has_class_field ? 1 : 0;
     iop_struct_for_each_field(field_desc, field_st, real_st) {
         const yaml_key_data_t *val;
 
