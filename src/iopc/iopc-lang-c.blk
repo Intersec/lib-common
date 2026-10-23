@@ -5310,6 +5310,7 @@ static void mp_iopc_field_build_attrs(
         case IOPC_ATTR_CTYPE:
         case IOPC_ATTR_PREFIX:
         case IOPC_ATTR_STRICT:
+        case IOPC_ATTR_NON_STRICT:
         case IOPC_ATTR_ALIAS:
         case IOPC_ATTR_NO_REORDER:
         case IOPC_ATTR_SNMP_PARAMS_FROM:

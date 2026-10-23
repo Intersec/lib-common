@@ -654,6 +654,10 @@ static void init_attributes(void)
     d->flags |= IOPC_ATTR_F_CONSTRAINT;
     d->types |= IOPC_ATTR_T_ENUM;
 
+    d = add_attr(IOPC_ATTR_NON_STRICT, "nonStrict");
+    d->flags |= IOPC_ATTR_F_DECL;
+    d->types |= IOPC_ATTR_T_ENUM;
+
     d = add_attr(IOPC_ATTR_MIN, "min");
     d->flags |= IOPC_ATTR_F_FIELD_ALL;
     d->flags |= IOPC_ATTR_F_CONSTRAINT;
@@ -2755,6 +2759,11 @@ static int __parse_enum_stmt(
     EAT_KW(pp, "enum");
     out->name = RETHROW_PN(iopc_upper_ident(pp));
     RETHROW(check_name(out->name, out->loc, &out->attrs));
+    if (iopc_attr_check(attrs, IOPC_ATTR_STRICT, NULL) >= 0 &&
+        iopc_attr_check(attrs, IOPC_ATTR_NON_STRICT, NULL) >= 0)
+    {
+        throw_loc("cannot use both @strict and @nonStrict", out->loc);
+    }
     EAT(pp, '{');
 
     t_iopc_attr_check_prefix(attrs, &prefix);

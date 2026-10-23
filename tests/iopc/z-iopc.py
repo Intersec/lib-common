@@ -1252,6 +1252,13 @@ class IopcTest(z.TestCase):
         f = 'attrs_invalid_private_enum.iop'
         self.run_iopc(f, False, 'attribute private does not apply to enum')
 
+    def test_defval_enum_non_strict(self) -> None:
+        self.run_iopc_pass('defval_enum_non_strict.iop')
+
+    def test_attrs_invalid_enum_strict_non_strict(self) -> None:
+        f = 'attrs_invalid_enum_strict_non_strict.iop'
+        self.run_iopc(f, False, 'cannot use both @strict and @nonStrict')
+
     def test_attrs_invalid_enum_alias(self) -> None:
         f = 'attrs_invalid_enum_alias.iop'
         self.run_iopc(f, False, 'enum field alias `ENUM0` is used twice')

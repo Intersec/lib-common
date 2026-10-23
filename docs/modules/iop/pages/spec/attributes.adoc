@@ -62,6 +62,7 @@ does not apply to typedefs`).
 | `@nowarn` | silence a warning category | ident, ≥1 | all | all | yes
 | `@prefix` | override the enum-constant prefix | ident, 1 | enum | — | no
 | `@strict` | reject undeclared enum values | — | enum | — | no
+| `@nonStrict` | accept undeclared enum values | — | enum | — | no
 | `@min` `@max` | numeric value bounds | int/double | — | int and double
   fields, any cardinality | yes
 | `@minLength` `@maxLength` | string/bytes length bounds | int (non-zero)

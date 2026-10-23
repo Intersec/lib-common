@@ -328,6 +328,7 @@ typedef enum iopc_attr_id_t {
     IOPC_ATTR_NOWARN,
     IOPC_ATTR_PREFIX,
     IOPC_ATTR_STRICT,
+    IOPC_ATTR_NON_STRICT,
     IOPC_ATTR_MIN,
     IOPC_ATTR_MAX,
     IOPC_ATTR_MIN_LENGTH,

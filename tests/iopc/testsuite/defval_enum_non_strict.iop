@@ -1,0 +1,11 @@
+package defval_enum_non_strict;
+
+@nonStrict
+enum MyEnum {
+    A,
+    B,
+};
+
+struct Test {
+    MyEnum e = 2;
+};
