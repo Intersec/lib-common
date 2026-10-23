@@ -3633,6 +3633,37 @@ Z_GROUP_EXPORT(yaml) {
                    "  - !bin YmxvYg==";
         Z_HELPER_RUN(z_check_yaml_pack(&data, NULL, expected));
         Z_HELPER_RUN(z_check_yaml_pack(&data, &pres, expected));
+
+        /* In flow mode, ',', '[', ']', '{' and '}' end an unquoted string,
+         * so a string that contains them must be quoted. The strings are
+         * set after the parse, so that no quoted presentation hides the
+         * rule. A block value is not quoted. */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, &pres, NULL, 0,
+            "a: [ x, y, z ]\n"
+            "g: { h: w }\n"
+            "k: l, m",
+
+            NULL
+        ));
+        yaml_data_set_string(
+            &data.obj->fields.tab[0].data.seq->datas.tab[0], LSTR("b, c")
+        );
+        yaml_data_set_string(
+            &data.obj->fields.tab[0].data.seq->datas.tab[1], LSTR("d]")
+        );
+        yaml_data_set_string(
+            &data.obj->fields.tab[0].data.seq->datas.tab[2], LSTR("e{f}")
+        );
+        yaml_data_set_string(
+            &data.obj->fields.tab[1].data.obj->fields.tab[0].data,
+            LSTR("i, j")
+        );
+        expected = "a: [ \"b, c\", \"d]\", \"e{f}\" ]\n"
+                   "g: { h: \"i, j\" }\n"
+                   "k: l, m";
+        Z_HELPER_RUN(z_check_yaml_pack(&data, NULL, expected));
+        Z_HELPER_RUN(z_check_yaml_pack(&data, &pres, expected));
     } Z_TEST_END;
 
     /* }}} */

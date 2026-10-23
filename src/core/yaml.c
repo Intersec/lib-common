@@ -3978,9 +3978,21 @@ static int yaml_pack_pres_node_inline(
 #define IBUF_LEN 25
 
 static bool yaml_string_must_be_quoted(
-    const lstr_t s, const yaml__presentation_node__t *nullable pres
+    const lstr_t s, const yaml__presentation_node__t *nullable pres,
+    bool in_flow
 )
 {
+    /* ',', '[', ']', '{' and '}' */
+    static ctype_desc_t const yaml_flow_indicators = {{
+        0x00000000,
+        0x00001000,
+        0x28000000,
+        0x28000000,
+        0x00000000,
+        0x00000000,
+        0x00000000,
+        0x00000000,
+    }};
     /* '!', '&', '*', '-', '"' and '.' have special YAML meaning.
      * Technically, '-' is only forbidden if followed by a space,
      * but it is simpler that way.
@@ -4047,13 +4059,22 @@ static bool yaml_string_must_be_quoted(
     if (lstr_equal(s, LSTR("~")) || lstr_equal(s, LSTR("null"))) {
         return true;
     }
+    if (in_flow) {
+        pstream_t ps = ps_initlstr(&s);
+
+        if (ps_has_char_in_ctype(&ps, &yaml_flow_indicators)) {
+            return true;
+        }
+    }
 
     return false;
 }
 
+/* In a flow collection, ',', '[', ']', '{' and '}' end an unquoted string:
+ * set \p in_flow there. */
 static int yaml_pack_string(
     yaml_pack_env_t *env, lstr_t val,
-    const yaml__presentation_node__t *nullable pres
+    const yaml__presentation_node__t *nullable pres, bool in_flow
 )
 {
     int res = 0;
@@ -4062,7 +4083,7 @@ static int yaml_pack_string(
     qv_t(u8) *var_bitmap = NULL;
     int var_pos = 0;
 
-    if (!yaml_string_must_be_quoted(val, pres)) {
+    if (!yaml_string_must_be_quoted(val, pres, in_flow)) {
         PUTLSTR(val);
         return res;
     }
@@ -4169,7 +4190,7 @@ static int yaml_pack_string(
  */
 static int yaml_pack_scalar(
     yaml_pack_env_t *nonnull env, const yaml_scalar_t *nonnull scalar,
-    const lstr_t tag, const yaml__presentation_node__t *nullable pres
+    const yaml__presentation_node__t *nullable pres, bool in_flow
 )
 {
     int res = 0;
@@ -4195,7 +4216,7 @@ static int yaml_pack_scalar(
 
     switch (scalar->type) {
     case YAML_SCALAR_STRING:
-        res += yaml_pack_string(env, scalar->s, pres);
+        res += yaml_pack_string(env, scalar->s, pres, in_flow);
         break;
 
     case YAML_SCALAR_DOUBLE: {
@@ -4236,7 +4257,7 @@ static int yaml_pack_scalar(
         SB_1k(sb);
 
         sb_add_lstr_b64(&sb, scalar->s, -1);
-        res += yaml_pack_string(env, LSTR_SB_V(&sb), pres);
+        res += yaml_pack_string(env, LSTR_SB_V(&sb), pres, in_flow);
     } break;
     }
 
@@ -4667,8 +4688,7 @@ static int yaml_pack_flow_data(
         } else {
             node = data->presentation;
         }
-        res +=
-            RETHROW(yaml_pack_scalar(env, &data->scalar, LSTR_NULL_V, node));
+        res += RETHROW(yaml_pack_scalar(env, &data->scalar, node, true));
     } break;
     case YAML_DATA_SEQ:
         res += RETHROW(yaml_pack_flow_seq(env, data->seq));
@@ -5423,13 +5443,13 @@ static bool yaml_pack_variable_take_value(
     const yaml_data_t *value = var->deduced_value;
 
     if (!var->weak_match && yaml_data_is_string_of_text(data, value)) {
-        if (!yaml_string_must_be_quoted(data->scalar.s, NULL)) {
+        if (!yaml_string_must_be_quoted(data->scalar.s, NULL, false)) {
             var->deduced_value = data;
         }
         return true;
     }
     if (yaml_data_is_string_of_text(value, data)) {
-        if (yaml_string_must_be_quoted(value->scalar.s, NULL)) {
+        if (yaml_string_must_be_quoted(value->scalar.s, NULL, false)) {
             var->deduced_value = data;
         }
         return true;
@@ -5842,9 +5862,7 @@ static int t_yaml_pack_data(
     } else {
         switch (data->type) {
         case YAML_DATA_SCALAR: {
-            res += RETHROW(
-                yaml_pack_scalar(env, &data->scalar, data->tag, node)
-            );
+            res += RETHROW(yaml_pack_scalar(env, &data->scalar, node, false));
         } break;
         case YAML_DATA_SEQ:
             res += RETHROW(t_yaml_pack_seq(env, data->seq));
