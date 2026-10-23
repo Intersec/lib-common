@@ -2,6 +2,7 @@ name: foo
 elems:
   - !iopsq.Enum
     name: IopSqEnum
+    strict: true
     values:
       - name: VAL1
       - name: VAL2

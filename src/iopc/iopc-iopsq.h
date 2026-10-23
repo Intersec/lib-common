@@ -50,10 +50,11 @@
  *    supported); module interface references targeting another package. A
  *    class parent must be declared in the same package, before the child.
  *
- *    - Field constraints are described but never enforced: the IOP library
- *    only checks them through the check_constraints callback the C generator
- *    emits, it has no interpreter for the descriptor content. So they are
- *    introspectable metadata, nothing more.
+ *    - Field constraints are described but not enforced: the IOP library
+ *    checks them through the check_constraints callback that the C
+ *    generator emits, and has no interpreter for the descriptor content.
+ *    The exception is @minOccurs: its field flag makes the library refuse
+ *    an empty array. The other constraints are introspectable metadata.
  *
  *    - Typedefs from IOPs loaded to the environment cannot be used by
  *    refering to them with "typeName" like for the other types because

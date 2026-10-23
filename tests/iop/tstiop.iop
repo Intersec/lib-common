@@ -996,6 +996,7 @@ struct ArrayTest {
 /* }}} */
 /* {{{ zchk iopsq.enum_ */
 
+@strict
 enum IopSqEnum {
     VAL1,
     VAL2 = 6,
@@ -1009,12 +1010,14 @@ struct IopSqEnumSt {
 /* }}} */
 /* {{{ zchk iopsq.external_types */
 
+@strict
 enum ExternalEnum {
     A,
     B,
 };
 
 struct ExternalStruct {
+    @min(1)
     int i;
 };
 

@@ -9,3 +9,15 @@ elems:
       - name: en
         type:
           typeName: tstiop.ExternalEnum
+  - !iopsq.Struct
+    name: ExternalStructOnly
+    fields:
+      - name: st
+        type:
+          typeName: tstiop.ExternalStruct
+  - !iopsq.Struct
+    name: ExternalEnumOnly
+    fields:
+      - name: en
+        type:
+          typeName: tstiop.ExternalEnum

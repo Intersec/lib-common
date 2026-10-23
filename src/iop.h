@@ -482,7 +482,12 @@ static inline bool iop_field_has_constraints(
     const iop_struct_t *nonnull desc, const iop_field_t *nonnull fdesc
 )
 {
+    unsigned fdesc_flags = fdesc->flags;
+
     if (iop_field_get_constraints_cb(desc, fdesc)) {
+        return true;
+    }
+    if (TST_BIT(&fdesc_flags, IOP_FIELD_NO_EMPTY_ARRAY)) {
         return true;
     }
     if (fdesc->type == IOP_T_ENUM && fdesc->u1.en_desc->flags) {

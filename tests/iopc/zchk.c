@@ -608,10 +608,26 @@ Z_GROUP_EXPORT(iopsq) {
     } Z_TEST_END;
 
     Z_TEST(enum_, "basic enum") {
+        t_scope;
+        iop_pkg_t *pkg;
+        const iop_struct_t *st;
+        void *val;
+
         Z_HELPER_RUN(test_pkg_struct(
             iop_env, "enum.yml", 0, &tstiop__iop_sq_enum_st__s,
             "{\"en\":\"VAL1\"}", "{\"en\":\"VAL2\"}", "{\"en\":\"VAL3\"}"
         ));
+
+        /* The constraint check refuses a value that the strict enum does
+         * not name. */
+        Z_HELPER_RUN(t_package_load(&pkg, iop_env, "enum.yml"));
+        st = pkg->structs[0];
+        val = t_iop_new_desc(st);
+        Z_ASSERT_N(iop_check_constraints_desc(st, val));
+        iop_value_to_field(val, &st->fields[0], &(iop_value_t){.i = 2});
+        Z_ASSERT_NEG(iop_check_constraints_desc(st, val));
+        /* The error points to the description that the t_scope frees. */
+        iop_clear_err();
     } Z_TEST_END;
 
     Z_TEST(array, "array") {
@@ -709,6 +725,49 @@ Z_GROUP_EXPORT(iopsq) {
         Z_ASSERT_EQ(fa->attrs[0].args->v.i64, 2);
         Z_ASSERT(fa->attrs[1].type == IOP_FIELD_MAX_OCCURS);
         Z_ASSERT_EQ(fa->attrs[1].args->v.i64, 5);
+
+        /* The constraint check and the unpackers refuse an empty `arr`.
+         * The other constraints stay unchecked: IOP² generates no check
+         * callback. */
+        {
+            iop_env_ctx_scope(iop_env, iop_env_ctx);
+            void *val = t_iop_new_desc(st);
+            int32_t items[] = {1, 2};
+            iop_array_i32_t *arr = iop_field_get_ptr(&st->fields[idx], val);
+            void *out = NULL;
+            pstream_t ps;
+            SB_1k(buf);
+            SB_1k(err);
+
+            Z_ASSERT_NEG(iop_check_constraints_desc(st, val));
+            Z_ASSERT(strstr(iop_get_err(), "empty array not allowed"));
+
+            Z_ASSERT_N(iop_sb_jpack(&buf, st, val, 0));
+            ps = ps_initsb(&buf);
+            Z_ASSERT_NEG(
+                t_iop_junpack_ptr_ps(iop_env_ctx, &ps, st, &out, 0, &err)
+            );
+            Z_ASSERT(
+                strstr(err.data, "empty array not allowed"), "%pL", &err
+            );
+
+            sb_reset(&buf);
+            sb_reset(&err);
+            /* Pack with no flags: the default flags of t_iop_sb_ypack() skip
+             * the empty arrays. */
+            t_iop_sb_ypack_with_flags(&buf, st, val, NULL, 0);
+            Z_ASSERT(strstr(buf.data, "arr: []"), "%pL", &buf);
+            ps = ps_initsb(&buf);
+            Z_ASSERT_NEG(t_iop_yunpack_ptr_ps(
+                iop_env_ctx, &ps, st, &out, 0, NULL, &err
+            ));
+            Z_ASSERT(
+                strstr(err.data, "empty array not allowed"), "%pL", &err
+            );
+
+            *arr = (iop_array_i32_t)IOP_ARRAY(items, countof(items));
+            Z_ASSERT_N(iop_check_constraints_desc(st, val));
+        }
 
         /* str: @minLength(3) @maxLength(8) @pattern("ab.*"). */
         idx = z_field_index(st, "str");
@@ -939,10 +998,26 @@ Z_GROUP_EXPORT(iopsq) {
     } Z_TEST_END;
 
     Z_TEST(external_types, "external type names") {
+        t_scope;
+        iop_pkg_t *pkg;
+
         Z_HELPER_RUN(test_pkg_struct(
             iop_env, "external-types.yml", 0, &tstiop__test_external_types__s,
             "{\"st\":{\"i\":42},\"en\":\"B\"}"
         ));
+
+        /* A field of a struct that has constraints, and a field of a strict
+         * enum, each give constraints to the IOP² struct. */
+        Z_HELPER_RUN(t_package_load(&pkg, iop_env, "external-types.yml"));
+        for (int i = 1; i <= 2; i++) {
+            const iop_struct_t *st = pkg->structs[i];
+            unsigned st_flags = st->flags;
+
+            Z_ASSERT(
+                TST_BIT(&st_flags, IOP_STRUCT_HAS_CONSTRAINTS), "%*pM",
+                LSTR_FMT_ARG(st->fullname)
+            );
+        }
     } Z_TEST_END;
 
     Z_TEST(error_invalid_pkg_name, "error case: invalid package name") {

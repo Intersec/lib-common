@@ -3649,6 +3649,14 @@ static void iopc_struct_check_constraints(iopc_struct_t *st)
         switch (f->kind) {
         case IOP_T_STRUCT:
         case IOP_T_UNION:
+            if (f->has_external_type) {
+                unsigned st_flags = f->external_st->flags;
+
+                if (TST_BIT(&st_flags, IOP_STRUCT_HAS_CONSTRAINTS)) {
+                    st->has_constraints = true;
+                }
+                break;
+            }
             iopc_struct_check_constraints(f->struct_def);
             if (f->struct_def->has_constraints) {
                 st->has_constraints = true;
@@ -3656,6 +3664,12 @@ static void iopc_struct_check_constraints(iopc_struct_t *st)
             break;
 
         case IOP_T_ENUM:
+            if (f->has_external_type) {
+                if (TST_BIT(&f->external_en->flags, IOP_ENUM_STRICT)) {
+                    st->has_constraints = true;
+                }
+                break;
+            }
             if (iopc_has_constraints(&f->enum_def->attrs)) {
                 st->has_constraints = true;
             }
@@ -3664,6 +3678,10 @@ static void iopc_struct_check_constraints(iopc_struct_t *st)
         default:
             break;
         }
+    }
+
+    if (st->has_constraints) {
+        SET_BIT(&st->flags, IOP_STRUCT_HAS_CONSTRAINTS);
     }
 }
 
@@ -3974,9 +3992,6 @@ static int iopc_struct_dump_src(
         qv_deep_wipe(&fields_attrs, iopc_attrs_wipe);
 
         iopc_struct_check_constraints(st);
-        if (st->has_constraints) {
-            SET_BIT(&st->flags, IOP_STRUCT_HAS_CONSTRAINTS);
-        }
 
         /* generate static fields */
         if (st->nb_real_static_fields) {
@@ -5235,7 +5250,8 @@ static void iop_struct_attr_vec_wipe(qv_t(iop_struct_attr) *vec)
  * 'out->check_constraints' is left NULL: enforcing a constraint needs a C
  * function, which only the source generator can emit, and the IOP library has
  * no fallback interpreting the descriptor. IOP² constraints are therefore
- * introspectable metadata that nothing checks. */
+ * introspectable metadata that nothing checks, except @minOccurs: the
+ * library refuses an empty array through the field flag. */
 static void mp_iopc_field_build_attrs(
     mem_pool_t *mp, const iopc_field_t *f, iop_field_attrs_t *out
 )
@@ -5548,6 +5564,7 @@ static iop_struct_t *mp_iopc_struct_to_desc(
 
     ranges = mp_iopc_struct_build_ranges(mp, st);
 
+    iopc_struct_check_constraints(st);
     flags = st->flags;
     if (has_fields_attrs || st_attrs) {
         SET_BIT(&flags, IOP_STRUCT_EXTENDED);
