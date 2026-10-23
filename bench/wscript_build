@@ -43,6 +43,18 @@ ctx.program(
     ],
 )
 
+ctx.stlib(
+    target='zbench-iop-enum-iop',
+    features='c cstlib',
+    source=['zbench_iop_enum.iop'],
+)
+
+ctx.program(
+    target='zbench-iop-enum',
+    source='zbench-iop-enum.c',
+    use=['zbench-iop-enum-iop', 'libcommon'],
+)
+
 ctx.program(target='mem-bench', source='mem-bench.c', use='libcommon')
 
 ctx.program(

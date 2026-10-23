@@ -1,0 +1,123 @@
+/***************************************************************************/
+/*                                                                         */
+/* Copyright 2026 INTERSEC SA                                              */
+/*                                                                         */
+/* Licensed under the Apache License, Version 2.0 (the "License");         */
+/* you may not use this file except in compliance with the License.        */
+/* You may obtain a copy of the License at                                 */
+/*                                                                         */
+/*     http://www.apache.org/licenses/LICENSE-2.0                          */
+/*                                                                         */
+/* Unless required by applicable law or agreed to in writing, software     */
+/* distributed under the License is distributed on an "AS IS" BASIS,       */
+/* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.*/
+/* See the License for the specific language governing permissions and     */
+/* limitations under the License.                                          */
+/*                                                                         */
+/***************************************************************************/
+
+package zbench_iop_enum;
+
+/* The same enum twice: the unpackers check the first one only. */
+enum StrictKind {
+    A, B, C, D, E, F, G, H,
+};
+
+@nonStrict
+enum LooseKind {
+    A, B, C, D, E, F, G, H,
+};
+
+/* {{{ Scalar fields */
+
+struct StrictFields {
+    StrictKind k1;
+    StrictKind k2;
+    StrictKind k3;
+    StrictKind k4;
+    StrictKind k5;
+    StrictKind k6;
+    StrictKind k7;
+    StrictKind k8;
+};
+
+struct LooseFields {
+    LooseKind k1;
+    LooseKind k2;
+    LooseKind k3;
+    LooseKind k4;
+    LooseKind k5;
+    LooseKind k6;
+    LooseKind k7;
+    LooseKind k8;
+};
+
+/* }}} */
+/* {{{ Array */
+
+struct StrictArray {
+    StrictKind[] tab;
+};
+
+struct LooseArray {
+    LooseKind[] tab;
+};
+
+/* }}} */
+/* {{{ Message: a few enums among other fields, like an IC payload */
+
+struct StrictItem {
+    ulong      id;
+    string     name;
+    StrictKind kind;
+};
+
+struct StrictMsg {
+    ulong        id;
+    int          version;
+    string       src;
+    string       dst;
+    bytes        payload;
+    bool         urgent;
+    double       score;
+    StrictKind   kind;
+    StrictKind?  prevKind;
+    StrictItem[] items;
+};
+
+struct LooseItem {
+    ulong     id;
+    string    name;
+    LooseKind kind;
+};
+
+struct LooseMsg {
+    ulong       id;
+    int         version;
+    string      src;
+    string      dst;
+    bytes       payload;
+    bool        urgent;
+    double      score;
+    LooseKind   kind;
+    LooseKind?  prevKind;
+    LooseItem[] items;
+};
+
+/* }}} */
+/* {{{ IChannel */
+
+interface Bench {
+    sendStrict
+        in StrictMsg
+        out (int i);
+    sendLoose
+        in LooseMsg
+        out (int i);
+};
+
+module BenchMod {
+    Bench bench;
+};
+
+/* }}} */
