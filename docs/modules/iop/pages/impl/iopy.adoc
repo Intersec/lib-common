@@ -107,7 +107,10 @@ Every value serializes to each supported representation and back. The
 `skip_class_names`, `skip_optional_class_names`, `shorten_data`, plus the
 layout flags `no_whitespaces` / `no_trailing_eol` (the latter two do not
 apply to `to_dict`); `minimal=True` turns on the lossless reductions at
-once.
+once. `to_yaml()` takes its own keyword-only flags: `skip_private`,
+`skip_default`, `skip_empty_arrays`, `skip_empty_structs` and
+`skip_optional_class_names`, all on by default except `skip_private`,
+and `standard=True` to write standard YAML.
 
 [source,python]
 ----

@@ -129,6 +129,26 @@ void t_iop_sb_ypack_with_flags(
     const yaml__document_presentation__t *nullable pres, unsigned flags
 );
 
+/** Pack an IOP C structure to IOP-YAML in a sb_t, with IOP and YAML
+ * packing flags.
+ *
+ * See t_iop_sb_ypack(), which uses IOP_JPACK_SKIP_DEFAULT,
+ * IOP_JPACK_SKIP_EMPTY_ARRAYS, IOP_JPACK_SKIP_EMPTY_STRUCTS and
+ * IOP_JPACK_SKIP_OPTIONAL_CLASS_NAMES, and no YAML flag.
+ *
+ * \param[in] flags       Bitfield of iop_jpack_flags elements. The YAML
+ *                        packer reads IOP_JPACK_SKIP_PRIVATE and the 4
+ *                        flags above.
+ * \param[in] yaml_flags  Bitfield of yaml_pack_flags_t elements, for example
+ *                        YAML_PACK_STANDARD to write standard YAML.
+ */
+void t_iop_sb_ypack_with_yaml_flags(
+    sb_t *nonnull sb, const iop_struct_t *nonnull st,
+    const void *nonnull value,
+    const yaml__document_presentation__t *nullable pres, unsigned flags,
+    unsigned yaml_flags
+);
+
 /** Pack an IOP C structure to IOP-YAML in a sb_t.
  *
  * See iop_ypack().

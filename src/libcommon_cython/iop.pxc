@@ -113,6 +113,8 @@ PXCC_EXPORT_TYPE(yaml__key_data__t);
 PXCC_EXPORT_TYPE(yaml__presentation_include__t);
 
 PXCC_EXPORT_SYMBOL(t_iop_sb_ypack);
+PXCC_EXPORT_SYMBOL(t_iop_sb_ypack_with_yaml_flags);
+PXCC_EXPORT_TYPE(enum yaml_pack_flags_t);
 PXCC_EXPORT_SYMBOL(t_iop_yunpack_ptr_ps);
 PXCC_EXPORT_SYMBOL(t_iop_yunpack_ptr_file);
 

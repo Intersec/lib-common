@@ -228,16 +228,13 @@ class StructUnionBase(Basic):
     ) -> str: ...
     def to_yaml(
         self,
-        no_whitespaces: bool | None = None,
-        no_trailing_eol: bool | None = None,
-        skip_private: bool | None = None,
-        skip_default: bool | None = None,
-        skip_empty_arrays: bool | None = None,
-        skip_empty_structs: bool | None = None,
-        shorten_data: bool | None = None,
-        skip_class_names: bool | None = None,
-        skip_optional_class_names: bool | None = None,
-        minimal: bool | None = None,
+        *,
+        skip_private: bool = False,
+        skip_default: bool = True,
+        skip_empty_arrays: bool = True,
+        skip_empty_structs: bool = True,
+        skip_optional_class_names: bool = True,
+        standard: bool = False,
     ) -> str: ...
     def to_bin(
         self,

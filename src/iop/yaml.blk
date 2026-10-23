@@ -1330,10 +1330,11 @@ static void t_iop_struct_to_yaml_data(
     | IOP_JPACK_SKIP_EMPTY_ARRAYS | IOP_JPACK_SKIP_EMPTY_STRUCTS |           \
         IOP_JPACK_SKIP_OPTIONAL_CLASS_NAMES
 
-void t_iop_sb_ypack_with_flags(
+void t_iop_sb_ypack_with_yaml_flags(
     sb_t *nonnull sb, const iop_struct_t *nonnull st,
     const void *nonnull value,
-    const yaml__document_presentation__t *nullable pres, unsigned flags
+    const yaml__document_presentation__t *nullable pres, unsigned flags,
+    unsigned yaml_flags
 )
 {
     yaml_data_t data;
@@ -1343,11 +1344,21 @@ void t_iop_sb_ypack_with_flags(
     t_iop_struct_to_yaml_data(st, value, flags, &data, true);
 
     env = t_yaml_pack_env_new();
+    yaml_pack_env_set_flags(env, yaml_flags);
     if (pres) {
         t_yaml_pack_env_set_presentation(env, pres);
     }
     ret = t_yaml_pack_sb(env, &data, sb, NULL);
     assert(ret >= 0);
+}
+
+void t_iop_sb_ypack_with_flags(
+    sb_t *nonnull sb, const iop_struct_t *nonnull st,
+    const void *nonnull value,
+    const yaml__document_presentation__t *nullable pres, unsigned flags
+)
+{
+    t_iop_sb_ypack_with_yaml_flags(sb, st, value, pres, flags, 0);
 }
 
 void t_iop_sb_ypack(

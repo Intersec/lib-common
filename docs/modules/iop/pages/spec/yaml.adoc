@@ -503,7 +503,8 @@ and in its included files. The IOP unpacker reports the strings in
 report for configuration files, and exits with the status 1 if a
 construct changes meaning. Give it the IOP types with `-d <dso>`:
 without them, it cannot see the strings in `bytes` fields.
-`yamlfmt --standard` converts a document to standard YAML.
+`yamlfmt --standard` converts a document to standard YAML. In Python,
+IOPy writes it with `to_yaml(standard=True)`.
 
 == Presentation round-trip
 

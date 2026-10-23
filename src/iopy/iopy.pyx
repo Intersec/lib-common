@@ -1608,15 +1608,51 @@ cdef class StructUnionBase(Basic):
         """Deprecated, use to_json() instead."""
         return self.to_json(**kwargs)
 
-    def to_yaml(StructUnionBase self):
+    def to_yaml(StructUnionBase self, *, bint skip_private=False,
+                bint skip_default=True, bint skip_empty_arrays=True,
+                bint skip_empty_structs=True,
+                bint skip_optional_class_names=True, bint standard=False):
         """Format the struct or union object as YAML.
+
+        Parameters
+        ----------
+        skip_private : bool, optional
+            Skip the private fields.
+        skip_default : bool, optional
+            Skip the fields that have their default value.
+        skip_empty_arrays : bool, optional
+            Skip the empty repeated fields.
+        skip_empty_structs : bool, optional
+            Skip the empty sub-structures.
+        skip_optional_class_names : bool, optional
+            Skip the class name of an object when it is the type of its
+            field: the unpacker does not need it then.
+        standard : bool, optional
+            Write standard YAML: other YAML readers, such as PyYAML or the
+            Go libraries of Kubernetes, then read it as IOP does. A class
+            is a `_class` key instead of a tag, and bytes are Base64
+            strings. The strings that a reader could take as another type
+            are quoted.
 
         Returns
         -------
         str
             The formatted string.
         """
-        return format_py_obj_to_yaml(self)
+        cdef unsigned flags = 0
+
+        if skip_private:
+            flags |= IOP_JPACK_SKIP_PRIVATE
+        if skip_default:
+            flags |= IOP_JPACK_SKIP_DEFAULT
+        if skip_empty_arrays:
+            flags |= IOP_JPACK_SKIP_EMPTY_ARRAYS
+        if skip_empty_structs:
+            flags |= IOP_JPACK_SKIP_EMPTY_STRUCTS
+        if skip_optional_class_names:
+            flags |= IOP_JPACK_SKIP_OPTIONAL_CLASS_NAMES
+        return format_py_obj_to_yaml(
+            self, flags, YAML_PACK_STANDARD if standard else 0)
 
     def __yaml__(StructUnionBase self):
         """Deprecated, use to_yaml() instead."""
@@ -4292,13 +4328,18 @@ cdef str format_py_obj_to_json(StructUnionBase py_obj, dict kwargs):
     return lstr_to_py_str(LSTR_SB_V(&sb))
 
 
-cdef str format_py_obj_to_yaml(StructUnionBase py_obj):
+cdef str format_py_obj_to_yaml(StructUnionBase py_obj, unsigned flags,
+                               unsigned yaml_flags):
     """Format struct or union object to yaml str.
 
     Parameters
     ----------
     py_obj
         The struct or union python object to format.
+    flags
+        The IOP packing flags, see iop_jpack_flags.
+    yaml_flags
+        The YAML packing flags, see yaml_pack_flags_t.
 
     Returns
     -------
@@ -4311,7 +4352,8 @@ cdef str format_py_obj_to_yaml(StructUnionBase py_obj):
 
     t_scope_ignore(t_scope_guard)
     mp_iop_py_obj_to_c_val(t_pool(), False, py_obj, &val)
-    t_iop_sb_ypack(&sb, struct_union_get_desc(py_obj), val, NULL)
+    t_iop_sb_ypack_with_yaml_flags(
+        &sb, struct_union_get_desc(py_obj), val, NULL, flags, yaml_flags)
     return lstr_to_py_str(LSTR_SB_V(&sb))
 
 

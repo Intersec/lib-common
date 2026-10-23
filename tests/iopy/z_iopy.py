@@ -357,6 +357,43 @@ class IopyTest(z.TestCase):
         exp = 'a: plop\nb: plip\ntab:\n  - plup'
         self.assertEqual(exp, b.to_yaml())
 
+    def test_to_yaml_standard(self) -> None:
+        # the class is a "_class" key, an ambiguous string is quoted
+        b = self.p.test.ClassB(field1=1, field2=2, strField='yes')
+        self.assertEqual(
+            '!test.ClassB\nfield1: 1\nstrField: yes\nfield2: 2',
+            b.to_yaml(),
+        )
+        exp = '_class: test.ClassB\nfield1: 1\nstrField: "yes"\nfield2: 2'
+        self.assertEqual(exp, b.to_yaml(standard=True))
+        self.assertEqual(b, self.p.test.ClassB(_yaml=exp))
+
+    def test_to_yaml_flags(self) -> None:
+        # the default values, the empty arrays and structs, and the
+        # optional class names are skipped by default
+        b = self.p.test.ClassB(field1=0, field2=0, priv=True)
+        self.assertEqual('!test.ClassB\npriv: true', b.to_yaml())
+        self.assertEqual(
+            '!test.ClassB\nfield1: 0\nfield2: 0\npriv: true',
+            b.to_yaml(skip_default=False),
+        )
+        self.assertEqual('!test.ClassB {}', b.to_yaml(skip_private=True))
+
+        d = self.p.test.StructD(a=self.p.test.StructA())
+        self.assertEqual('{}', d.to_yaml())
+        self.assertEqual('a: {}', d.to_yaml(skip_empty_structs=False))
+        self.assertEqual(
+            'a:\n  tu: []',
+            d.to_yaml(skip_empty_arrays=False, skip_empty_structs=False),
+        )
+
+        a = self.p.test.StructA(a=self.p.test.ClassA(field1=1))
+        self.assertEqual('a:\n  field1: 1', a.to_yaml())
+        self.assertEqual(
+            'a: !test.ClassA\n  field1: 1',
+            a.to_yaml(skip_optional_class_names=False),
+        )
+
     def test_to_bin(self) -> None:
         b = self.p.test.StructB(a='plop', b='plip', tab=['plup'])
         exp = b'\x01\x05plop\x00\x02\x05plip\x00\x03\x05plup\x00'
