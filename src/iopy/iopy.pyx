@@ -780,8 +780,9 @@ cdef class EnumBase(Basic):
         """Set the value.
 
         See values() for allowed argument (can be passed as int or string).
-        When underlying enum is @nonStrict, usage as bitfield is allowed,
-        like:
+        An integer must be one of the values, unless the underlying enum is
+        @nonStrict. Then any integer is accepted, and usage as bitfield is
+        allowed, like:
         @nonStrict
         enum Toto {
             A = 1 <<  0,
@@ -1012,10 +1013,14 @@ cdef int enum_set(EnumBase py_en, object val) except -1:
     -------
         -1 in case of exception, 0 otherwise.
     """
-    cdef const iop_enum_t *en
+    cdef const iop_enum_t *en = enum_get_desc(py_en)
     cdef str val_str
 
     if isinstance(val, int):
+        if (TST_BIT(&en.flags, IOP_ENUM_STRICT)
+                and not iop_enum_exists_desc(en, val)):
+            raise Error('%d is not a valid value for enum %s' %
+                        (val, lstr_to_py_str(en.fullname)))
         py_en.val = val
         return 0
     elif isinstance(val, str):
@@ -1023,7 +1028,6 @@ cdef int enum_set(EnumBase py_en, object val) except -1:
     else:
         raise Error('%s is not a str or int' % val)
 
-    en = enum_get_desc(py_en)
     enum_parse_str_value(en, val_str, &py_en.val)
     return 0
 
@@ -1048,7 +1052,9 @@ cdef int enum_parse_str_value(const iop_enum_t *en, str val_str,
     cdef list split_str
     cdef int loop_val
 
-    val_str = val_str.upper()
+    # The bit field parser strips the names. Strip them for a strict enum
+    # too, so that a name that a non-strict enum took stays valid.
+    val_str = val_str.strip().upper()
     if enum_find_val_by_name(en, val_str, res):
         return 0
 
@@ -2145,6 +2151,19 @@ cdef int add_error_convert_field(Plugin plugin,
     cdef lstr_t py_obj_repr_lstr
 
     t_scope_ignore(t_scope_guard)
+
+    # An int or a str can build an enum, so the type is right: give the
+    # reason why the enum refuses the value. Another exception, such as
+    # OverflowError for an int that does not fit, gives the type error.
+    if field.type == IOP_T_ENUM and isinstance(py_obj, (int, str)):
+        try:
+            plugin_get_class_type_en(plugin, field.u1.en_desc)(py_obj)
+        except Error as enum_error:
+            sb_add_lstr(err, t_py_obj_to_lstr(str(enum_error)))
+            return 0
+        except Exception:
+            pass
+
     py_obj_type_name = type(py_obj).__name__
     py_obj_type_name_lstr = t_py_obj_to_lstr(py_obj_type_name)
     py_obj_repr = repr(py_obj)
@@ -2318,6 +2337,7 @@ cdef object iop_ptr_to_py_obj(const iop_field_t *f, const void *ptr,
     cdef iop_type_t ftype = f.type
     cdef int enum_val
     cdef object py_type
+    cdef EnumBase py_en
     cdef lstr_t lstr_val
 
     if ftype == IOP_T_I8:
@@ -2341,6 +2361,12 @@ cdef object iop_ptr_to_py_obj(const iop_field_t *f, const void *ptr,
     elif ftype == IOP_T_ENUM:
         enum_val = (<int *>ptr)[0]
         py_type = plugin_get_class_type_en(plugin, f.u1.en_desc)
+        if (TST_BIT(&f.u1.en_desc.flags, IOP_ENUM_STRICT)
+                and not iop_enum_exists_desc(f.u1.en_desc, enum_val)):
+            # Read the value as it is: enum_set() would refuse it.
+            py_en = py_type.__new__(py_type)
+            py_en.val = enum_val
+            return py_en
         return py_type(enum_val)
     elif ftype == IOP_T_DOUBLE:
         return (<double *>ptr)[0]

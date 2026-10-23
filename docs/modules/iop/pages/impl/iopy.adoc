@@ -73,15 +73,16 @@ u.get_object()                      # 'foo'
 
 === Enums
 
-Build an enum value from its name (ASCII case-insensitive), from its
-integer, or — for flag enums — from a `"A|B"` string. Values compare and
-convert to `int`/`str`:
+Build an enum value from its name (ASCII case-insensitive, spaces
+around it ignored) or from the integer of a named value. A `@nonStrict`
+enum also takes any integer, and a `"A|B"` string for flags. Values
+compare and convert to `int`/`str`:
 
 [source,python]
 ----
 e = pkg.EnumA("A")
 e = pkg.EnumA(1)
-e = pkg.EnumA("A|B")                # combined flags
+e = pkg.EnumA("A|B")                # combined flags, if @nonStrict
 int(e); e.get_as_str()
 ----
 

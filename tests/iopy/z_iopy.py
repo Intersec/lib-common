@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import ctypes
 import json
 import multiprocessing
 import os
@@ -1612,6 +1613,59 @@ class IopyTest(z.TestCase):
         self.assertEqual(b2.bar(), 'bar')  # pyrefly: ignore[missing-attribute]
         self.assertEqual(b2.baz(), 'baz')
         self.assertEqual(b1, b2)
+
+    def test_strict_enum(self) -> None:
+        en = self.r.test.EnumStrict(2)
+        self.assertEqual(en, 'B')
+        en.set(1)
+        self.assertEqual(en, 'A')
+        self.assertEqual(self.r.test.EnumStrict(' B '), 'B')
+
+        with self.assertRaisesRegex(iopy.Error, 'not a valid value'):
+            self.r.test.EnumStrict(3)
+        with self.assertRaisesRegex(iopy.Error, 'not a valid value'):
+            self.r.test.EnumStrict('A|B')
+        with self.assertRaisesRegex(iopy.Error, 'not a valid value'):
+            en.set(4)
+        self.assertEqual(en, 'A')
+
+        # A struct field gives the error of the enum, not a type error.
+        with self.assertRaisesRegex(
+            iopy.Error, '5 is not a valid value for enum tst1.Code'
+        ):
+            self.r.tst1.A(a=5, b=0)
+        a = self.r.tst1.A(a=0, b=0)
+        with self.assertRaisesRegex(
+            iopy.Error, '9 is not a valid value for enum tst1.Code'
+        ):
+            a.a = 9  # pyrefly: ignore[bad-assignment]
+        with self.assertRaisesRegex(iopy.Error, 'invalid type: got int'):
+            self.r.tst1.A(a=2**40, b=0)
+        with self.assertRaisesRegex(
+            iopy.Error, 'ZZ is not a valid value for enum tst1.Code'
+        ):
+            self.r.tst1.A(a='zz', b=0)
+        with self.assertRaisesRegex(
+            iopy.Error, 'ZZ is not a valid value for enum test.EnumA'
+        ):
+            self.r.test.StructA(e='A|zz')
+
+    def test_strict_enum_from_c(self) -> None:
+        # A strict enum field read from C memory keeps an unnamed value.
+        lib = ctypes.PyDLL(iopy.__file__)
+        get_desc = lib.Iopy_struct_union_type_get_desc
+        get_desc.restype = ctypes.c_void_p
+        get_desc.argtypes = [ctypes.py_object]
+        from_c = lib.Iopy_from_iop_struct_or_union
+        from_c.restype = ctypes.py_object
+        from_c.argtypes = [ctypes.py_object, ctypes.c_void_p, ctypes.c_void_p]
+
+        a_cls = self.r.tst1.A
+        c_value = (ctypes.c_int32 * 2)(5, 1)
+        a = from_c(a_cls, get_desc(a_cls), ctypes.addressof(c_value))
+        self.assertEqual(a.a.get_as_int(), 5)
+        with self.assertRaisesRegex(iopy.Error, 'not a valid value'):
+            a_cls(a=a.a, b=a.b)
 
     def test_enum_description(self) -> None:
         desc = self.p.test.EnumDescription.get_iop_description()
