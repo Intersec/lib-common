@@ -408,7 +408,8 @@ typedef enum yaml_pack_flags_t {
      *    accepts, is quoted ("@/var/run/a.ctl", "%Y", ...);
      *  * the printable non-ASCII characters are written as is, not escaped.
      *    A surrogate, which is not valid Unicode, is written as U+FFFD:
-     *    libyaml and the Go libraries refuse it, even escaped.
+     *    libyaml and the Go libraries refuse it, even escaped;
+     *  * a "$(" that is not a variable is written "\u0024(".
      *
      * The include tags are kept when the packer writes the included files,
      * or with YAML_PACK_NO_SUBFILES. Other readers do not resolve them, and

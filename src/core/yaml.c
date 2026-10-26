@@ -6266,7 +6266,11 @@ static int yaml_pack_quoted_string(
                     break;
                 }
             }
-            PUTS("\\$(");
+            if (standard) {
+                PUTS("\\u0024(");
+            } else {
+                PUTS("\\$(");
+            }
             break;
         case '"':
             PUTS("\\\"");

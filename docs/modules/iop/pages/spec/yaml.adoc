@@ -219,7 +219,8 @@ The packer writes the other constructs this way:
   `"@/var/run/a.ctl"`, `"%Y"`;
 * the printable non-ASCII characters are written as is. A surrogate,
   which is not valid Unicode, is written as U+FFFD: libyaml and the Go
-  libraries refuse it, even escaped.
+  libraries refuse it, even escaped;
+* a `$(` that is not a variable is written `\u0024(`.
 
 == Includes
 
@@ -294,7 +295,10 @@ who: !include:sub.yml
   and override values may contain variables — they simply become
   variables of the *including* document, to be bound further out.
 * `\$(` escapes the construct inside double-quoted strings only. An
-  escaped line break between `$` and `(` escapes it too.
+  escape sequence that gives the `$`, such as the `\u0024` of
+  `\u0024(`, escapes it too, and so does an escaped line break
+  between `$` and `(`. Standard YAML readers accept the `\u0024(`
+  form, not `\$(`.
 * Variables are forbidden inside flow collections.
 * A block scalar has no variables: a `$(` in it is text.
 * Unbound variables at the end of the top-level parse are an error

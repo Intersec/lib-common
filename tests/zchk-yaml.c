@@ -7466,6 +7466,7 @@ Z_GROUP_EXPORT(yaml) {
             "f: 1e20\n"
             "g: !bin aGVsbG8=\n"
             "h: \"caf\\u00e9 \\u0085 \\ud800 \\ufffe \\U0001F600 \\u2028\"\n"
+            "i: \"\\$(x)\"\n"
             "j: !pkg.Sub\n"
             "  k: 1\n"
             "l: !pkg.Empty\n"
@@ -7488,6 +7489,7 @@ Z_GROUP_EXPORT(yaml) {
             "g: !bin aGVsbG8=\n"
             "h: \"caf\\u00e9 \\u0085 \\ud800 \\ufffe \\ud83d\\ude00 "
             "\\u2028\"\n"
+            "i: \"\\$(x)\"\n"
             "j: !pkg.Sub\n"
             "  k: 1\n"
             "l: !pkg.Empty\n"
@@ -7515,6 +7517,7 @@ Z_GROUP_EXPORT(yaml) {
             "g: aGVsbG8=\n"
             "h: \"caf\xc3\xa9 \\u0085 \xef\xbf\xbd \\ufffe \xf0\x9f\x98\x80 "
             "\\u2028\"\n"
+            "i: \"\\u0024(x)\"\n"
             "j:\n"
             "  _class: pkg.Sub\n"
             "  k: 1\n"
@@ -7550,6 +7553,35 @@ Z_GROUP_EXPORT(yaml) {
             &data, &empty_pres, YAML_PACK_STANDARD,
             "\"\\u00f4\\u0090\\u0080\\u0080\""
         ));
+
+        /* "\u0024(" reads back as an escaped "$(": in a template, it stays
+         * apart from the variables */
+        env = t_yaml_parse_new(
+            YAML_PARSE_GEN_PRES_DATA | YAML_PARSE_ALLOW_UNBOUND_VARIABLES
+        );
+        yaml_parse_attach_ps(env, ps_initstr("a: \"$(a) \\$(b)\""));
+        Z_ASSERT_N(t_yaml_parse(env, &data, &err), "%pL", &err);
+        Z_HELPER_RUN(z_yaml_test_pack(
+            &data, NULL,
+            YAML_PACK_STANDARD | YAML_PACK_ALLOW_UNBOUND_VARIABLES,
+            "a: \"$(a) \\u0024(b)\""
+        ));
+        yaml_parse_delete(&env);
+        env = t_yaml_parse_new(
+            YAML_PARSE_GEN_PRES_DATA | YAML_PARSE_ALLOW_UNBOUND_VARIABLES
+        );
+        yaml_parse_attach_ps(env, ps_initstr("a: \"$(a) \\u0024(b)\""));
+        Z_ASSERT_N(t_yaml_parse(env, &data, &err), "%pL", &err);
+        Z_HELPER_RUN(z_yaml_test_pack(
+            &data, NULL, YAML_PACK_ALLOW_UNBOUND_VARIABLES,
+            "a: \"$(a) \\$(b)\""
+        ));
+        yaml_parse_delete(&env);
+        /* without a variable, it is the text "$(" */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "\"\\u0024(x)\"", "\"\\$(x)\""
+        ));
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("$(x)"));
     } Z_TEST_END;
 
     Z_TEST(report_changes) {
