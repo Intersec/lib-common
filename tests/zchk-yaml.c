@@ -2868,10 +2868,10 @@ Z_GROUP_EXPORT(yaml) {
             yaml_data_get_type(&data, false), "a tagged double value"
         );
 
-        /* TODO: should a dot be added to show its a floating-point number. */
-        Z_HELPER_RUN(
-            t_z_yaml_test_parse_success(&data, NULL, NULL, 0, "-1e3", "-1000")
-        );
+        /* a double is written with a '.' */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "-1e3", "-1000.0"
+        ));
         Z_HELPER_RUN(
             z_check_yaml_scalar(&data, YAML_SCALAR_DOUBLE, 1, 1, 1, 5)
         );
@@ -5785,18 +5785,22 @@ Z_GROUP_EXPORT(yaml) {
         yaml_data_set_int(&d1, 5);
         TST(&d1, &d2, false, true);
 
-        /* double */
+        /* double: the packer writes 1 as "1.0", which an integer field
+         * refuses */
         yaml_data_set_double(&d1, 1);
         yaml_data_set_double(&d2, 1);
         TST(&d1, &d2, true, true);
 
         yaml_data_set_uint(&d2, 1);
-        TST(&d1, &d2, false, true);
+        TST(&d1, &d2, false, false);
 
         yaml_data_set_int(&d2, 1);
-        TST(&d1, &d2, false, true);
+        TST(&d1, &d2, false, false);
 
         yaml_data_set_string(&d2, LSTR("1"));
+        TST(&d1, &d2, false, false);
+
+        yaml_data_set_string(&d2, LSTR("1.0"));
         TST(&d1, &d2, false, true);
 
         yaml_data_set_double(&d1, -1.5);
@@ -7458,6 +7462,8 @@ Z_GROUP_EXPORT(yaml) {
             "b: \"on\"\n"
             "c: 0123\n"
             "d: 2024-01-01\n"
+            "e: 1.0\n"
+            "f: 1e20\n"
             "g: !bin aGVsbG8=\n"
             "j: !pkg.Sub\n"
             "  k: 1\n"
@@ -7476,6 +7482,8 @@ Z_GROUP_EXPORT(yaml) {
             "b: \"on\"\n"
             "c: 123\n"
             "d: 2024-01-01\n"
+            "e: 1.0\n"
+            "f: 1.0e+20\n"
             "g: !bin aGVsbG8=\n"
             "j: !pkg.Sub\n"
             "  k: 1\n"
@@ -7499,6 +7507,8 @@ Z_GROUP_EXPORT(yaml) {
             "b: \"on\"\n"
             "c: 123\n"
             "d: \"2024-01-01\"\n"
+            "e: 1.0\n"
+            "f: 1.0e+20\n"
             "g: aGVsbG8=\n"
             "j:\n"
             "  _class: pkg.Sub\n"
@@ -7888,7 +7898,7 @@ Z_GROUP_EXPORT(yaml) {
             "- 12e3\n"
             "- 0.66666666666666666667\n",
 
-            "- 12000\n"
+            "- 12000.0\n"
             "- 0.66666666666666663"
         ));
     } Z_TEST_END;

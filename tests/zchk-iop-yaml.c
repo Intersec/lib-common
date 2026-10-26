@@ -1571,11 +1571,89 @@ Z_GROUP_EXPORT(iop_yaml) {
         TST("-3", "j: x-$(x)\np: $(x)\n", "-3");
         TST("true", "j: x-$(x)\nn: $(x)\n", "true");
         TST("1.5", "j: x-$(x)\nm: $(x)\n", "1.5");
+        TST("2", "j: x-$(x)\nm: $(x)\n", "2");
+        TST("2.0", "j: x-$(x)\nm: $(x)\n", "2.0");
 
         /* the number comes first */
         TST("3", "a: $(x)\nj: x-$(x)\n", "3");
 
 #undef TST
+    } Z_TEST_END;
+    /* }}} */
+    Z_TEST(pack_variable_int_double) { /* {{{ */
+        t_scope;
+        iop_env_ctx_scope(iop_env, iop_env_ctx);
+        const iop_struct_t *st = &tstiop__my_struct_a_opt__s;
+        const char *dir = z_tmpdir_g.s;
+        const char *root = "!include:vid_inner.yml\n"
+                           "variables:\n"
+                           "  n: 2\n";
+        SB_1k(sb);
+        SB_1k(err);
+
+        /* An integer field and a double field share the variable "n: 2".
+         * The packer writes it "2", which both fields read, whatever the
+         * order of the uses, and without the subfiles too. The packer meets
+         * the uses in the order of the fields: "a", then the double "m",
+         * then "p". */
+        for (int order = 0; order < 2; order++) {
+            const char *inner =
+                order ? "m: $(n)\np: $(n)\n" : "a: $(n)\nm: $(n)\n";
+            yaml__document_presentation__t *pres;
+            yaml_pack_env_t *pack_env;
+            yaml_data_t data;
+            void *value = NULL;
+            void *res = NULL;
+
+            sb_set(&sb, inner, strlen(inner));
+            Z_ASSERT_N(sb_write_file(&sb, t_fmt("%s/vid_inner.yml", dir)));
+            sb_set(&sb, root, strlen(root));
+            Z_ASSERT_N(sb_write_file(&sb, t_fmt("%s/vid_root.yml", dir)));
+            Z_ASSERT_N(
+                t_iop_yunpack_ptr_file(
+                    iop_env_ctx, t_fmt("%s/vid_root.yml", dir), st, &value, 0,
+                    &pres, &err
+                ),
+                "%pL", &err
+            );
+
+            Z_ASSERT_N(
+                iop_ypack_file(
+                    t_fmt("%s/vid_root2.yml", dir), st, value, pres, &err
+                ),
+                "%pL", &err
+            );
+            sb_reset(&sb);
+            Z_ASSERT_N(sb_read_file(&sb, t_fmt("%s/vid_root2.yml", dir)));
+            Z_ASSERT_STREQUAL(sb.data, root);
+            sb_reset(&sb);
+            Z_ASSERT_N(sb_read_file(&sb, t_fmt("%s/vid_inner.yml", dir)));
+            Z_ASSERT_STREQUAL(sb.data, inner);
+
+            /* without the subfiles, the included file stays as it is */
+            t_iop_to_yaml_data(st, value, &data);
+            pack_env = t_yaml_pack_env_new();
+            yaml_pack_env_set_flags(pack_env, YAML_PACK_NO_SUBFILES);
+            t_yaml_pack_env_set_presentation(pack_env, pres);
+            sb_reset(&sb);
+            Z_ASSERT_N(
+                t_yaml_pack_sb(pack_env, &data, &sb, &err), "%pL", &err
+            );
+            Z_ASSERT_STREQUAL(
+                sb.data, "!include:vid_inner.yml\n"
+                         "variables:\n"
+                         "  n: 2"
+            );
+            Z_ASSERT_N(sb_write_file(&sb, t_fmt("%s/vid_root3.yml", dir)));
+            Z_ASSERT_N(
+                t_iop_yunpack_ptr_file(
+                    iop_env_ctx, t_fmt("%s/vid_root3.yml", dir), st, &res, 0,
+                    NULL, &err
+                ),
+                "%pL", &err
+            );
+            Z_ASSERT_IOPEQUAL_DESC(st, value, res);
+        }
     } Z_TEST_END;
     /* }}} */
     Z_TEST(report_changes) { /* {{{ */
@@ -1707,8 +1785,8 @@ Z_GROUP_EXPORT(iop_yaml) {
         );
 
         /* integers must be unpackable into doubles */
-        TST(&tstiop__my_struct_a_opt__s, "m: 3", NULL);
-        TST(&tstiop__my_struct_a_opt__s, "m: -3", NULL);
+        TST(&tstiop__my_struct_a_opt__s, "m: 3", "m: 3.0");
+        TST(&tstiop__my_struct_a_opt__s, "m: -3", "m: -3.0");
         /* reverse is not possible */
         TST_ERROR(
             &tstiop__my_struct_a_opt__s, "a: 3.2",

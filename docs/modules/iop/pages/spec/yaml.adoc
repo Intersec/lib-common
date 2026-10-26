@@ -70,7 +70,10 @@ compatibility rules] apply).
 | integers | decimal only: `154`, `-23` (no hex/octal, no unit
   suffixes)
 | doubles | `-15.23`, scientific notation accepted on input; special
-  values `.Inf`, `-.Inf`, `.NaN` (case-insensitive)
+  values `.Inf`, `-.Inf`, `.NaN` (case-insensitive). Output: always with
+  a `.`, so that standard readers read a double as a double: `1.0`,
+  `1.0e+20`. A variable that an integer field shares is written as the
+  integer: `2`
 | strings
 a|
 * *plain*: unquoted. It ends at a comment, at a line that is not

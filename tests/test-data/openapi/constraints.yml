@@ -121,7 +121,7 @@ components:
         b:
           type: number
           format: double
-          maximum: 1500000000000
+          maximum: 1500000000000.0
         c:
           type: number
           format: double

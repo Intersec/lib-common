@@ -394,8 +394,34 @@ static const char *yaml_data_get_data_type(const yaml_data_t *data)
 /* }}} */
 /* {{{ Equality */
 
+/* Size of the buffer of yaml_format_double(). */
+#define YAML_DOUBLE_LEN 32
+
+/* Format a finite double as the packer writes it: "%.17g", with ".0" before
+ * the exponent if it has no '.'. Without the '.', YAML 1.1 readers read "1"
+ * as an integer and "1e+20" as a string, and the parser reads "1" as an
+ * integer. */
+static lstr_t yaml_format_double(double d, char buf[static YAML_DOUBLE_LEN])
+{
+    int len = snprintf(buf, YAML_DOUBLE_LEN, "%.17g", d);
+    const char *e;
+    int mantissa_len;
+
+    if (memchr(buf, '.', len)) {
+        return LSTR_INIT_V(buf, len);
+    }
+    e = memchr(buf, 'e', len);
+    mantissa_len = e ? e - buf : len;
+    memmove(buf + mantissa_len + 2, buf + mantissa_len, len - mantissa_len);
+    memcpy(buf + mantissa_len, ".0", 2);
+
+    return LSTR_INIT_V(buf, len + 2);
+}
+
 /* XXX: canonical string version of a scalar. Used for weak comparisons
- * between different types of scalars */
+ * between different types of scalars. A double is formatted as the packer
+ * writes it, with a '.': it is never equal to an integer, and it is equal to
+ * a string only if the string is that text. */
 static lstr_t t_yaml_scalar_to_string(const yaml_scalar_t *nonnull scalar)
 {
     switch (scalar->type) {
@@ -413,7 +439,9 @@ static lstr_t t_yaml_scalar_to_string(const yaml_scalar_t *nonnull scalar)
         } else if (isnan(scalar->d)) {
             return LSTR(".NaN");
         } else {
-            return t_lstr_fmt("%.17g", scalar->d);
+            char buf[YAML_DOUBLE_LEN];
+
+            return t_lstr_dup(yaml_format_double(scalar->d, buf));
         }
     } break;
 
@@ -6351,7 +6379,10 @@ static int yaml_pack_scalar(
         } else if (isnan(scalar->d)) {
             PUTS(".NaN");
         } else {
-            WRITE(ibuf, sprintf(ibuf, "%.17g", scalar->d));
+            char buf[YAML_DOUBLE_LEN];
+            lstr_t d = yaml_format_double(scalar->d, buf);
+
+            WRITE(d.s, d.len);
         }
     } break;
 
@@ -7674,6 +7705,40 @@ t_yaml_string_with_text(const yaml_data_t *nonnull str)
     return out;
 }
 
+/* Whether the finite double \p dbl and the integer or the string \p other
+ * have the same "%.17g" text, such as "2" for 2.0: both an integer field and
+ * a double field read that text. */
+static bool yaml_data_is_double_text(
+    const yaml_data_t *nonnull dbl, const yaml_data_t *nonnull other
+)
+{
+    t_scope;
+    lstr_t dbl_text;
+
+    if (dbl->type != YAML_DATA_SCALAR ||
+        dbl->scalar.type != YAML_SCALAR_DOUBLE || dbl->tag.s ||
+        !isfinite(dbl->scalar.d) || other->type != YAML_DATA_SCALAR ||
+        other->tag.s)
+    {
+        return false;
+    }
+    dbl_text = t_lstr_fmt("%.17g", dbl->scalar.d);
+    switch (other->scalar.type) {
+    case YAML_SCALAR_INT:
+    case YAML_SCALAR_UINT:
+        return lstr_equal(t_yaml_scalar_to_string(&other->scalar), dbl_text);
+    case YAML_SCALAR_STRING:
+        return lstr_equal(other->scalar.s, dbl_text);
+    case YAML_SCALAR_DOUBLE:
+    case YAML_SCALAR_BOOL:
+    case YAML_SCALAR_BYTES:
+    case YAML_SCALAR_NULL:
+        return false;
+    }
+
+    return false;
+}
+
 /* Whether \p data is the value of \p var. If \p data is the string of the
  * text of that value, it becomes the value of \p var.
  *
@@ -7687,6 +7752,10 @@ t_yaml_string_with_text(const yaml_data_t *nonnull str)
  * that comes first then gives the string of its value, such as "3" for 3.
  * Keep that string written plain too: quoted, the number field cannot read
  * it back.
+ *
+ * In the same way, an integer field and a double field read the double 2.0
+ * written "2": take the integer or the string "2" and the double as one
+ * value, and keep the integer or the string.
  */
 static bool t_yaml_pack_variable_take_value(
     yaml_pack_variable_t *nonnull var, const yaml_data_t *nonnull data
@@ -7702,6 +7771,18 @@ static bool t_yaml_pack_variable_take_value(
         yaml_data_is_string_of_value(value, data))
     {
         var->deduced_value = t_yaml_string_with_text(value);
+        return true;
+    }
+    if (!var->weak_match && yaml_data_is_double_text(value, data)) {
+        var->deduced_value = data->scalar.type == YAML_SCALAR_STRING
+                                 ? t_yaml_string_with_text(data)
+                                 : data;
+        return true;
+    }
+    if (yaml_data_is_double_text(data, value)) {
+        if (value->scalar.type == YAML_SCALAR_STRING) {
+            var->deduced_value = t_yaml_string_with_text(value);
+        }
         return true;
     }
     if (yaml_data_equals(value, data, false)) {
