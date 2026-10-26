@@ -5778,6 +5778,62 @@ Z_GROUP_EXPORT(yaml) {
             "a: \"x\\n\" # comment\n"
         ));
 
+        /* "+" keeps the trailing empty lines, "-" drops the final line
+         * break */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: |+\n"
+            "  x\n"
+            "\n"
+            "b: |-\n"
+            "  y\n"
+            "\n"
+            "c: 1",
+
+            "a: \"x\\n\\n\"\n"
+            "\n"
+            "b: \"y\"\n"
+            "\n"
+            "c: 1"
+        ));
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[0].data.scalar.s, LSTR("x\n\n")
+        );
+        Z_ASSERT_LSTREQUAL(data.obj->fields.tab[1].data.scalar.s, LSTR("y"));
+
+        /* with no content line, "+" still keeps the empty lines, as in
+         * example 8.6 of the YAML 1.2 spec */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "strip: |-\n"
+            "\n"
+            "clip: |\n"
+            "\n"
+            "keep: |+\n"
+            "\n"
+            "z: 1",
+
+            "strip: \"\"\n"
+            "\n"
+            "clip: \"\"\n"
+            "\n"
+            "keep: \"\\n\"\n"
+            "\n"
+            "z: 1"
+        ));
+        Z_ASSERT_LSTREQUAL(data.obj->fields.tab[0].data.scalar.s, LSTR(""));
+        Z_ASSERT_LSTREQUAL(data.obj->fields.tab[1].data.scalar.s, LSTR(""));
+        Z_ASSERT_LSTREQUAL(data.obj->fields.tab[2].data.scalar.s, LSTR("\n"));
+
+        /* blanks at the end of the stream, with no line break, are not an
+         * empty line */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "a: |+\n  x\n  ", "a: \"x\\n\""
+        ));
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[0].data.scalar.s, LSTR("x\n")
+        );
+
         /* the empty lines before the first line are kept */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
             &data, NULL, NULL, 0,

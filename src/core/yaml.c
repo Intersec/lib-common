@@ -3058,10 +3058,35 @@ t_yaml_env_parse_scalar(yaml_parse_t *env, bool in_flow, yaml_data_t *out)
 
 /* {{{ Block scalar */
 
-static int yaml_env_parse_block_scalar_header(yaml_parse_t *nonnull env)
+typedef enum yaml_chomping_t {
+    /* Keep the final line break, and drop the trailing empty lines. */
+    YAML_CHOMPING_CLIP,
+    /* Drop the final line break and the trailing empty lines. */
+    YAML_CHOMPING_STRIP,
+    /* Keep the final line break and the trailing empty lines. */
+    YAML_CHOMPING_KEEP,
+} yaml_chomping_t;
+
+/* Header of a block scalar: '|', then an optional chomping indicator. */
+typedef struct yaml_block_scalar_header_t {
+    yaml_chomping_t chomping;
+} yaml_block_scalar_header_t;
+
+static int yaml_env_parse_block_scalar_header(
+    yaml_parse_t *nonnull env, yaml_block_scalar_header_t *nonnull header
+)
 {
+    p_clear(header, 1);
     assert(ps_peekc(env->ps) == '|');
     __ps_skip(&env->ps, 1);
+
+    if (ps_peekc(env->ps) == '-') {
+        header->chomping = YAML_CHOMPING_STRIP;
+        yaml_env_skipc(env);
+    } else if (ps_peekc(env->ps) == '+') {
+        header->chomping = YAML_CHOMPING_KEEP;
+        yaml_env_skipc(env);
+    }
 
     /* Only a comment can follow the header on its line. */
     while (ps_peekc(env->ps) == ' ' || ps_peekc(env->ps) == '\t') {
@@ -3094,13 +3119,14 @@ static int yaml_env_parse_block_scalar_header(yaml_parse_t *nonnull env)
  *                        non-empty line with fewer spaces ends the scalar.
  * \param[in] indent  Indentation of the content, or -1 to detect it from
  *                    the first non-empty line.
+ * \param[out] nb_trailing_lines  Number of empty lines after the content.
  * \param[out] only_comments  Whether each content line starts with '#' or
  *                            holds only blanks.
  * \return the number of content lines.
  */
 static int yaml_env_read_block_scalar(
     yaml_parse_t *nonnull env, int min_spaces, int indent, sb_t *nonnull out,
-    bool *nonnull only_comments
+    int *nonnull nb_trailing_lines, bool *nonnull only_comments
 )
 {
     uint32_t line_nb = env->line_number;
@@ -3134,9 +3160,12 @@ static int yaml_env_read_block_scalar(
             nb_spaces++;
         }
         /* A line of spaces is empty, unless it goes past the
-         * indentation: the spaces after it are then content. */
+         * indentation: the spaces after it are then content. Blanks at
+         * the end of the stream, with no line break, are not a line. */
         if (ps_done(&text) && (indent < 0 || nb_spaces <= indent)) {
-            nb_empty_lines++;
+            if (!ps_done(&ps)) {
+                nb_empty_lines++;
+            }
             continue;
         }
         if (indent < 0) {
@@ -3174,6 +3203,7 @@ static int yaml_env_read_block_scalar(
     }
 
     yaml_env_set_pos(env, end);
+    *nb_trailing_lines = nb_empty_lines;
 
     return nb_content_lines;
 }
@@ -3190,21 +3220,26 @@ static int t_yaml_env_parse_block_scalar(
 {
     /* the content is more indented than its parent node */
     int min_spaces = MAX((int)min_indent - 1, 0);
+    yaml_block_scalar_header_t header;
     pstream_t header_line;
     int nb_content_lines;
+    int nb_trailing_lines;
     bool only_comments;
     SB_1k(buf);
 
     yaml_env_start_data(env, YAML_DATA_SCALAR, out);
     header_line = env->ps;
-    RETHROW(yaml_env_parse_block_scalar_header(env));
+    RETHROW(yaml_env_parse_block_scalar_header(env, &header));
     header_line.s_end = env->ps.s;
 
-    nb_content_lines =
-        yaml_env_read_block_scalar(env, min_spaces, -1, &buf, &only_comments);
+    nb_content_lines = yaml_env_read_block_scalar(
+        env, min_spaces, -1, &buf, &nb_trailing_lines, &only_comments
+    );
     yaml_env_end_data(env, out);
     /* the last line break, unless the stream ends with the last line */
-    if (nb_content_lines > 0 && !ps_done(&env->ps)) {
+    if (nb_content_lines > 0 && header.chomping != YAML_CHOMPING_STRIP &&
+        !ps_done(&env->ps))
+    {
         sb_addc(&buf, '\n');
     }
     /* Older versions read the header as a string, the lines that start
@@ -3215,6 +3250,11 @@ static int t_yaml_env_parse_block_scalar(
             env, &out->span,
             "'|' starts a block scalar; before, it was a string"
         );
+    }
+    /* "+" keeps the line breaks of the empty lines at the end, even with
+     * no content line */
+    if (header.chomping == YAML_CHOMPING_KEEP) {
+        sb_addnc(&buf, nb_trailing_lines, '\n');
     }
 
     out->scalar.type = YAML_SCALAR_STRING;
