@@ -4064,12 +4064,34 @@ static int
 yaml_env_parse_anchor_start(yaml_parse_t *nonnull env, lstr_t *nonnull name)
 {
     yaml_span_t span;
+    pstream_t ps;
 
     assert(ps_peekc(env->ps) == '&');
     RETHROW(yaml_env_parse_anchor_name(env, name, &span));
     yaml_env_report_change(
         env, &span, "'&' starts an anchor; before, it was part of a string"
     );
+
+    /* In standard YAML, an anchor before a key on its line names the key,
+     * not the object: refuse it rather than read another meaning. A tag
+     * can come between them: "&x !t k: 1". */
+    ps = env->ps;
+    while (ps_peekc(ps) == ' ' || ps_peekc(ps) == '\t') {
+        __ps_skip(&ps, 1);
+    }
+    if (ps_peekc(ps) == '!') {
+        ps_skip_cspan(&ps, &ctype_isspace);
+        while (ps_peekc(ps) == ' ' || ps_peekc(ps) == '\t') {
+            __ps_skip(&ps, 1);
+        }
+    }
+    if (ps_startswith_yaml_key(ps)) {
+        return yaml_env_set_err_at(
+            env, &span, YAML_ERR_BAD_KEY,
+            "an anchor on a key is not supported, quote the value if it is "
+            "a string"
+        );
+    }
 
     return 0;
 }

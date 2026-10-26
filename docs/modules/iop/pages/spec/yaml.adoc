@@ -17,7 +17,8 @@ compatibility rules] apply).
 * Anchors and aliases: `&name` before a value defines an anchor, and
   `*name` gives a copy of its data. An alias cannot have a tag, as in
   standard YAML. An anchor must come before an include tag:
-  `&a !include:x.yml`. The anchors of a file are not
+  `&a !include:x.yml`. An anchor cannot come before a key on its
+  line: `- &x k: 1` is an error. The anchors of a file are not
   visible in its included files. When writing, the aliases are written
   in full. An unknown alias is an error, and so is a document whose
   aliases copy more than 100,000 nodes, or more than 16 MiB of text (keys,

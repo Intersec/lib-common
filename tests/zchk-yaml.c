@@ -5896,6 +5896,26 @@ Z_GROUP_EXPORT(yaml) {
             "b: [ *x ]\n"
             "     ^^"
         ));
+
+        /* an anchor before a key would name the key, even with a tag
+         * between them */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "- &x k: 1",
+
+            "<string>:1:3: invalid key, an anchor on a key is not supported, "
+            "quote the value if it is a string\n"
+            "- &x k: 1\n"
+            "  ^^"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "- &x !t k: 1",
+
+            "<string>:1:3: invalid key, an anchor on a key is not supported, "
+            "quote the value if it is a string\n"
+            "- &x !t k: 1\n"
+            "  ^^"
+        ));
+
         /* PyYAML writes a shared sequence at the indentation of its key */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
             &data, NULL, NULL, 0,
