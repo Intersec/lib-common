@@ -1183,6 +1183,60 @@ static bool ps_startswith_yaml_seq_prefix(const pstream_t *ps)
     return ps->s[0] == '-' && isspace(ps->s[1]);
 }
 
+/* A line break is "\n", or "\r\n" in a file with Windows line ends. */
+static bool ps_startswith_yaml_line_break(pstream_t ps)
+{
+    return ps_peekc(ps) == '\n' || ps_startswithstr(&ps, "\r\n");
+}
+
+static int ps_skip_yaml_line_break(pstream_t *nonnull ps)
+{
+    if (!ps_startswith_yaml_line_break(*ps)) {
+        return -1;
+    }
+    IGNORE(ps_skipc(ps, '\r'));
+    __ps_skip(ps, 1);
+
+    return 0;
+}
+
+/* ' ' and '\t' */
+static ctype_desc_t const ctype_yaml_blanks_g = {{
+    0x00000200,
+    0x00000001,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+}};
+
+/* ' ' */
+static ctype_desc_t const ctype_yaml_space_g = {{
+    0x00000000,
+    0x00000001,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+}};
+
+/* Skip the YAML blanks: spaces and tabs. */
+static void ps_skip_yaml_blanks(pstream_t *nonnull ps)
+{
+    ps_skip_span(ps, &ctype_yaml_blanks_g);
+}
+
+/* Skip the spaces at the start of a line, and return the column after
+ * them. */
+static uint32_t ps_skip_yaml_indent(pstream_t *nonnull ps)
+{
+    return 1 + ps_skip_span(ps, &ctype_yaml_space_g);
+}
+
 /* r:48-57 r:65-90 r:97-122 s:'-_~<'
  * ie: 0-9a-zA-Z-_~<, the characters of a variable name, and of a key in
  * older versions
@@ -2590,6 +2644,17 @@ static int t_yaml_env_parse_obj(
 /* }}} */
 /* {{{ Scalar */
 
+/* Add the fold of the line breaks between two lines of a multi-line
+ * string: a space, or a line break for each empty line. */
+static void sb_add_line_fold(sb_t *nonnull buf, int nb_empty_lines)
+{
+    if (nb_empty_lines > 0) {
+        sb_addnc(buf, nb_empty_lines, '\n');
+    } else {
+        sb_addc(buf, ' ');
+    }
+}
+
 static pstream_t
 yaml_env_get_scalar_ps(yaml_parse_t *nonnull env, bool in_flow)
 {
@@ -3105,18 +3170,13 @@ static int yaml_env_parse_block_scalar_header(
     }
 
     /* Only a comment can follow the header on its line. */
-    while (ps_peekc(env->ps) == ' ' || ps_peekc(env->ps) == '\t') {
-        yaml_env_skipc(env);
-    }
+    ps_skip_yaml_blanks(&env->ps);
     if (ps_peekc(env->ps) == '#' && isspace(env->ps.s[-1])) {
         while (!ps_done(&env->ps) && ps_peekc(env->ps) != '\n') {
             yaml_env_skipc(env);
         }
     }
-    if (ps_startswithstr(&env->ps, "\r\n")) {
-        yaml_env_skipc(env);
-    }
-    if (!ps_done(&env->ps) && ps_peekc(env->ps) != '\n') {
+    if (!ps_done(&env->ps) && !ps_startswith_yaml_line_break(env->ps)) {
         return yaml_env_set_err(
             env, YAML_ERR_WRONG_DATA,
             "invalid block scalar header, quote the value if it is a string"
@@ -3157,12 +3217,12 @@ static int yaml_env_read_block_scalar(
     pstream_t ps = env->ps;
 
     *only_comments = true;
-    while (ps_skipc(&ps, '\n') >= 0) {
+    while (ps_skip_yaml_line_break(&ps) >= 0) {
         const char *line_start = ps.s;
         pstream_t line;
         pstream_t text;
         pstream_t rest;
-        int nb_spaces = 0;
+        int nb_spaces;
         bool is_text;
 
         if (ps_get_ps_chr(&ps, '\n', &line) < 0) {
@@ -3178,9 +3238,7 @@ static int yaml_env_read_block_scalar(
         IGNORE(ps_shrinkc(&line, '\r'));
 
         text = line;
-        while (ps_skipc(&text, ' ') >= 0) {
-            nb_spaces++;
-        }
+        nb_spaces = ps_skip_yaml_indent(&text) - 1;
         /* A line of spaces is empty, unless it goes past the
          * indentation: the spaces after it are then content. Blanks at
          * the end of the stream, with no line break, are not a line. */
@@ -3202,25 +3260,23 @@ static int yaml_env_read_block_scalar(
         /* Older versions read a line of blanks as an empty line, and a line
          * that starts with '#' as a comment. */
         rest = text;
-        while (ps_skipc(&rest, ' ') >= 0 || ps_skipc(&rest, '\t') >= 0) {
-        }
+        ps_skip_yaml_blanks(&rest);
         if (!ps_done(&rest) && ps_peekc(rest) != '#') {
             *only_comments = false;
         }
 
         __ps_skip(&line, indent);
         is_text = ps_peekc(line) != ' ' && ps_peekc(line) != '\t';
-        /* The empty lines before the first line only add their breaks. */
-        if (nb_content_lines > 0) {
-            if (folded && prev_is_text && is_text) {
-                if (nb_empty_lines == 0) {
-                    sb_addc(out, ' ');
-                }
-            } else {
+        if (folded && prev_is_text && is_text) {
+            sb_add_line_fold(out, nb_empty_lines);
+        } else {
+            /* The empty lines before the first line only add their
+             * breaks. */
+            if (nb_content_lines > 0) {
                 sb_addc(out, '\n');
             }
+            sb_addnc(out, nb_empty_lines, '\n');
         }
-        sb_addnc(out, nb_empty_lines, '\n');
         sb_add_ps(out, line);
         nb_empty_lines = 0;
         prev_is_text = is_text;
@@ -4345,14 +4401,10 @@ yaml_env_parse_anchor_start(yaml_parse_t *nonnull env, lstr_t *nonnull name)
      * not the object: refuse it rather than read another meaning. A tag
      * can come between them: "&x !t k: 1". */
     ps = env->ps;
-    while (ps_peekc(ps) == ' ' || ps_peekc(ps) == '\t') {
-        __ps_skip(&ps, 1);
-    }
+    ps_skip_yaml_blanks(&ps);
     if (ps_peekc(ps) == '!') {
         ps_skip_cspan(&ps, &ctype_isspace);
-        while (ps_peekc(ps) == ' ' || ps_peekc(ps) == '\t') {
-            __ps_skip(&ps, 1);
-        }
+        ps_skip_yaml_blanks(&ps);
     }
     if (ps_startswith_yaml_key(ps)) {
         return yaml_env_set_err_at(
