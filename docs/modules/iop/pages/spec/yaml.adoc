@@ -181,6 +181,35 @@ empty sub-structs and optional class names; empty collections are
 written `{}` / `[]`; `bytes` are written `!bin <base64>`; indentation
 is two spaces.
 
+With the packing flag `YAML_PACK_STANDARD`, the output is standard
+YAML that YAML 1.1 readers (PyYAML, the Go libraries of Kubernetes) and
+YAML 1.2 readers read as the parser does.
+
+The include tags stay when the packer writes the included files, or
+with `YAML_PACK_NO_SUBFILES`. Other readers do not resolve them, and
+PyYAML rejects them. Otherwise, as `t_yaml_pack_sb()` does by default,
+the packer writes the included data inline.
+
+With presentation data, the variables and the merge keys of the parsed
+document stay too, except a merge key whose sources set the same key:
+the packer writes the merged object. If the presentation data was set
+with `t_yaml_pack_env_set_presentation()`, the keys of these sources
+then lose their comments, and the packer writes the data of their
+includes and variables.
+
+An include override that replaces a scalar with a tagged null, such as
+`!X ~`, has no standard form: the packer writes `{ _class: X }`, and the
+parser refuses an object that overrides a scalar.
+
+The packer writes the other constructs this way:
+
+* a class is written as a `_class` key, not as a tag;
+* `bytes` are written as a Base64 string, without a tag, as in IOP
+  JSON: the type of the IOP field gives the meaning of the string. The
+  Go libraries decode `!!binary` to a string of raw bytes. A tool that
+  converts their output to JSON, or writes it again, gets text with no
+  Base64, and loses the bytes that are not valid UTF-8.
+
 == Includes
 
 [source,yaml]

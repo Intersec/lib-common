@@ -7292,6 +7292,130 @@ Z_GROUP_EXPORT(yaml) {
         }
     } Z_TEST_END;
 
+    Z_TEST(pack_standard) {
+        t_scope;
+        yaml__document_presentation__t empty_pres;
+        yaml__document_presentation__t pres;
+        yaml_data_t data;
+        yaml_parse_t *env;
+        yaml_pack_env_t *pack_env;
+        SB_1k(pack);
+        SB_1k(err);
+
+        iop_init(yaml__document_presentation, &empty_pres);
+
+        /* The parser applies the sources of a merge key last-wins, YAML 1.1
+         * readers first-wins: when two sources set the same key, the
+         * merged object is written. */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a:\n"
+            "  <<: [ { k: 1, l: 1 }, k: 2 ]\n"
+            "  m: 3\n"
+            "b:\n"
+            "  <<: [ k: 1, l: 2 ]\n"
+            "  k: 3",
+            NULL
+        ));
+        Z_HELPER_RUN(z_yaml_test_pack(
+            &data, NULL, YAML_PACK_STANDARD,
+            "a:\n"
+            "  k: 2\n"
+            "  l: 1\n"
+            "  m: 3\n"
+            "b:\n"
+            "  <<: [ k: 1, l: 2 ]\n"
+            "  k: 3"
+        ));
+
+        /* With the presentation data of t_yaml_pack_env_set_presentation(),
+         * the keys after the merge key keep their presentation in the
+         * merged object. */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, &pres, NULL, 0,
+            "a:\n"
+            "  <<: [ { k: 1, l: 1 }, k: 2 ]\n"
+            "  # m\n"
+            "  m: 3 # three\n",
+            NULL
+        ));
+        Z_HELPER_RUN(z_yaml_test_pack(
+            &data, &pres, YAML_PACK_STANDARD,
+            "a:\n"
+            "  k: 2\n"
+            "  l: 1\n"
+            "  # m\n"
+            "  m: 3 # three\n"
+        ));
+
+        /* Without its tag, binary data stays in a flow collection. */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "a: [ 1, 2 ]", NULL
+        ));
+        yaml_data_set_bytes(
+            &data.obj->fields.tab[0].data.seq->datas.tab[1], LSTR("blob")
+        );
+        Z_HELPER_RUN(z_yaml_test_pack(
+            &data, NULL, YAML_PACK_STANDARD, "a: [ 1, YmxvYg== ]"
+        ));
+
+        /* the IOP unpacker refuses both a class tag and a "_class" key */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "!pkg.Cls\n_class: pkg.Cls", NULL
+        ));
+        pack_env = t_yaml_pack_env_new();
+        yaml_pack_env_set_flags(pack_env, YAML_PACK_STANDARD);
+        Z_ASSERT_NEG(t_yaml_pack_sb(pack_env, &data, &pack, &err));
+        Z_ASSERT_STREQUAL(
+            err.data, "the type cannot be given by both the tag `!pkg.Cls` "
+                      "and a `_class` key"
+        );
+
+        /* An override replaces a null, but merges into an object: a tagged
+         * null that an override replaces stays a null, not an object. */
+        Z_HELPER_RUN(z_write_yaml_file("tagged_null.yml", "b: !pkg.Empty"));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, &env, 0,
+            "r: !include:tagged_null.yml\n"
+            "  b: 5",
+
+            "r:\n"
+            "  b: 5"
+        ));
+        Z_HELPER_RUN(z_pack_yaml_file(
+            "std_null/root.yml", &data, NULL, YAML_PACK_STANDARD
+        ));
+        Z_HELPER_RUN(z_check_file("std_null/tagged_null.yml", "b:\n"));
+        yaml_parse_delete(&env);
+
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "!pkg.Cls\n"
+            "g: !bin aGVsbG8=\n"
+            "j: !pkg.Sub\n"
+            "  k: 1\n"
+            "l: !pkg.Empty",
+
+            "!pkg.Cls\n"
+            "g: !bin aGVsbG8=\n"
+            "j: !pkg.Sub\n"
+            "  k: 1\n"
+            "l: !pkg.Empty"
+        ));
+
+        /* the class tags are "_class" keys */
+        Z_HELPER_RUN(z_yaml_test_pack(
+            &data, &empty_pres, YAML_PACK_STANDARD,
+            "_class: pkg.Cls\n"
+            "g: aGVsbG8=\n"
+            "j:\n"
+            "  _class: pkg.Sub\n"
+            "  k: 1\n"
+            "l:\n"
+            "  _class: pkg.Empty"
+        ));
+    } Z_TEST_END;
+
     Z_TEST(report_changes) {
         t_scope;
 

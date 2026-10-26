@@ -385,6 +385,38 @@ typedef enum yaml_pack_flags_t {
      * unbound variables.
      */
     YAML_PACK_ALLOW_UNBOUND_VARIABLES = 1 << 1,
+
+    /** Write a document that standard YAML readers read as the parser does.
+     *
+     * The output targets YAML 1.1 readers, such as PyYAML and the Go
+     * libraries of Kubernetes, and YAML 1.2 readers:
+     *
+     *  * a class tag is written as a "_class" key, as in IOP JSON. The
+     *    packer takes each tag of an object as a class tag: the tag of a
+     *    struct or a union gives a "_class" key that the IOP unpacker
+     *    refuses. The IOP packer writes a tag on a class only;
+     *  * binary data is written as a Base64 string with no tag, as in IOP
+     *    JSON: the type of the IOP field gives its meaning. The Go
+     *    libraries decode "!!binary" to raw bytes, so a tool that writes
+     *    their output again loses the Base64. To pack a document that has
+     *    raw includes into string fields, pack its IOP value, not its
+     *    parsed AST.
+     *
+     * The include tags are kept when the packer writes the included files,
+     * or with YAML_PACK_NO_SUBFILES. Other readers do not resolve them, and
+     * PyYAML rejects them. Otherwise, as t_yaml_pack_sb() does by default,
+     * the packer writes the included data inline.
+     *
+     * With presentation data, the variables and the merge keys of the
+     * parsed document are kept too: other readers take a variable as a
+     * string. They apply the sources of a merge key first-wins, and the
+     * parser last-wins. If two sources set the same key, the packer writes
+     * the merged object. With the presentation data of
+     * t_yaml_pack_env_set_presentation(), the keys of these sources then
+     * lose their comments, and the packer writes the data of their
+     * includes and variables.
+     */
+    YAML_PACK_STANDARD = 1 << 2,
 } yaml_pack_flags_t;
 
 /** Set YAML packing flags.

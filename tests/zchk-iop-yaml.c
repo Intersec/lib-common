@@ -1437,6 +1437,54 @@ Z_GROUP_EXPORT(iop_yaml) {
 #undef TST
     } Z_TEST_END;
     /* }}} */
+    Z_TEST(pack_standard) { /* {{{ */
+        t_scope;
+        iop_env_ctx_scope(iop_env, iop_env_ctx);
+        const iop_struct_t *st = &tstiop__my_struct_a_opt__s;
+        pstream_t ps;
+        void *value = NULL;
+        void *res = NULL;
+        yaml_data_t data;
+        yaml_pack_env_t *pack_env;
+        SB_1k(out);
+        SB_1k(err);
+
+        /* The IOP unpacker reads the standard output back to the same
+         * value: a "_class" key, and a Base64 string in a bytes field. */
+        ps = ps_initstr(
+            "i: !bin YmxvYg==\n"
+            "cls2: !tstiop.MyClass3\n"
+            "  int1: 1\n"
+            "  int2: 2\n"
+            "  int3: 3\n"
+            "  bool1: true"
+        );
+        Z_ASSERT_N(
+            t_iop_yunpack_ptr_ps(iop_env_ctx, &ps, st, &value, 0, NULL, &err),
+            "%pL", &err
+        );
+        t_iop_to_yaml_data(st, value, &data);
+        pack_env = t_yaml_pack_env_new();
+        yaml_pack_env_set_flags(pack_env, YAML_PACK_STANDARD);
+        Z_ASSERT_N(t_yaml_pack_sb(pack_env, &data, &out, &err), "%pL", &err);
+        Z_ASSERT_STREQUAL(
+            out.data, "i: YmxvYg==\n"
+                      "cls2:\n"
+                      "  _class: tstiop.MyClass3\n"
+                      "  int1: 1\n"
+                      "  int2: 2\n"
+                      "  int3: 3\n"
+                      "  bool1: true"
+        );
+
+        ps = ps_initsb(&out);
+        Z_ASSERT_N(
+            t_iop_yunpack_ptr_ps(iop_env_ctx, &ps, st, &res, 0, NULL, &err),
+            "%pL", &err
+        );
+        Z_ASSERT_IOPEQUAL_DESC(st, value, res);
+    } Z_TEST_END;
+    /* }}} */
     Z_TEST(report_changes) { /* {{{ */
         t_scope;
         iop_env_ctx_scope(iop_env, iop_env_ctx);

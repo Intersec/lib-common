@@ -6602,6 +6602,46 @@ static void t_yaml_build_obj_with_merge_keys(
     t_merge_elems_to_data(&objs, has_only_merge_key, out);
 }
 
+/* Whether the packer writes the merge key that the presentation data
+ * records. The parser applies the sources of a merge key last-wins, but
+ * YAML 1.1 readers first-wins: in standard mode, if two sources set the
+ * same key, write the merged object. Both apply the keys after the merge
+ * key last. */
+static bool yaml_pack_keeps_merge_key(
+    const yaml_pack_env_t *nonnull env,
+    const yaml__presentation_node__t *nullable pres
+)
+{
+    t_scope;
+    const yaml__presentation_merge_key__t *merge_key;
+    int nb_sources;
+    qh_t(lstr) keys;
+
+    if (!pres || !pres->merge_key) {
+        return false;
+    }
+    if (!(env->flags & YAML_PACK_STANDARD)) {
+        return true;
+    }
+
+    merge_key = pres->merge_key;
+    nb_sources = merge_key->elements.len;
+    /* the last element holds the keys after the merge key */
+    if (!merge_key->has_only_merge_key) {
+        nb_sources--;
+    }
+    t_qh_init(lstr, &keys, 0);
+    for (int i = 0; i < nb_sources; i++) {
+        tab_for_each_ptr(elem_key, &merge_key->elements.tab[i].keys) {
+            if (qh_add(lstr, &keys, &elem_key->key) < 0) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
 static int t_yaml_pack_obj(
     yaml_pack_env_t *nonnull env, const yaml_obj_t *nonnull obj,
     const yaml__presentation_node__t *nullable pres
@@ -6611,11 +6651,24 @@ static int t_yaml_pack_obj(
 
     if (obj->fields.len == 0) {
         goto empty;
-    } else if (unlikely(pres && pres->merge_key)) {
+    } else if (unlikely(yaml_pack_keeps_merge_key(env, pres))) {
         yaml_data_t data;
 
         t_yaml_build_obj_with_merge_keys(obj, pres->merge_key, &data);
 
+        res += RETHROW(t_yaml_pack_data_with_doc_pres(
+            env, &data, pres->merge_key->presentation
+        ));
+    } else if (unlikely(env->pres && pres && pres->merge_key)) {
+        yaml_data_t data;
+
+        /* Standard mode writes the merged object: see
+         * yaml_pack_keeps_merge_key(). The presentation of its content is
+         * under its merge key. The keys after the merge key keep theirs,
+         * since their paths do not change, but the keys of the sources lose
+         * theirs. */
+        t_yaml_data_new_obj(&data, obj->fields.len);
+        qv_extend_tab(&data.obj->fields, &obj->fields);
         res += RETHROW(t_yaml_pack_data_with_doc_pres(
             env, &data, pres->merge_key->presentation
         ));
@@ -6775,7 +6828,9 @@ yaml_env_path_contains_overrides(const yaml_pack_env_t *nonnull env)
     return false;
 }
 
-static bool yaml_data_contains_tags(const yaml_data_t *nonnull data)
+static bool yaml_data_contains_tags(
+    const yaml_pack_env_t *nonnull env, const yaml_data_t *nonnull data
+)
 {
     if (data->tag.s) {
         return true;
@@ -6783,18 +6838,20 @@ static bool yaml_data_contains_tags(const yaml_data_t *nonnull data)
 
     switch (data->type) {
     case YAML_DATA_SCALAR:
-        /* The packer writes binary data with the "!bin" tag. */
-        return data->scalar.type == YAML_SCALAR_BYTES;
+        /* The packer writes binary data with the "!bin" tag, except in
+         * standard mode. */
+        return data->scalar.type == YAML_SCALAR_BYTES &&
+               !(env->flags & YAML_PACK_STANDARD);
     case YAML_DATA_SEQ:
         tab_for_each_ptr(elem, &data->seq->datas) {
-            if (yaml_data_contains_tags(elem)) {
+            if (yaml_data_contains_tags(env, elem)) {
                 return true;
             }
         }
         break;
     case YAML_DATA_OBJ:
         tab_for_each_ptr(kd, &data->obj->fields) {
-            if (yaml_data_contains_tags(&kd->data)) {
+            if (yaml_data_contains_tags(env, &kd->data)) {
                 return true;
             }
         }
@@ -6830,7 +6887,7 @@ static bool yaml_env_data_can_use_flow_mode(
      * usually very small, and in the worst case, the whole data is in flow
      * mode, so we only go through the data twice.
      */
-    if (yaml_data_contains_tags(data)) {
+    if (yaml_data_contains_tags(env, data)) {
         return false;
     }
 
@@ -7858,6 +7915,53 @@ static int t_deduce_variable_values(
 /* }}} */
 /* {{{ Pack data */
 
+/* Replace the class tag of an object with a "_class" key, as in IOP JSON.
+ *
+ * A tagged null, an instance of the class with no field, becomes an object
+ * with only the "_class" key. Any other data keeps its tag. An object that
+ * already has a "_class" key is an error, as in the IOP unpacker.
+ */
+static const yaml_data_t *nullable t_yaml_data_with_class_field(
+    yaml_pack_env_t *nonnull env, const yaml_data_t *nonnull data
+)
+{
+    yaml_data_t *out;
+    yaml_data_t class_name;
+
+    if (data->type != YAML_DATA_OBJ &&
+        (data->type != YAML_DATA_SCALAR ||
+         data->scalar.type != YAML_SCALAR_NULL))
+    {
+        return data;
+    }
+    if (data->type == YAML_DATA_OBJ) {
+        tab_for_each_ptr(kd, &data->obj->fields) {
+            if (lstr_equal(kd->key, LSTR("_class"))) {
+                sb_setf(
+                    &env->err,
+                    "the type cannot be given by both the tag `!%pL` and a "
+                    "`_class` key",
+                    &data->tag
+                );
+                return NULL;
+            }
+        }
+    }
+
+    out = t_new(yaml_data_t, 1);
+    t_yaml_data_new_obj(
+        out, data->type == YAML_DATA_OBJ ? data->obj->fields.len + 1 : 1
+    );
+    yaml_data_set_string(&class_name, data->tag);
+    yaml_obj_add_field(out, LSTR("_class"), class_name);
+    if (data->type == YAML_DATA_OBJ) {
+        qv_extend_tab(&out->obj->fields, &data->obj->fields);
+    }
+    out->presentation = data->presentation;
+
+    return out;
+}
+
 static int t_yaml_pack_data(
     yaml_pack_env_t *nonnull env, const yaml_data_t *nonnull data
 )
@@ -7865,6 +7969,7 @@ static int t_yaml_pack_data(
     const yaml__presentation_node__t *node;
     const yaml__presentation_node__t *inline_node;
     yaml_pack_override_node_t *override = NULL;
+    bool is_overridden = false;
     int res = 0;
 
     if (env->pres) {
@@ -7883,6 +7988,7 @@ static int t_yaml_pack_data(
             );
             SWAP(const yaml_data_t *, data, override->data);
             override->found = true;
+            is_overridden = true;
         }
         yaml_pack_env_pop_path(env, path_len);
     } else {
@@ -7922,13 +8028,39 @@ static int t_yaml_pack_data(
         }
     }
 
+    if (env->flags & YAML_PACK_STANDARD && data->tag.s &&
+        get_tag_type(data->tag) == YAML_TAG_TYPE_NONE)
+    {
+        if (is_overridden && data->type == YAML_DATA_SCALAR &&
+            data->scalar.type == YAML_SCALAR_NULL)
+        {
+            yaml_data_t *null = t_new(yaml_data_t, 1);
+
+            /* An override replaces a null, but merges into an object: the
+             * null that it replaced stays an untagged null. Its tag has no
+             * effect on the value. */
+            *null = *data;
+            null->tag = LSTR_NULL_V;
+            data = null;
+        } else {
+            data = t_yaml_data_with_class_field(env, data);
+            THROW_ERR_UNLESS(data);
+        }
+    }
+
     if (unlikely(
             data->type == YAML_DATA_SCALAR &&
             data->scalar.type == YAML_SCALAR_BYTES
         ))
     {
-        /* TODO: a bytes scalar should not have a set tag, to check */
-        res += yaml_pack_tag(env, LSTR("bin"));
+        /* In standard mode, binary data is written as a Base64 string with
+         * no tag, as in IOP JSON: the type of the IOP field gives its
+         * meaning. The Go libraries decode "!!binary" to raw bytes, so a
+         * tool that writes their output again loses the Base64.
+         * TODO: a bytes scalar should not have a set tag, to check */
+        if (!(env->flags & YAML_PACK_STANDARD)) {
+            res += yaml_pack_tag(env, LSTR("bin"));
+        }
     } else {
         res += yaml_pack_tag(env, data->tag);
     }
