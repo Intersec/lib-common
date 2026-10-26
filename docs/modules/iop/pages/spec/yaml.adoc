@@ -19,7 +19,9 @@ compatibility rules] apply).
   standard YAML. An anchor must come before an include tag:
   `&a !include:x.yml`. The anchors of a file are not
   visible in its included files. When writing, the aliases are written
-  in full. An unknown alias is an error.
+  in full. An unknown alias is an error, and so is a document whose
+  aliases copy more than 100,000 nodes, or more than 16 MiB of text (keys,
+  tags and scalars), in all, the included files included.
 * Comments: `#` to end of line. In a plain scalar, a `#` starts a
   comment only after a space: `a#b` is a value.
 * Indentation is significant; *tab characters in indentation are

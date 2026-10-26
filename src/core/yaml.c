@@ -640,6 +640,11 @@ typedef struct yaml_parse_t {
     /* The data that an anchor names, while its properties are parsed: it
      * cannot have a second anchor, or be an alias. */
     const yaml_data_t *nullable anchored_data;
+
+    /* Number of nodes, and of bytes of text, that the aliases of the
+     * document copied. */
+    int64_t nb_alias_nodes;
+    int64_t nb_alias_bytes;
 } yaml_parse_t;
 
 /* }}} */
@@ -1870,12 +1875,18 @@ static int t_yaml_env_do_include(
          */
         data->span = subfile->included->data.span;
     } else {
+        /* the aliases of the included files count in the bound of the
+         * document */
+        subfile->nb_alias_nodes = env->nb_alias_nodes;
+        subfile->nb_alias_bytes = env->nb_alias_bytes;
         if (t_yaml_parse(subfile, data, &err) < 0) {
             /* no call to yaml_env_set_err, because the generated error
              * message will already have all the including details. */
             env->err = subfile->err;
             return -1;
         }
+        env->nb_alias_nodes = subfile->nb_alias_nodes;
+        env->nb_alias_bytes = subfile->nb_alias_bytes;
     }
 
     *unbounded_vars = subfile->unbounded_vars;
@@ -3645,6 +3656,51 @@ t_yaml_data_dup_ast(const yaml_data_t *nonnull src, yaml_data_t *nonnull dst)
     }
 }
 
+/* Add the number of nodes of a data to nb_nodes, and the bytes of its text
+ * to nb_bytes: its keys, its tags, its strings, and the text of its other
+ * scalars. */
+static void yaml_data_add_size(
+    const yaml_data_t *nonnull data, int64_t *nonnull nb_nodes,
+    int64_t *nonnull nb_bytes
+)
+{
+    (*nb_nodes)++;
+    *nb_bytes += data->tag.len;
+    switch (data->type) {
+    case YAML_DATA_SCALAR:
+        if (data->scalar.type == YAML_SCALAR_STRING ||
+            data->scalar.type == YAML_SCALAR_BYTES)
+        {
+            *nb_bytes += data->scalar.s.len;
+        } else {
+            /* the users of the AST can copy the text of a number */
+            *nb_bytes += data->scalar.text.len;
+        }
+        break;
+    case YAML_DATA_SEQ:
+        tab_for_each_ptr(elem, &data->seq->datas) {
+            yaml_data_add_size(elem, nb_nodes, nb_bytes);
+        }
+        break;
+    case YAML_DATA_OBJ:
+        tab_for_each_ptr(kd, &data->obj->fields) {
+            *nb_bytes += kd->key.len;
+            yaml_data_add_size(&kd->data, nb_nodes, nb_bytes);
+        }
+        break;
+    }
+}
+
+/* An anchor can hold aliases, so nested aliases grow exponentially: a
+ * document of a few lines could fill the memory ("billion laughs"). Bound
+ * the number of nodes that the aliases of a document copy.
+ *
+ * A copy shares the text of the anchored data, but the users of the AST
+ * copy it: the IOP unpacker and the packer. Bound these bytes too, else one
+ * long string, number or tag with many aliases does the same. */
+#define YAML_ALIAS_MAX_NODES 100000
+#define YAML_ALIAS_MAX_BYTES (16 << 20)
+
 /* Parse an alias, "*name": it gives a copy of the data of the anchor
  * "&name". */
 static int
@@ -3686,6 +3742,26 @@ t_yaml_env_parse_alias(yaml_parse_t *nonnull env, yaml_data_t *nonnull out)
     yaml_env_report_change(
         env, &span, "'*' starts an alias; before, it was part of a string"
     );
+
+    yaml_data_add_size(anchor, &env->nb_alias_nodes, &env->nb_alias_bytes);
+    if (env->nb_alias_nodes > YAML_ALIAS_MAX_NODES) {
+        return yaml_env_set_err_at(
+            env, &span, YAML_ERR_INVALID_ALIAS,
+            t_fmt(
+                "the aliases of the document copy more than %'d nodes",
+                YAML_ALIAS_MAX_NODES
+            )
+        );
+    }
+    if (env->nb_alias_bytes > YAML_ALIAS_MAX_BYTES) {
+        return yaml_env_set_err_at(
+            env, &span, YAML_ERR_INVALID_ALIAS,
+            t_fmt(
+                "the aliases of the document copy more than %'d MiB of text",
+                YAML_ALIAS_MAX_BYTES >> 20
+            )
+        );
+    }
 
     t_yaml_data_dup_ast(anchor, &alias);
     yaml_env_end_data(env, out);

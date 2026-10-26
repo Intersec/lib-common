@@ -5910,6 +5910,80 @@ Z_GROUP_EXPORT(yaml) {
             "a: *x\n"
             "   ^^"
         ));
+        /* nested aliases cannot fill the memory */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "a: &a [x, x, x, x, x, x, x, x, x, x]\n"
+            "b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\n"
+            "c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]\n"
+            "d: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]\n"
+            "e: &e [*d, *d, *d, *d, *d, *d, *d, *d, *d, *d]",
+
+            "<string>:5:36: invalid alias, the aliases of the document copy "
+            "more than 100,000 nodes\n"
+            "e: &e [*d, *d, *d, *d, *d, *d, *d, *d, *d, *d]\n"
+            "                                   ^^"
+        ));
+        /* nor can a long string, number or tag with many aliases: the
+         * users of the AST copy their text */
+        for (int value = 0; value < 3; value++) {
+            t_SB_1k(doc);
+
+            sb_adds(&doc, "a: &a ");
+            switch (value) {
+            case 0:
+                sb_addnc(&doc, 1024, 'x');
+                break;
+            case 1:
+                sb_adds(&doc, "1.");
+                sb_addnc(&doc, 1022, '0');
+                break;
+            default:
+                sb_addc(&doc, '!');
+                sb_addnc(&doc, 1023, 't');
+                sb_adds(&doc, " x");
+                break;
+            }
+            sb_adds(&doc, "\nb: &b [ *a");
+            for (int i = 1; i < 64; i++) {
+                sb_adds(&doc, ", *a");
+            }
+            sb_adds(&doc, " ]\nc: &c [ *b");
+            for (int i = 1; i < 64; i++) {
+                sb_adds(&doc, ", *b");
+            }
+            sb_adds(&doc, " ]\nd: [ *c, *c, *c ]");
+            Z_HELPER_RUN(z_yaml_test_parse_fail(
+                0, doc.data,
+
+                "<string>:4:14: invalid alias, the aliases of the document "
+                "copy more than 16 MiB of text\n"
+                "d: [ *c, *c, *c ]\n"
+                "             ^^"
+            ));
+        }
+        /* the aliases of the included files count in the same bound: each
+         * include of this file copies about 57,000 nodes */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "aliases.yml", "a: &a [x, x, x, x, x, x, x, x, x, x]\n"
+                           "b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\n"
+                           "c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]\n"
+                           "d: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]\n"
+                           "e: [*d, *d, *d, *d]"
+        ));
+        Z_HELPER_RUN(z_yaml_test_file_parse_fail(
+            "- !include:aliases.yml\n"
+            "- !include:aliases.yml",
+
+            "input.yml:2:3: error in included file\n"
+            "- !include:aliases.yml\n"
+            "  ^ starting here\n"
+            "aliases.yml:5:13: invalid alias, the aliases of the document "
+            "copy more than 100,000 nodes\n"
+            "e: [*d, *d, *d, *d]\n"
+            "            ^^"
+        ));
+
         Z_HELPER_RUN(z_yaml_test_parse_fail(
             0, "a: & b",
 
