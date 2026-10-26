@@ -290,6 +290,19 @@ int yaml_parse_print_changes(
     const yaml_parse_t *nonnull self, sb_t *nonnull out
 );
 
+/** Report a construct that older versions of the parser read differently.
+ *
+ * For the users of the AST that give it a meaning, such as the IOP
+ * unpacker. Nothing is reported unless the document was parsed with the
+ * flag YAML_PARSE_REPORT_CHANGES.
+ *
+ * \param[in] msg  How the meaning changed. It must live until
+ *                 yaml_parse_print_changes() is called.
+ */
+void yaml_span_report_change(
+    const yaml_span_t *nonnull span, const char *nonnull msg
+);
+
 /** Pretty print an error message related to a parsed span.
  *
  * The generated error message will look like this:

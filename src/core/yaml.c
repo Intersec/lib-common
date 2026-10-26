@@ -634,7 +634,8 @@ typedef struct yaml_parse_t {
     /* Constructs that older versions of the parser read differently.
      *
      * Shared with the included files. NULL unless the flag
-     * YAML_PARSE_REPORT_CHANGES is set.
+     * YAML_PARSE_REPORT_CHANGES is set. It is on the heap, so that a
+     * report of the IOP unpacker from a nested t_frame can grow it.
      */
     qv_t(yaml_change) *nullable changes;
 
@@ -950,16 +951,6 @@ static int yaml_env_set_err(
     yaml_span_init(&span, env, start, end);
 
     return yaml_env_set_err_at(env, &span, type, msg);
-}
-
-static void yaml_env_report_change(
-    yaml_parse_t *nonnull env, const yaml_span_t *nonnull span,
-    const char *nonnull msg
-)
-{
-    if (env->changes) {
-        qv_append(env->changes, ((yaml_change_t){.span = *span, .msg = msg}));
-    }
 }
 
 /* }}} */
@@ -1470,7 +1461,7 @@ static void yaml_env_report_key_change(yaml_parse_t *nonnull env)
         .s = ps.s,
     };
     yaml_span_init(&span, env, start, end);
-    yaml_env_report_change(env, &span, msg);
+    yaml_span_report_change(&span, msg);
 }
 
 /* }}} */
@@ -3196,7 +3187,7 @@ static int t_yaml_env_parse_quoted_string(
     out->scalar.type = YAML_SCALAR_STRING;
     out->scalar.s = t_yaml_get_quoted_value(&buf, start, env->ps.s);
     if (change) {
-        yaml_env_report_change(env, &out->span, change);
+        yaml_span_report_change(&out->span, change);
     }
 
     return 0;
@@ -3391,6 +3382,8 @@ static int t_yaml_env_parse_scalar(
 {
     lstr_t line;
     pstream_t ps_line;
+    bool has_hash;
+    bool is_multi_line;
 
     yaml_env_start_data(env, YAML_DATA_SCALAR, out);
     if (ps_startswith_yaml_quote(env->ps)) {
@@ -3427,30 +3420,23 @@ static int t_yaml_env_parse_scalar(
     }
 
     line = LSTR_PS_V(&ps_line);
-    if (env->changes && lstr_contains(line, LSTR("#"))) {
-        yaml_env_end_data(env, out);
-        yaml_env_report_change(
-            env, &out->span,
+    has_hash = env->changes && lstr_contains(line, LSTR("#"));
+    is_multi_line = !ps_holds_yaml_value_indicator(ps_line) &&
+                    t_yaml_env_parse_plain_continuation(
+                        env, min_indent, in_flow, line, &line
+                    );
+    yaml_env_end_data(env, out);
+    if (has_hash) {
+        yaml_span_report_change(
+            &out->span,
             "a '#' after a non-space character is part of the value; before, "
             "it started a comment"
         );
     }
-    if (!ps_holds_yaml_value_indicator(ps_line) &&
-        t_yaml_env_parse_plain_continuation(
-            env, min_indent, in_flow, line, &line
-        ))
-    {
-        /* a multi-line plain scalar is always a string */
-        yaml_env_end_data(env, out);
-        out->scalar.type = YAML_SCALAR_STRING;
-        out->scalar.s = line;
 
-        return t_yaml_env_add_variables(env, out, false, NULL);
-    }
-    yaml_env_end_data(env, out);
-
-    /* The Base64 text of a binary tag is a string, even "1234". */
-    if (!lstr_equal(out->tag, LSTR("bin"))) {
+    /* A multi-line plain scalar is always a string. So is the Base64 text
+     * of a binary tag, even "1234". */
+    if (!is_multi_line && !lstr_equal(out->tag, LSTR("bin"))) {
         /* special strings */
         if (yaml_parse_special_scalar(line, &out->scalar) >= 0) {
             out->scalar.text = line;
@@ -3689,8 +3675,8 @@ static int t_yaml_env_parse_block_scalar(
      * with '#' after it as comments, and the lines of blanks as empty
      * lines. */
     if (only_comments) {
-        yaml_env_report_change(
-            env, &out->span,
+        yaml_span_report_change(
+            &out->span,
             header.folded
                 ? "'>' starts a block scalar; before, it was a string"
                 : "'|' starts a block scalar; before, it was a string"
@@ -4687,8 +4673,8 @@ t_yaml_env_parse_alias(yaml_parse_t *nonnull env, yaml_data_t *nonnull out)
             )
         );
     }
-    yaml_env_report_change(
-        env, &span, "'*' starts an alias; before, it was part of a string"
+    yaml_span_report_change(
+        &span, "'*' starts an alias; before, it was part of a string"
     );
     /* Where the variables are forbidden, such as in a flow collection, an
      * alias cannot copy some either. */
@@ -4745,8 +4731,8 @@ yaml_env_parse_anchor_start(yaml_parse_t *nonnull env, lstr_t *nonnull name)
 
     assert(ps_peekc(env->ps) == '&');
     RETHROW(yaml_env_parse_anchor_name(env, name, &span));
-    yaml_env_report_change(
-        env, &span, "'&' starts an anchor; before, it was part of a string"
+    yaml_span_report_change(
+        &span, "'&' starts an anchor; before, it was part of a string"
     );
 
     /* In standard YAML, an anchor before a key on its line names the key,
@@ -5036,7 +5022,7 @@ yaml_parse_t *t_yaml_parse_new(int flags)
     t_qv_init(&env->subfiles, 0);
     t_qh_init(lstr, &env->unbounded_vars, 0);
     if (flags & YAML_PARSE_REPORT_CHANGES) {
-        env->changes = t_qv_new(yaml_change, 0);
+        env->changes = qv_new(yaml_change);
     }
     t_qm_init(yaml_data, &env->anchors, 0);
 
@@ -5050,6 +5036,12 @@ void yaml_parse_delete(yaml_parse_t **env)
     }
     lstr_wipe(&(*env)->file_contents);
     qv_deep_clear(&(*env)->subfiles, yaml_parse_delete);
+    /* The included files share the changes of the env that has the flag:
+     * only that env deletes them, the others forget them. */
+    if ((*env)->flags & YAML_PARSE_REPORT_CHANGES) {
+        qv_delete(&(*env)->changes);
+    }
+    (*env)->changes = NULL;
 }
 
 void yaml_parse_attach_ps(yaml_parse_t *env, pstream_t ps)
@@ -5252,15 +5244,15 @@ int t_yaml_parse(yaml_parse_t *env, yaml_data_t *out, sb_t *out_err)
     has_data = out->span.start.s != out->span.end.s;
     if (has_start_marker && !has_end_marker && (!has_data || on_marker_line))
     {
-        yaml_env_report_change(
-            env, &start_marker,
-            "'---' starts a document; before, it was part of a string"
+        yaml_span_report_change(
+            &start_marker, "'---' starts a document; before, it was part "
+                           "of a string"
         );
     }
     if (has_end_marker && !has_start_marker && !has_data) {
-        yaml_env_report_change(
-            env, &end_marker,
-            "'...' ends a document; before, it was part of a string"
+        yaml_span_report_change(
+            &end_marker, "'...' ends a document; before, it was part of a "
+                         "string"
         );
     }
 
@@ -5347,6 +5339,18 @@ void yaml_parse_pretty_print_err(
     yaml_span_pretty_print(
         span, error_msg, LSTR("error in included file"), out
     );
+}
+
+void yaml_span_report_change(
+    const yaml_span_t *nonnull span, const char *nonnull msg
+)
+{
+    /* A span of an AST that code built has no parsing env. */
+    if (span->env && span->env->changes) {
+        qv_append(
+            span->env->changes, ((yaml_change_t){.span = *span, .msg = msg})
+        );
+    }
 }
 
 int yaml_parse_print_changes(

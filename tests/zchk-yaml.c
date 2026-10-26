@@ -7380,6 +7380,19 @@ Z_GROUP_EXPORT(yaml) {
             "a: b#c # d\n"
             "   ^^^\n"
         ));
+        /* the report of a multi-line scalar covers all its lines */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "hash_lines.yml", "a: b#c\n"
+                              "  d\n"
+                              "e: f"
+        ));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "hash_lines.yml", 1,
+            "hash_lines.yml:1:4: a '#' after a non-space character is part "
+            "of the value; before, it started a comment\n"
+            "a: b#c\n"
+            "   ^ starting here\n"
+        ));
 
         /* "$(" given by an escape sequence in a string with a variable */
         Z_HELPER_RUN(
@@ -7573,6 +7586,52 @@ Z_GROUP_EXPORT(yaml) {
 
         Z_HELPER_RUN(z_write_yaml_file("no_changes.yml", "a: \"b\""));
         Z_HELPER_RUN(z_yaml_test_changes("no_changes.yml", 0, ""));
+    } Z_TEST_END;
+
+    Z_TEST(span_report_change) {
+        t_scope;
+        yaml_parse_t *env;
+        yaml_data_t data;
+        yaml_data_t field;
+        SB_1k(err);
+        SB_1k(changes);
+
+        /* A user of the AST, such as the IOP unpacker, reports a change
+         * through the span of a node. It can report in another t_frame than
+         * the parsing: the first report is in a nested frame, the next ones
+         * are in the frame of the parsing. */
+        env = t_yaml_parse_new(YAML_PARSE_REPORT_CHANGES);
+        yaml_parse_attach_ps(env, ps_initstr("i: x"));
+        Z_ASSERT_N(t_yaml_parse(env, &data, &err), "%pL", &err);
+        {
+            t_scope;
+
+            yaml_span_report_change(
+                &data.obj->fields.tab[0].data.span, "a change"
+            );
+        }
+        for (int i = 0; i < 100; i++) {
+            yaml_span_report_change(
+                &data.obj->fields.tab[0].data.span, "a change"
+            );
+        }
+        Z_ASSERT_EQ(yaml_parse_print_changes(env, &changes), 101);
+        Z_ASSERT(strstart(
+            changes.data,
+            "<string>:1:4: a change\n"
+            "i: x\n"
+            "   ^\n",
+            NULL
+        ));
+        yaml_parse_delete(&env);
+
+        /* An AST that code built has no parsing env to report to. */
+        t_yaml_data_new_obj(&data, 1);
+        yaml_data_set_string(&field, LSTR("x"));
+        yaml_obj_add_field(&data, LSTR("i"), field);
+        yaml_span_report_change(
+            &data.obj->fields.tab[0].data.span, "a change"
+        );
     } Z_TEST_END;
 
     /* }}} */
