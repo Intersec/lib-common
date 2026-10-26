@@ -3047,6 +3047,21 @@ t_yaml_env_parse_flow_key_val(yaml_parse_t *env, yaml_key_data_t *out)
     return 0;
 }
 
+/* Parse a data of a flow context that is not a key-value mapping. */
+static int t_yaml_env_parse_flow_data(
+    yaml_parse_t *nonnull env, yaml_data_t *nonnull out
+)
+{
+    switch (ps_peekc(env->ps)) {
+    case '[':
+        return t_yaml_env_parse_flow_seq(env, out);
+    case '{':
+        return t_yaml_env_parse_flow_obj(env, out);
+    default:
+        return t_yaml_env_parse_scalar(env, true, out);
+    }
+}
+
 /* As inside a flow context, implicit key-value mappings are allowed, It is
  * easier to return a key_data object:
  *  * if a key:value mapping is parsed, a yaml_key_data_t object is returned.
@@ -3070,13 +3085,7 @@ t_yaml_env_parse_flow_key_data(yaml_parse_t *env, yaml_key_data_t *out)
     }
 
     out->key = LSTR_NULL_V;
-    if (ps_peekc(env->ps) == '[') {
-        RETHROW(t_yaml_env_parse_flow_seq(env, &out->data));
-    } else if (ps_peekc(env->ps) == '{') {
-        RETHROW(t_yaml_env_parse_flow_obj(env, &out->data));
-    } else {
-        RETHROW(t_yaml_env_parse_scalar(env, true, &out->data));
-    }
+    RETHROW(t_yaml_env_parse_flow_data(env, &out->data));
 
 end:
     log_new_data(&out->data);
