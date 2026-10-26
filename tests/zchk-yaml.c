@@ -5896,6 +5896,38 @@ Z_GROUP_EXPORT(yaml) {
             "b: [ *x ]\n"
             "     ^^"
         ));
+        /* PyYAML writes a shared sequence at the indentation of its key */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: &id001\n"
+            "- 1\n"
+            "- 2\n"
+            "b: *id001",
+
+            "a:\n"
+            "  - 1\n"
+            "  - 2\n"
+            "b:\n"
+            "  - 1\n"
+            "  - 2"
+        ));
+        /* empty lines and comment lines can come before it */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: &x\n"
+            "\n"
+            "  # c\n"
+            "- 1\n"
+            "b: *x",
+
+            "a:\n"
+            "\n"
+            "  # c\n"
+            "  - 1\n"
+            "b:\n"
+            "  - 1"
+        ));
+        Z_ASSERT_EQ(data.obj->fields.tab[1].data.seq->datas.len, 1);
 
         /* An include that binds a variable of the copies of an alias adds
          * its value to the size that the aliases copy. A raw value counts

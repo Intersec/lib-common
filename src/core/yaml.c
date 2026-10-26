@@ -2455,6 +2455,12 @@ t_handle_merge_key(yaml_parse_t *nonnull env, yaml_data_t *nonnull out)
     return 0;
 }
 
+static int
+yaml_env_parse_anchor_start(yaml_parse_t *nonnull env, lstr_t *nonnull name);
+static void t_yaml_env_add_anchor(
+    yaml_parse_t *nonnull env, lstr_t name, const yaml_data_t *nonnull data
+);
+
 static int t_yaml_env_parse_obj(
     yaml_parse_t *nonnull env, const uint32_t min_indent,
     yaml_data_t *nonnull out
@@ -2478,6 +2484,7 @@ static int t_yaml_env_parse_obj(
         yaml_span_t key_span;
         yaml__presentation_node__t *node;
         bool is_merge_key;
+        lstr_t anchor = LSTR_NULL_V;
 
         RETHROW(
             t_yaml_env_parse_key(env, &key, &key_span, &node, &is_merge_key)
@@ -2509,14 +2516,28 @@ static int t_yaml_env_parse_obj(
          *  - 2
          * This syntax is valid YAML, but breaks the otherwise valid contract
          * that a subdata always has a strictly greater indentation level than
-         * its containing data.
+         * its containing data. The sequence can have an anchor, as PyYAML
+         * writes a shared list:
+         *  a: &id001
+         *  - 1
          */
         RETHROW(t_yaml_env_ltrim(env));
+        if (ps_peekc(env->ps) == '&' &&
+            yaml_env_get_column_nb(env) > min_indent)
+        {
+            RETHROW(yaml_env_parse_anchor_start(env, &anchor));
+            env->anchored_data = &kd->data;
+            RETHROW(t_yaml_env_ltrim(env));
+        }
 
         if (ps_startswith_yaml_seq_prefix(&env->ps)) {
             RETHROW(t_yaml_env_parse_data(env, min_indent, &kd->data));
         } else {
             RETHROW(t_yaml_env_parse_data(env, min_indent + 1, &kd->data));
+        }
+        if (anchor.s) {
+            env->anchored_data = NULL;
+            t_yaml_env_add_anchor(env, anchor, &kd->data);
         }
 
         pos_end = yaml_env_get_pos(env);
@@ -4037,14 +4058,37 @@ t_yaml_env_parse_alias(yaml_parse_t *nonnull env, yaml_data_t *nonnull out)
     return 0;
 }
 
-/* Parse an anchor, "&name", and the data it names. A later anchor with
- * the same name replaces it, as in standard YAML. */
+/* Parse an anchor, "&name", up to the data it names. Once that data is
+ * parsed, record it with t_yaml_env_add_anchor(). */
+static int
+yaml_env_parse_anchor_start(yaml_parse_t *nonnull env, lstr_t *nonnull name)
+{
+    yaml_span_t span;
+
+    assert(ps_peekc(env->ps) == '&');
+    RETHROW(yaml_env_parse_anchor_name(env, name, &span));
+    yaml_env_report_change(
+        env, &span, "'&' starts an anchor; before, it was part of a string"
+    );
+
+    return 0;
+}
+
+/* Record the data of an anchor. A later anchor with the same name replaces
+ * it, as in standard YAML. */
+static void t_yaml_env_add_anchor(
+    yaml_parse_t *nonnull env, lstr_t name, const yaml_data_t *nonnull data
+)
+{
+    qm_replace(yaml_data, &env->anchors, &name, *data);
+}
+
+/* Parse an anchor, "&name", and the data it names. */
 static int t_yaml_env_parse_anchor(
     yaml_parse_t *nonnull env, const uint32_t min_indent, bool in_flow,
     yaml_data_t *nonnull out
 )
 {
-    yaml_span_t span;
     lstr_t name;
 
     /* An include replaces its data once the data is parsed: an anchor after
@@ -4061,13 +4105,8 @@ static int t_yaml_env_parse_anchor(
         );
     }
 
-    assert(ps_peekc(env->ps) == '&');
-    RETHROW(yaml_env_parse_anchor_name(env, &name, &span));
-    yaml_env_report_change(
-        env, &span, "'&' starts an anchor; before, it was part of a string"
-    );
+    RETHROW(yaml_env_parse_anchor_start(env, &name));
     env->anchored_data = out;
-
     if (in_flow) {
         RETHROW(t_yaml_env_ltrim(env));
         RETHROW(t_yaml_env_parse_flow_data(env, out));
@@ -4080,8 +4119,7 @@ static int t_yaml_env_parse_anchor(
     if (out->tag_span) {
         RETHROW(t_yaml_env_apply_tag(env, out));
     }
-
-    qm_replace(yaml_data, &env->anchors, &name, *out);
+    t_yaml_env_add_anchor(env, name, out);
 
     return 0;
 }
