@@ -2755,6 +2755,58 @@ Z_GROUP_EXPORT(yaml) {
         Z_ASSERT_EQ(field.scalar.u, 2UL);
         Z_ASSERT_STREQUAL(yaml_data_get_type(&data, false), "an object");
 
+        /* quoted keys are read as their string */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "\"a\": 1\n"
+            "'y': 2\n"
+            "\"c\": { 'd': 3 }",
+
+            "a: 1\n"
+            "y: 2\n"
+            "c: { d: 3 }"
+        ));
+        Z_ASSERT_EQ(data.obj->fields.len, 3);
+        Z_ASSERT_LSTREQUAL(data.obj->fields.tab[0].key, LSTR("a"));
+        Z_HELPER_RUN(
+            z_check_yaml_span(&data.obj->fields.tab[0].key_span, 1, 1, 1, 4)
+        );
+        Z_ASSERT_LSTREQUAL(data.obj->fields.tab[1].key, LSTR("y"));
+
+        /* a quoted "<<" is refused next to a merge key: the presentation
+         * path of the merge key would be its path too */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "<<: { a: 1 }\n"
+            "\"<<\": 2",
+
+            "<string>:2:1: invalid key, key is already declared in the "
+            "object\n"
+            "\"<<\": 2\n"
+            "^^^^"
+        ));
+        /* and in an include override: the included object can have a merge
+         * key */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "merge_inc.yml", "<<: { a: 1 }\n"
+                             "b: 2"
+        ));
+        Z_HELPER_RUN(z_yaml_test_file_parse_fail(
+            "x: !include:merge_inc.yml\n"
+            "  \"<<\": 5",
+
+            "input.yml:2:3: invalid key, \"<<\" is not supported in an "
+            "include override\n"
+            "  \"<<\": 5\n"
+            "  ^^^^"
+        ));
+
+        /* a key takes no variables */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "\"$(a)\": 1", "$(a): 1"
+        ));
+        Z_ASSERT_LSTREQUAL(data.obj->fields.tab[0].key, LSTR("$(a)"));
+
         /* with tag */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
             &data, NULL, NULL, 0, "!tag1 a: 2",
@@ -5379,6 +5431,31 @@ Z_GROUP_EXPORT(yaml) {
             "b: 'quoted'\n"
             "   ^^^^^^^^\n"
         ));
+
+        /* a single-quoted key and its value were one plain string */
+        Z_HELPER_RUN(z_write_yaml_file("quoted_key.yml", "- 'a': 1"));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "quoted_key.yml", 1,
+            "quoted_key.yml:1:3: a single-quoted key starts a key-value "
+            "pair; before, the key and its value were one string\n"
+            "- 'a': 1\n"
+            "  ^^^\n"
+        ));
+        Z_HELPER_RUN(z_write_yaml_file("flow_quoted_key.yml", "['a': 1]"));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "flow_quoted_key.yml", 1,
+            "flow_quoted_key.yml:1:2: a single-quoted key starts a key-value "
+            "pair; before, the key and its value were one string\n"
+            "['a': 1]\n"
+            " ^^^\n"
+        ));
+        /* a later key, or a key in a flow object, was an error */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "later_quoted_key.yml", "b: 1\n"
+                                    "'a': 2\n"
+                                    "c: { 'd': 3 }"
+        ));
+        Z_HELPER_RUN(z_yaml_test_changes("later_quoted_key.yml", 0, ""));
 
         Z_HELPER_RUN(z_write_yaml_file("no_changes.yml", "a: \"b\""));
         Z_HELPER_RUN(z_yaml_test_changes("no_changes.yml", 0, ""));

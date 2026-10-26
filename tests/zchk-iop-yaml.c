@@ -1206,6 +1206,13 @@ Z_GROUP_EXPORT(iop_yaml) {
             "h: 5",
             NULL);
 
+        /* keys can be quoted */
+        TST(&tstiop__my_struct_a_opt__s,
+            "\"a\": 1\n"
+            "'b': 2",
+            "a: 1\n"
+            "b: 2");
+
         /* ~ can be used to indicate a field is present */
         TST(&tstiop__my_struct_a_opt__s, "v: ~", "v: {}");
         TST(&tstiop__my_struct_a_opt__s, "v: {}", NULL);

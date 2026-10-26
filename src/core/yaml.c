@@ -1145,19 +1145,91 @@ static ctype_desc_t const ctype_yaml_key_chars = {{
     0x00000000,
 }};
 
+static bool ps_startswith_yaml_quote(pstream_t ps)
+{
+    return ps_peekc(ps) == '"' || ps_peekc(ps) == '\'';
+}
+
+/* Skip a quoted string that ends on the same line. Return -1 if it does
+ * not end on this line. */
+static int ps_skip_yaml_quoted_string(pstream_t *nonnull ps)
+{
+    int quote;
+
+    assert(ps_startswith_yaml_quote(*ps));
+    quote = __ps_getc(ps);
+
+    while (!ps_done(ps)) {
+        int c = __ps_getc(ps);
+
+        if (c == '\n') {
+            return -1;
+        }
+        if (c == '\\' && quote == '"') {
+            if (ps_done(ps) || ps_peekc(*ps) == '\n') {
+                return -1;
+            }
+            __ps_skip(ps, 1);
+        } else if (c == quote) {
+            if (quote == '\'' && ps_peekc(*ps) == '\'') {
+                __ps_skip(ps, 1);
+                continue;
+            }
+            return 0;
+        }
+    }
+
+    return -1;
+}
+
 static bool ps_startswith_yaml_key(pstream_t ps)
 {
-    pstream_t ps_key;
-    lstr_t key;
+    if (ps_startswith_yaml_quote(ps)) {
+        if (ps_skip_yaml_quoted_string(&ps) < 0) {
+            return false;
+        }
+    } else {
+        pstream_t ps_key = ps_get_span(&ps, &ctype_yaml_key_chars);
 
-    ps_key = ps_get_span(&ps, &ctype_yaml_key_chars);
-    key = LSTR_PS_V(&ps_key);
-
-    if (key.len == 0 || ps_len(&ps) == 0) {
+        if (ps_len(&ps_key) == 0) {
+            return false;
+        }
+    }
+    if (ps_len(&ps) == 0) {
         return false;
     }
 
     return ps.s[0] == ':' && (ps_len(&ps) == 1 || isspace(ps.s[1]));
+}
+
+/* Report the key that starts an object if older versions read the key and
+ * its value as one plain string: a single-quoted key. A double-quoted key,
+ * a later key of a block object and a key in a flow object were errors.
+ *
+ * Older versions also refused an object with more keys after this one,
+ * such as "'a': 1" then "b: 2". The parser still reports its first key:
+ * no document that loaded before holds such an object. */
+static void yaml_env_report_key_change(yaml_parse_t *nonnull env)
+{
+    pstream_t ps = env->ps;
+    yaml_pos_t start = yaml_env_get_pos(env);
+    yaml_pos_t end;
+    yaml_span_t span;
+
+    if (ps_peekc(ps) != '\'' || ps_skip_yaml_quoted_string(&ps) < 0) {
+        return;
+    }
+    end = (yaml_pos_t){
+        .line_nb = start.line_nb,
+        .col_nb = start.col_nb + (ps.s - start.s),
+        .s = ps.s,
+    };
+    yaml_span_init(&span, env, start, end);
+    yaml_env_report_change(
+        env, &span,
+        "a single-quoted key starts a key-value pair; before, the key "
+        "and its value were one string"
+    );
 }
 
 /* }}} */
@@ -1895,13 +1967,45 @@ static bool yaml_key_is_valid(const lstr_t key)
            lstr_equal(key, LSTR("_class"));
 }
 
+static int yaml_parse_quoted_string(
+    yaml_parse_t *nonnull env, sb_t *nonnull buf,
+    qv_t(u8) *nullable var_bitmap, bool *nullable has_escaped_dollars
+);
+static int
+yaml_parse_single_quoted_string(yaml_parse_t *nonnull env, sb_t *nonnull buf);
+
+/* A quoted key can hold any string, for example a name that a YAML 1.1
+ * reader takes as a boolean when it is unquoted, such as "y". */
+static int
+t_yaml_env_parse_quoted_key(yaml_parse_t *nonnull env, lstr_t *nonnull key)
+{
+    int quote = ps_peekc(env->ps);
+    t_SB(buf, 64);
+
+    if (quote == '"') {
+        /* a key takes no variables: "$(name)" is its text */
+        RETHROW(yaml_parse_quoted_string(env, &buf, NULL, NULL));
+    } else {
+        RETHROW(yaml_parse_single_quoted_string(env, &buf));
+    }
+    *key = LSTR_SB_V(&buf);
+
+    return 0;
+}
+
+/* Parse a key.
+ *
+ * \param[out] is_merge_key  Set if the key is the merge key "<<". As in
+ *                           standard YAML, a quoted "<<" is not the merge
+ *                           key.
+ */
 static int t_yaml_env_parse_key(
     yaml_parse_t *nonnull env, lstr_t *nonnull key,
     yaml_span_t *nonnull key_span,
-    yaml__presentation_node__t * nonnull * nullable node
+    yaml__presentation_node__t * nonnull * nullable node,
+    bool *nonnull is_merge_key
 )
 {
-    pstream_t ps_key;
     yaml_pos_t key_pos_start = yaml_env_get_pos(env);
 
     RETHROW(t_yaml_env_ltrim(env));
@@ -1909,21 +2013,28 @@ static int t_yaml_env_parse_key(
         yaml_env_pop_next_node(env, node);
     }
 
-    ps_key = ps_get_span(&env->ps, &ctype_yaml_key_chars);
-    yaml_span_init(key_span, env, key_pos_start, yaml_env_get_pos(env));
+    *is_merge_key = false;
+    if (ps_startswith_yaml_quote(env->ps)) {
+        RETHROW(t_yaml_env_parse_quoted_key(env, key));
+        yaml_span_init(key_span, env, key_pos_start, yaml_env_get_pos(env));
+    } else {
+        pstream_t ps_key = ps_get_span(&env->ps, &ctype_yaml_key_chars);
 
-    *key = LSTR_PS_V(&ps_key);
-
-    if (ps_len(&ps_key) == 0) {
-        return yaml_env_set_err(
-            env, YAML_ERR_BAD_KEY, "invalid character used"
-        );
-    } else if (unlikely(!yaml_key_is_valid(*key))) {
-        return yaml_env_set_err_at(
-            env, key_span, YAML_ERR_BAD_KEY,
-            "name must start with an alphabetic character"
-        );
-    } else if (ps_getc(&env->ps) != ':') {
+        yaml_span_init(key_span, env, key_pos_start, yaml_env_get_pos(env));
+        *key = LSTR_PS_V(&ps_key);
+        if (ps_len(&ps_key) == 0) {
+            return yaml_env_set_err(
+                env, YAML_ERR_BAD_KEY, "invalid character used"
+            );
+        } else if (unlikely(!yaml_key_is_valid(*key))) {
+            return yaml_env_set_err_at(
+                env, key_span, YAML_ERR_BAD_KEY,
+                "name must start with an alphabetic character"
+            );
+        }
+        *is_merge_key = lstr_equal(*key, LSTR("<<"));
+    }
+    if (ps_getc(&env->ps) != ':') {
         return yaml_env_set_err(env, YAML_ERR_BAD_KEY, "missing colon");
     }
 
@@ -2106,6 +2217,7 @@ static int t_yaml_env_parse_obj(
     qv_t(yaml_key_data) fields;
     yaml_pos_t pos_end;
     qh_t(lstr) keys_hash;
+    bool has_merge_key = false;
 
     p_clear(&pos_end, 1);
     t_qv_init(&fields, 0);
@@ -2119,8 +2231,11 @@ static int t_yaml_env_parse_obj(
         uint32_t last_indent;
         yaml_span_t key_span;
         yaml__presentation_node__t *node;
+        bool is_merge_key;
 
-        RETHROW(t_yaml_env_parse_key(env, &key, &key_span, &node));
+        RETHROW(
+            t_yaml_env_parse_key(env, &key, &key_span, &node, &is_merge_key)
+        );
 
         kd = qv_growlen0(&fields, 1);
         kd->key = key;
@@ -2131,11 +2246,14 @@ static int t_yaml_env_parse_obj(
                 "key is already declared in the object"
             );
         }
-        if (unlikely(fields.len > 1 && lstr_equal(key, LSTR("<<")))) {
-            return yaml_env_set_err_at(
-                env, &key_span, YAML_ERR_BAD_KEY,
-                "merge key must be the first key in the object"
-            );
+        if (unlikely(is_merge_key)) {
+            if (fields.len > 1) {
+                return yaml_env_set_err_at(
+                    env, &key_span, YAML_ERR_BAD_KEY,
+                    "merge key must be the first key in the object"
+                );
+            }
+            has_merge_key = true;
         }
 
         /* XXX: This is a hack to handle the tricky case where a sequence
@@ -2180,8 +2298,7 @@ static int t_yaml_env_parse_obj(
     out->obj = t_new(yaml_obj_t, 1);
     out->obj->fields = fields;
 
-    if (unlikely(fields.len > 0 && lstr_equal(fields.tab[0].key, LSTR("<<"))))
-    {
+    if (unlikely(has_merge_key)) {
         RETHROW(t_handle_merge_key(env, out));
     }
 
@@ -2234,9 +2351,12 @@ yaml_env_get_scalar_ps(yaml_parse_t *nonnull env, bool in_flow)
     return scalar;
 }
 
+/* Parse a double-quoted string. Record its variables in \p var_bitmap, and
+ * whether it has an escaped "$(" in \p has_escaped_dollars, unless they are
+ * NULL. */
 static int yaml_parse_quoted_string(
     yaml_parse_t *nonnull env, sb_t *nonnull buf,
-    qv_t(u8) *nonnull var_bitmap, bool *nonnull has_escaped_dollars
+    qv_t(u8) *nullable var_bitmap, bool *nullable has_escaped_dollars
 )
 {
     int line_nb = 0;
@@ -2268,7 +2388,9 @@ static int yaml_parse_quoted_string(
                 sb_adds(buf, "$(");
                 ps_skip(&env->ps, 3);
                 var_pos += 1;
-                *has_escaped_dollars = true;
+                if (has_escaped_dollars) {
+                    *has_escaped_dollars = true;
+                }
             } else if (parse_backslash(&env->ps, buf, &line_nb, &col_nb) < 0)
             {
                 return yaml_env_set_err(
@@ -2281,7 +2403,9 @@ static int yaml_parse_quoted_string(
         case '$':
             if (ps_has(&env->ps, 2) && env->ps.b[1] == '(') {
                 /* variable */
-                var_bitmap_set_bit(var_bitmap, var_pos);
+                if (var_bitmap) {
+                    var_bitmap_set_bit(var_bitmap, var_pos);
+                }
                 var_pos += 1;
                 ps_skip(&env->ps, 2);
                 break;
@@ -2575,6 +2699,9 @@ static int t_yaml_env_parse_flow_seq(yaml_parse_t *env, yaml_data_t *out)
             goto end;
         }
 
+        if (ps_startswith_yaml_key(env->ps)) {
+            yaml_env_report_key_change(env);
+        }
         RETHROW(t_yaml_env_parse_flow_key_data(env, &kd));
         if (kd.key.s) {
             yaml_data_t obj;
@@ -2685,8 +2812,11 @@ static int
 t_yaml_env_parse_flow_key_val(yaml_parse_t *env, yaml_key_data_t *out)
 {
     yaml_key_data_t kd;
+    bool is_merge_key;
 
-    RETHROW(t_yaml_env_parse_key(env, &out->key, &out->key_span, NULL));
+    RETHROW(t_yaml_env_parse_key(
+        env, &out->key, &out->key_span, NULL, &is_merge_key
+    ));
 
     RETHROW(t_yaml_env_ltrim(env));
     RETHROW(t_yaml_env_parse_flow_key_data(env, &kd));
@@ -2805,6 +2935,15 @@ static int t_yaml_env_merge_key_data(
 )
 {
     int prev_len = 0;
+
+    /* A key "<<" has the same presentation path as a merge key, which the
+     * included object can have. */
+    if (lstr_equal(override->key, LSTR("<<"))) {
+        return yaml_env_set_err_at(
+            env, &override->key_span, YAML_ERR_BAD_KEY,
+            "\"<<\" is not supported in an include override"
+        );
+    }
 
     tab_for_each_ptr(data_pair, &obj->fields) {
         if (lstr_equal(data_pair->key, override->key)) {
@@ -3156,6 +3295,7 @@ static int t_yaml_env_parse_data(
             t_yaml_env_pres_set_flow_mode(env);
         }
     } else if (ps_startswith_yaml_key(env->ps)) {
+        yaml_env_report_key_change(env);
         RETHROW(t_yaml_env_parse_obj(env, cur_indent, out));
     } else {
         RETHROW(t_yaml_env_parse_scalar(env, false, out));

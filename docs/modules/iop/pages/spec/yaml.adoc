@@ -25,11 +25,13 @@ compatibility rules] apply).
 * Flow style: `[a, b]` and `{k: v}`, nested flow only, trailing comma
   allowed; only `key: value` pairs inside `{…}`; tags and variables
   are not available inside flow collections.
-* Keys: `[a-zA-Z][a-zA-Z0-9_~-]*`, or the two reserved keys `<<` (the
-  merge key) and `_class` (the class of an object), followed by `:` and
-  a space or end of line (a key without its `:` is a `missing colon`
-  error, and a `:` where none is expected an `unexpected colon`).
-  Duplicate keys are an error.
+* Keys: `[a-zA-Z][a-zA-Z0-9_~-]*`, the two reserved keys `<<` (the
+  merge key) and `_class` (the class of an object), or a single- or
+  double-quoted string on one line, followed by `:` and a space or end
+  of line (a key without its `:` is a `missing colon` error, and a `:`
+  where none is expected an `unexpected colon`). Duplicate keys are an
+  error. A key takes no variables: the key `"$(name)"` is the text
+  `$(name)`.
 * Tags: a single `!name` per node (declaring more is `two tags have
   been declared`). Three reserved tags — `!bin`,
   `!include:<path>`, `!includeraw:<path>` — everything else is an IOP
@@ -247,6 +249,7 @@ standard YAML. The parser now follows standard YAML for them:
 | Construct | Older versions | Now
 
 | `'text'` | a string with the quotes | the string `text`
+| `'a': 1` | the string `'a': 1` | the key `a`, with the value `1`
 |===
 
 To check that a document keeps its meaning, parse it with the flag
