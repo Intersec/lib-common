@@ -5742,6 +5742,32 @@ Z_GROUP_EXPORT(yaml) {
             &data.obj->fields.tab[0].data, YAML_SCALAR_STRING, 1, 4, 4, 9
         ));
 
+        /* folded: a line break between two lines is a space, except
+         * around more indented lines; "-" strips the final line break */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "- >-\n"
+            "  folded\n"
+            "  text\n"
+            "\n"
+            "  para\n"
+            "- >\n"
+            "  one\n"
+            "    more\n"
+            "  two\n"
+            "- end",
+
+            "- \"folded text\\npara\"\n"
+            "- \"one\\n  more\\ntwo\\n\"\n"
+            "- end"
+        ));
+        Z_ASSERT_LSTREQUAL(
+            data.seq->datas.tab[0].scalar.s, LSTR("folded text\npara")
+        );
+        Z_ASSERT_LSTREQUAL(
+            data.seq->datas.tab[1].scalar.s, LSTR("one\n  more\ntwo\n")
+        );
+
         /* a comment can follow the header, and a header with no content
          * line gives an empty string */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
@@ -5865,12 +5891,21 @@ Z_GROUP_EXPORT(yaml) {
             &data, NULL, NULL, 0,
             "a: |\n"
             "\n"
-            "  x\n",
+            "  x\n"
+            "b: >\n"
+            "\n"
+            "\n"
+            "  y\n"
+            "  z\n",
 
-            "a: \"\\nx\\n\""
+            "a: \"\\nx\\n\"\n"
+            "b: \"\\n\\ny z\\n\""
         ));
         Z_ASSERT_LSTREQUAL(
             data.obj->fields.tab[0].data.scalar.s, LSTR("\nx\n")
+        );
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[1].data.scalar.s, LSTR("\n\ny z\n")
         );
 
         /* the stream can end with the last line */
@@ -5982,12 +6017,20 @@ Z_GROUP_EXPORT(yaml) {
             "a: |\n"
             "  x\n"
             "    \n"
-            "  y\n",
+            "  y\n"
+            "b: >\n"
+            "  p\n"
+            "    \n"
+            "  q\n",
 
-            "a: \"x\\n  \\ny\\n\""
+            "a: \"x\\n  \\ny\\n\"\n"
+            "b: \"p\\n  \\nq\\n\""
         ));
         Z_ASSERT_LSTREQUAL(
             data.obj->fields.tab[0].data.scalar.s, LSTR("x\n  \ny\n")
+        );
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[1].data.scalar.s, LSTR("p\n  \nq\n")
         );
 
         /* a string that starts with '|' or '>' is quoted on packing, with
@@ -6905,7 +6948,7 @@ Z_GROUP_EXPORT(yaml) {
 
         Z_HELPER_RUN(z_write_yaml_file(
             "block.yml", "a: |\n"
-                         "b: |\n"
+                         "b: >\n"
                          "  c"
         ));
         Z_HELPER_RUN(z_yaml_test_changes(
@@ -6956,6 +6999,15 @@ Z_GROUP_EXPORT(yaml) {
             "it was a string\n"
             "a: |1\n"
             "   ^ starting here\n"
+        ));
+
+        Z_HELPER_RUN(z_write_yaml_file("folded.yml", "a: >"));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "folded.yml", 1,
+            "folded.yml:1:4: '>' starts a block scalar; before, it was a "
+            "string\n"
+            "a: >\n"
+            "   ^\n"
         ));
 
         Z_HELPER_RUN(z_write_yaml_file("no_changes.yml", "a: \"b\""));

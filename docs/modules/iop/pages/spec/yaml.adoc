@@ -68,10 +68,9 @@ compatibility rules] apply).
   values `.Inf`, `-.Inf`, `.NaN` (case-insensitive)
 | strings | plain (unquoted, runs to end of line or to a comment),
   *double-quoted* with escapes, *single-quoted* with no escape
-  except `''` for a quote, or a literal *block scalar* `\|`, with the
-  chomping (`-`, `+`) and indentation indicators of standard YAML.
-  There are no folded block scalars (`>`) and no multi-line plain
-  scalars
+  except `''` for a quote, or a *block scalar*: literal `\|` or folded
+  `>`, with the chomping (`-`, `+`) and indentation indicators of
+  standard YAML. There are no multi-line plain scalars
 | binary | `!bin "<Base64>"` — the tag is only valid on strings and
   the content must be valid Base64
 |===
@@ -280,7 +279,7 @@ standard YAML. The parser now follows standard YAML for them:
 | `"\N"`, `"\_"`, `"\L"`, `"\P"`, `"\U…"`, `"\ "`, `"\<tab>"` | kept as is | decoded
 | `"\x24(a) $(b)"` | `$(a)` and `$(b)` are variables | `$(a)` is a string
 | `&a value`, `*a` | part of a string | an anchor, an alias
-| a block scalar header, `\|` with its indicators such as `\|-`, with no content line, or with lines that all start with `#` or hold only blanks | the header as a string, such as `\|-`, and comments or empty lines | a block scalar
+| a block scalar header, `\|` or `>` with its indicators such as `\|-` or `>2`, with no content line, or with lines that all start with `#` or hold only blanks | the header as a string, such as `\|-`, and comments or empty lines | a block scalar
 |===
 
 To check that a document keeps its meaning, parse it with the flag

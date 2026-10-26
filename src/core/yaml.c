@@ -3067,9 +3067,10 @@ typedef enum yaml_chomping_t {
     YAML_CHOMPING_KEEP,
 } yaml_chomping_t;
 
-/* Header of a block scalar: '|', then an optional indentation indicator
- * and an optional chomping indicator, in any order. */
+/* Header of a block scalar: '|' or '>', then an optional indentation
+ * indicator and an optional chomping indicator, in any order. */
 typedef struct yaml_block_scalar_header_t {
+    bool folded;
     yaml_chomping_t chomping;
 
     /* Indentation of the content relative to the parent node, 0 if it is
@@ -3082,8 +3083,7 @@ static int yaml_env_parse_block_scalar_header(
 )
 {
     p_clear(header, 1);
-    assert(ps_peekc(env->ps) == '|');
-    __ps_skip(&env->ps, 1);
+    header->folded = ps_getc(&env->ps) == '>';
 
     /* Read the optional indicators, in any order: one chomping indicator
      * and one indentation indicator, as in "|2-" or "|-2". A second
@@ -3128,27 +3128,32 @@ static int yaml_env_parse_block_scalar_header(
 
 /* Read the lines of a block scalar, after its header, and join them in
  * \p out: the empty lines, and the lines that are indented enough. A
- * literal scalar keeps every line break. The env moves to the end of the last
+ * literal scalar keeps every line break. A folded scalar replaces a line
+ * break between two lines with a space, but keeps the line breaks around the
+ * lines that are more indented. The env moves to the end of the last
  * content line: the empty lines after it are left to the next data.
  *
  * \param[in] min_spaces  Minimum number of spaces before a content line: a
  *                        non-empty line with fewer spaces ends the scalar.
  * \param[in] indent  Indentation of the content, or -1 to detect it from
  *                    the first non-empty line.
+ * \param[in] folded  Whether the scalar is folded, as described above.
  * \param[out] nb_trailing_lines  Number of empty lines after the content.
  * \param[out] only_comments  Whether each content line starts with '#' or
  *                            holds only blanks.
  * \return the number of content lines.
  */
 static int yaml_env_read_block_scalar(
-    yaml_parse_t *nonnull env, int min_spaces, int indent, sb_t *nonnull out,
-    int *nonnull nb_trailing_lines, bool *nonnull only_comments
+    yaml_parse_t *nonnull env, int min_spaces, int indent, bool folded,
+    sb_t *nonnull out, int *nonnull nb_trailing_lines,
+    bool *nonnull only_comments
 )
 {
     uint32_t line_nb = env->line_number;
     yaml_pos_t end = yaml_env_get_pos(env);
     int nb_content_lines = 0;
     int nb_empty_lines = 0;
+    bool prev_is_text = false;
     pstream_t ps = env->ps;
 
     *only_comments = true;
@@ -3158,6 +3163,7 @@ static int yaml_env_read_block_scalar(
         pstream_t text;
         pstream_t rest;
         int nb_spaces = 0;
+        bool is_text;
 
         if (ps_get_ps_chr(&ps, '\n', &line) < 0) {
             line = ps;
@@ -3203,13 +3209,21 @@ static int yaml_env_read_block_scalar(
         }
 
         __ps_skip(&line, indent);
+        is_text = ps_peekc(line) != ' ' && ps_peekc(line) != '\t';
         /* The empty lines before the first line only add their breaks. */
         if (nb_content_lines > 0) {
-            sb_addc(out, '\n');
+            if (folded && prev_is_text && is_text) {
+                if (nb_empty_lines == 0) {
+                    sb_addc(out, ' ');
+                }
+            } else {
+                sb_addc(out, '\n');
+            }
         }
         sb_addnc(out, nb_empty_lines, '\n');
         sb_add_ps(out, line);
         nb_empty_lines = 0;
+        prev_is_text = is_text;
         nb_content_lines++;
         end = (yaml_pos_t){
             .line_nb = line_nb,
@@ -3224,7 +3238,7 @@ static int yaml_env_read_block_scalar(
     return nb_content_lines;
 }
 
-/* Parse a literal block scalar, "|".
+/* Parse a block scalar, "|" (literal) or ">" (folded).
  *
  * \param[in] min_indent  Column that the content must reach, as for the
  *                        other data.
@@ -3253,7 +3267,8 @@ static int t_yaml_env_parse_block_scalar(
     }
 
     nb_content_lines = yaml_env_read_block_scalar(
-        env, min_spaces, indent, &buf, &nb_trailing_lines, &only_comments
+        env, min_spaces, indent, header.folded, &buf, &nb_trailing_lines,
+        &only_comments
     );
     yaml_env_end_data(env, out);
     /* the last line break, unless the stream ends with the last line */
@@ -3268,7 +3283,9 @@ static int t_yaml_env_parse_block_scalar(
     if (only_comments) {
         yaml_env_report_change(
             env, &out->span,
-            "'|' starts a block scalar; before, it was a string"
+            header.folded
+                ? "'>' starts a block scalar; before, it was a string"
+                : "'|' starts a block scalar; before, it was a string"
         );
     }
     /* "+" keeps the line breaks of the empty lines at the end, even with
@@ -4437,7 +4454,7 @@ static int t_yaml_env_parse_data(
         RETHROW(t_yaml_env_parse_anchor(env, min_indent, false, out));
     } else if (ps_peekc(env->ps) == '*') {
         RETHROW(t_yaml_env_parse_alias(env, out));
-    } else if (ps_peekc(env->ps) == '|') {
+    } else if (ps_peekc(env->ps) == '|' || ps_peekc(env->ps) == '>') {
         RETHROW(t_yaml_env_parse_block_scalar(env, min_indent, out));
     } else if (ps_peekc(env->ps) == '!') {
         yaml_tag_type_t type = YAML_TAG_TYPE_NONE;
