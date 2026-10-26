@@ -2864,6 +2864,14 @@ t_yaml_env_parse_flow_key_val(yaml_parse_t *env, yaml_key_data_t *out)
     RETHROW(t_yaml_env_parse_key(
         env, &out->key, &out->key_span, NULL, &is_merge_key
     ));
+    if (is_merge_key) {
+        /* Standard YAML reads a merge key here: refuse it, rather than
+         * read another meaning. A quoted "<<" is an ordinary key. */
+        return yaml_env_set_err_at(
+            env, &out->key_span, YAML_ERR_BAD_KEY,
+            "merge key is only supported in a block object"
+        );
+    }
 
     RETHROW(t_yaml_env_ltrim(env));
     RETHROW(t_yaml_env_parse_flow_key_data(env, &kd));

@@ -2794,6 +2794,16 @@ Z_GROUP_EXPORT(yaml) {
         Z_ASSERT_LSTREQUAL(data.obj->fields.tab[1].key, LSTR("y"));
         Z_ASSERT_LSTREQUAL(data.obj->fields.tab[2].key, LSTR("it's"));
 
+        /* the merge key is not supported in a flow object */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "a: { <<: { b: 1 } }",
+
+            "<string>:1:6: invalid key, merge key is only supported in a "
+            "block object\n"
+            "a: { <<: { b: 1 } }\n"
+            "     ^^"
+        ));
+
         /* a quoted "<<" is not a merge key */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
             &data, NULL, NULL, 0,
