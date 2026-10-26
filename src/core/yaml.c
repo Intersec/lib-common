@@ -3067,9 +3067,14 @@ typedef enum yaml_chomping_t {
     YAML_CHOMPING_KEEP,
 } yaml_chomping_t;
 
-/* Header of a block scalar: '|', then an optional chomping indicator. */
+/* Header of a block scalar: '|', then an optional indentation indicator
+ * and an optional chomping indicator, in any order. */
 typedef struct yaml_block_scalar_header_t {
     yaml_chomping_t chomping;
+
+    /* Indentation of the content relative to the parent node, 0 if it is
+     * detected from the first non-empty line. */
+    int indent_indicator;
 } yaml_block_scalar_header_t;
 
 static int yaml_env_parse_block_scalar_header(
@@ -3080,11 +3085,22 @@ static int yaml_env_parse_block_scalar_header(
     assert(ps_peekc(env->ps) == '|');
     __ps_skip(&env->ps, 1);
 
-    if (ps_peekc(env->ps) == '-') {
-        header->chomping = YAML_CHOMPING_STRIP;
-        yaml_env_skipc(env);
-    } else if (ps_peekc(env->ps) == '+') {
-        header->chomping = YAML_CHOMPING_KEEP;
+    /* Read the optional indicators, in any order: one chomping indicator
+     * and one indentation indicator, as in "|2-" or "|-2". A second
+     * indicator of the same kind stops the loop, and the check of the end
+     * of the header refuses it. */
+    for (int i = 0; i < 2; i++) {
+        int c = ps_peekc(env->ps);
+
+        if (c == '-' && header->chomping == YAML_CHOMPING_CLIP) {
+            header->chomping = YAML_CHOMPING_STRIP;
+        } else if (c == '+' && header->chomping == YAML_CHOMPING_CLIP) {
+            header->chomping = YAML_CHOMPING_KEEP;
+        } else if ('1' <= c && c <= '9' && !header->indent_indicator) {
+            header->indent_indicator = c - '0';
+        } else {
+            break;
+        }
         yaml_env_skipc(env);
     }
 
@@ -3222,6 +3238,7 @@ static int t_yaml_env_parse_block_scalar(
     int min_spaces = MAX((int)min_indent - 1, 0);
     yaml_block_scalar_header_t header;
     pstream_t header_line;
+    int indent = -1;
     int nb_content_lines;
     int nb_trailing_lines;
     bool only_comments;
@@ -3231,9 +3248,12 @@ static int t_yaml_env_parse_block_scalar(
     header_line = env->ps;
     RETHROW(yaml_env_parse_block_scalar_header(env, &header));
     header_line.s_end = env->ps.s;
+    if (header.indent_indicator) {
+        indent = MAX((int)min_indent - 2, 0) + header.indent_indicator;
+    }
 
     nb_content_lines = yaml_env_read_block_scalar(
-        env, min_spaces, -1, &buf, &nb_trailing_lines, &only_comments
+        env, min_spaces, indent, &buf, &nb_trailing_lines, &only_comments
     );
     yaml_env_end_data(env, out);
     /* the last line break, unless the stream ends with the last line */

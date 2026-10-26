@@ -5834,6 +5834,32 @@ Z_GROUP_EXPORT(yaml) {
             data.obj->fields.tab[0].data.scalar.s, LSTR("x\n")
         );
 
+        /* "+" keeps the trailing empty lines, an indentation indicator
+         * keeps the spaces after the indentation */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: |+\n"
+            "  x\n"
+            "\n"
+            "b: |2 # comment\n"
+            "   y\n"
+            "c: |\n"
+            "d: 1",
+
+            "a: \"x\\n\\n\"\n"
+            "\n"
+            "b: \" y\\n\" # comment\n"
+            "c: \"\"\n"
+            "d: 1"
+        ));
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[0].data.scalar.s, LSTR("x\n\n")
+        );
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[1].data.scalar.s, LSTR(" y\n")
+        );
+        Z_ASSERT_LSTREQUAL(data.obj->fields.tab[2].data.scalar.s, LSTR(""));
+
         /* the empty lines before the first line are kept */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
             &data, NULL, NULL, 0,
@@ -5856,6 +5882,84 @@ Z_GROUP_EXPORT(yaml) {
             "- \"x\""
         ));
         Z_ASSERT_LSTREQUAL(data.seq->datas.tab[0].scalar.s, LSTR("x"));
+
+        /* the indentation indicator is relative to the parent node */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "x:\n"
+            "  a: |1\n"
+            "     y\n"
+            "  b:\n"
+            "    - |2\n"
+            "         z\n",
+
+            "x:\n"
+            "  a: \"  y\\n\"\n"
+            "  b:\n"
+            "    - \"   z\\n\""
+        ));
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[0].data.obj->fields.tab[0].data.scalar.s,
+            LSTR("  y\n")
+        );
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[0]
+                .data.obj->fields.tab[1]
+                .data.seq->datas.tab[0]
+                .scalar.s,
+            LSTR("   z\n")
+        );
+
+        /* the stream can end with the last line, with no line break */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "- |2\n"
+            "   x",
+
+            "- \" x\""
+        ));
+        Z_ASSERT_LSTREQUAL(data.seq->datas.tab[0].scalar.s, LSTR(" x"));
+
+        /* the indentation indicator can come before or after the chomping
+         * indicator */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: |2-\n"
+            "   x\n"
+            "b: |-2\n"
+            "   y\n",
+
+            "a: \" x\"\n"
+            "b: \" y\""
+        ));
+        Z_ASSERT_LSTREQUAL(data.obj->fields.tab[0].data.scalar.s, LSTR(" x"));
+        Z_ASSERT_LSTREQUAL(data.obj->fields.tab[1].data.scalar.s, LSTR(" y"));
+
+        /* a second indicator of the same kind, or a '0', is refused */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "a: |22",
+
+            "<string>:1:6: wrong type of data, invalid block scalar header, "
+            "quote the value if it is a string\n"
+            "a: |22\n"
+            "     ^"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "a: |--",
+
+            "<string>:1:6: wrong type of data, invalid block scalar header, "
+            "quote the value if it is a string\n"
+            "a: |--\n"
+            "     ^"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "a: |0",
+
+            "<string>:1:5: wrong type of data, invalid block scalar header, "
+            "quote the value if it is a string\n"
+            "a: |0\n"
+            "    ^"
+        ));
 
         /* the '\r' of CRLF line ends is not content */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
@@ -6836,6 +6940,21 @@ Z_GROUP_EXPORT(yaml) {
             "block_blanks.yml:1:4: '|' starts a block scalar; before, it was "
             "a string\n"
             "a: |\n"
+            "   ^ starting here\n"
+        ));
+
+        /* a line of spaces past the indentation is content, but older
+         * versions read it as an empty line */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "block_indent_blanks.yml", "a: |1\n"
+                                       "   \n"
+                                       "b: 1"
+        ));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "block_indent_blanks.yml", 1,
+            "block_indent_blanks.yml:1:4: '|' starts a block scalar; before, "
+            "it was a string\n"
+            "a: |1\n"
             "   ^ starting here\n"
         ));
 

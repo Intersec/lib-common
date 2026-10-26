@@ -69,9 +69,9 @@ compatibility rules] apply).
 | strings | plain (unquoted, runs to end of line or to a comment),
   *double-quoted* with escapes, *single-quoted* with no escape
   except `''` for a quote, or a literal *block scalar* `\|`, with the
-  chomping indicators (`-`, `+`) of standard YAML. There are no
-  indentation indicators, no folded block scalars (`>`) and no
-  multi-line plain scalars
+  chomping (`-`, `+`) and indentation indicators of standard YAML.
+  There are no folded block scalars (`>`) and no multi-line plain
+  scalars
 | binary | `!bin "<Base64>"` — the tag is only valid on strings and
   the content must be valid Base64
 |===
