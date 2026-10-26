@@ -2000,6 +2000,8 @@ static int t_yaml_env_parse_seq(
 /* }}} */
 /* {{{ Obj */
 
+#define YAML_MERGE_KEY LSTR("<<")
+
 /* A key starts with a letter, '_', '$', '/' or '.', or is the merge key
  * "<<". A key that starts with a digit stays refused, as in older
  * versions. */
@@ -2008,7 +2010,7 @@ static bool yaml_key_is_valid(const lstr_t key)
     int c = key.s[0];
 
     return isalpha(c) || c == '_' || c == '$' || c == '/' || c == '.' ||
-           lstr_equal(key, LSTR("<<"));
+           lstr_equal(key, YAML_MERGE_KEY);
 }
 
 static int yaml_parse_quoted_string(
@@ -2077,7 +2079,7 @@ static int t_yaml_env_parse_key(
                 "'$', '/' or '.'"
             );
         }
-        *is_merge_key = lstr_equal(*key, LSTR("<<"));
+        *is_merge_key = lstr_equal(*key, YAML_MERGE_KEY);
     }
     if (ps_getc(&env->ps) != ':') {
         return yaml_env_set_err(env, YAML_ERR_BAD_KEY, "missing colon");
@@ -2203,7 +2205,7 @@ t_handle_merge_key(yaml_parse_t *nonnull env, yaml_data_t *nonnull out)
 
     assert(
         out->type == YAML_DATA_OBJ && out->obj->fields.len >= 1 &&
-        lstr_equal(out->obj->fields.tab[0].key, LSTR("<<"))
+        lstr_equal(out->obj->fields.tab[0].key, YAML_MERGE_KEY)
     );
     mk_data = &out->obj->fields.tab[0].data;
 
@@ -2983,7 +2985,7 @@ static int t_yaml_env_merge_key_data(
 
     /* A key "<<" has the same presentation path as a merge key, which the
      * included object can have. */
-    if (lstr_equal(override->key, LSTR("<<"))) {
+    if (lstr_equal(override->key, YAML_MERGE_KEY)) {
         return yaml_env_set_err_at(
             env, &override->key_span, YAML_ERR_BAD_KEY,
             "\"<<\" is not supported in an include override"
@@ -4384,11 +4386,9 @@ static bool yaml_string_must_be_quoted(
     return false;
 }
 
-/* In a flow collection, ',', '[', ']', '{' and '}' end an unquoted string:
- * set \p in_flow there. */
-static int yaml_pack_string(
+static int yaml_pack_quoted_string(
     yaml_pack_env_t *env, lstr_t val,
-    const yaml__presentation_node__t *nullable pres, bool in_flow
+    const yaml__presentation_node__t *nullable pres
 )
 {
     int res = 0;
@@ -4396,11 +4396,6 @@ static int yaml_pack_string(
     qv_t(u8) bitmap;
     qv_t(u8) *var_bitmap = NULL;
     int var_pos = 0;
-
-    if (!yaml_string_must_be_quoted(val, pres, in_flow)) {
-        PUTLSTR(val);
-        return res;
-    }
 
     if (pres && pres->tpl) {
         qv_init_static_tab(&bitmap, &pres->tpl->variables_bitmap);
@@ -4497,6 +4492,39 @@ static int yaml_pack_string(
     PUTS("\"");
 
     return res;
+}
+
+/* In a flow collection, ',', '[', ']', '{' and '}' end an unquoted string:
+ * set \p in_flow there. */
+static int yaml_pack_string(
+    yaml_pack_env_t *env, lstr_t val,
+    const yaml__presentation_node__t *nullable pres, bool in_flow
+)
+{
+    if (!yaml_string_must_be_quoted(val, pres, in_flow)) {
+        return do_write(env, val.s, val.len);
+    }
+
+    return yaml_pack_quoted_string(env, val, pres);
+}
+
+/* Quote a key that the parser would not read back as the same key. */
+static int
+yaml_pack_key(yaml_pack_env_t *nonnull env, const yaml_key_data_t *nonnull kd)
+{
+    lstr_t key = kd->key;
+
+    if (kd->is_merge_key) {
+        return do_write(env, key.s, key.len);
+    }
+    /* An unquoted "<<" would read back as a merge key. */
+    if (key.len == 0 || !lstr_match_ctype(key, &ctype_yaml_key_chars) ||
+        !yaml_key_is_valid(key) || lstr_equal(key, YAML_MERGE_KEY))
+    {
+        return yaml_pack_quoted_string(env, key, NULL);
+    }
+
+    return do_write(env, key.s, key.len);
 }
 
 /* XXX: If modifying this function, changes must be reflected in
@@ -4676,7 +4704,7 @@ static int t_yaml_pack_key_data(
     res += yaml_pack_pres_node_prefix(env, node);
 
     GOTO_STATE(ON_KEY);
-    PUTLSTR(kd->key);
+    res += RETHROW(yaml_pack_key(env, kd));
     PUTS(":");
 
     /* for scalars, we put the inline comment after the value:
@@ -4728,7 +4756,9 @@ static void t_merge_elems_to_data(
     }
 
     t_yaml_data_new_obj(out, last_elem ? last_elem->len + 1 : 1);
-    yaml_obj_add_field(out, LSTR("<<"), merge_data);
+    yaml_obj_add_field(out, YAML_MERGE_KEY, merge_data);
+    /* the only key that the packer writes as a merge key */
+    out->obj->fields.tab[0].is_merge_key = true;
     if (last_elem) {
         qv_extend_tab(&out->obj->fields, last_elem);
     }
@@ -4967,7 +4997,7 @@ static int yaml_pack_flow_obj(
         if (pos > 0) {
             PUTS(", ");
         }
-        PUTLSTR(kd->key);
+        res += RETHROW(yaml_pack_key(env, kd));
         PUTS(": ");
         path_len = yaml_pack_env_push_path(env, ".%pL", &kd->key);
         res += RETHROW(yaml_pack_flow_data(env, &kd->data, false));

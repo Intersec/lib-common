@@ -2774,23 +2774,37 @@ Z_GROUP_EXPORT(yaml) {
         Z_ASSERT_EQ(field.scalar.u, 2UL);
         Z_ASSERT_STREQUAL(yaml_data_get_type(&data, false), "an object");
 
-        /* quoted keys are read as their string */
+        /* quoted keys can hold any string. They are requoted on packing
+         * only when needed. */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
             &data, NULL, NULL, 0,
-            "\"a\": 1\n"
+            "\"a b\": 1\n"
             "'y': 2\n"
-            "\"c\": { 'd': 3 }",
+            "\"it's\": { 'c,d': 3 }",
 
-            "a: 1\n"
+            "\"a b\": 1\n"
             "y: 2\n"
-            "c: { d: 3 }"
+            "\"it's\": { \"c,d\": 3 }"
         ));
         Z_ASSERT_EQ(data.obj->fields.len, 3);
-        Z_ASSERT_LSTREQUAL(data.obj->fields.tab[0].key, LSTR("a"));
+        Z_ASSERT_LSTREQUAL(data.obj->fields.tab[0].key, LSTR("a b"));
         Z_HELPER_RUN(
-            z_check_yaml_span(&data.obj->fields.tab[0].key_span, 1, 1, 1, 4)
+            z_check_yaml_span(&data.obj->fields.tab[0].key_span, 1, 1, 1, 6)
         );
         Z_ASSERT_LSTREQUAL(data.obj->fields.tab[1].key, LSTR("y"));
+        Z_ASSERT_LSTREQUAL(data.obj->fields.tab[2].key, LSTR("it's"));
+
+        /* a quoted "<<" is not a merge key */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: 1\n"
+            "'<<': { b: 2 }",
+
+            "a: 1\n"
+            "\"<<\": { b: 2 }"
+        ));
+        Z_ASSERT_EQ(data.obj->fields.len, 2);
+        Z_ASSERT_LSTREQUAL(data.obj->fields.tab[1].key, LSTR("<<"));
 
         /* a quoted "<<" is refused next to a merge key: the presentation
          * path of the merge key would be its path too */
@@ -2822,7 +2836,7 @@ Z_GROUP_EXPORT(yaml) {
 
         /* a key takes no variables */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
-            &data, NULL, NULL, 0, "\"$(a)\": 1", "$(a): 1"
+            &data, NULL, NULL, 0, "\"$(a)\": 1", "\"\\$(a)\": 1"
         ));
         Z_ASSERT_LSTREQUAL(data.obj->fields.tab[0].key, LSTR("$(a)"));
 

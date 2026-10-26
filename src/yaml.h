@@ -119,6 +119,10 @@ typedef struct yaml_key_data_t {
 
     yaml_span_t key_span;
     yaml__presentation_node__t *nullable key_presentation;
+
+    /* Set only by the packer, on the merge key that it rebuilds from
+     * presentation data. Any other "<<" key is an ordinary key. */
+    bool is_merge_key;
 } yaml_key_data_t;
 qvector_t(yaml_key_data, yaml_key_data_t);
 
@@ -461,6 +465,12 @@ void t_yaml_data_new_seq(yaml_data_t *nonnull data, int capacity);
 void yaml_seq_add_data(yaml_data_t *nonnull data, yaml_data_t val);
 
 void t_yaml_data_new_obj(yaml_data_t *nonnull data, int nb_fields_capacity);
+
+/** Add a field to an object.
+ *
+ * A key "<<" is an ordinary key: the packer writes it quoted. Merge keys
+ * come only from the presentation data of a parsed document.
+ */
 void yaml_obj_add_field(
     yaml_data_t *nonnull data, lstr_t key, yaml_data_t val
 );

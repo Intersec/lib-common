@@ -16,7 +16,7 @@ paths:
             schema:
               $ref: "#/components/schemas/tstiop.MyIfaceA.funAArgs"
       responses:
-        '200':
+        "200":
           description: RPC success
           content:
             application/json:
@@ -39,7 +39,7 @@ paths:
             schema:
               $ref: "#/components/schemas/Void"
       responses:
-        '200':
+        "200":
           description: RPC success
           content:
             application/json:
@@ -62,7 +62,7 @@ paths:
             schema:
               $ref: "#/components/schemas/tstiop.MyStructA"
       responses:
-        '200':
+        "200":
           description: RPC success
           content:
             application/json:
@@ -85,7 +85,7 @@ paths:
             schema:
               $ref: "#/components/schemas/Void"
       responses:
-        '200':
+        "200":
           description: RPC success
           content:
             application/json:
@@ -108,7 +108,7 @@ paths:
             schema:
               $ref: "#/components/schemas/Void"
       responses:
-        '200':
+        "200":
           description: RPC success
           content:
             application/json:
@@ -131,7 +131,7 @@ paths:
             schema:
               $ref: "#/components/schemas/tstiop.MyIfaceA.funFArgs"
       responses:
-        '200':
+        "200":
           description: RPC success
           content:
             application/json:
@@ -154,7 +154,7 @@ paths:
             schema:
               $ref: "#/components/schemas/Void"
       responses:
-        '200':
+        "200":
           description: RPC success
           content:
             application/json:
@@ -177,7 +177,7 @@ paths:
             schema:
               $ref: "#/components/schemas/Void"
       responses:
-        '200':
+        "200":
           description: RPC success
           content:
             application/json:
@@ -200,7 +200,7 @@ paths:
             schema:
               $ref: "#/components/schemas/Void"
       responses:
-        '200':
+        "200":
           description: RPC success
           content:
             application/json:
@@ -223,7 +223,7 @@ paths:
             schema:
               $ref: "#/components/schemas/Void"
       responses:
-        '200':
+        "200":
           description: RPC success
           content:
             application/json:
@@ -246,7 +246,7 @@ paths:
             schema:
               $ref: "#/components/schemas/tstiop.MyStructA"
       responses:
-        '200':
+        "200":
           description: RPC success
           content:
             application/json:
@@ -269,7 +269,7 @@ paths:
             schema:
               $ref: "#/components/schemas/tstiop.MyUnionA"
       responses:
-        '200':
+        "200":
           description: RPC success
           content:
             application/json:
@@ -292,13 +292,13 @@ paths:
             schema:
               $ref: "#/components/schemas/tstiop.MyStructA"
       responses:
-        '200':
+        "200":
           description: RPC success
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/tstiop.MyIfaceA.funMRes"
-        '500':
+        "500":
           description: RPC error
           content:
             application/json:
@@ -321,13 +321,13 @@ paths:
             schema:
               $ref: "#/components/schemas/tstiop.MyStructA"
       responses:
-        '200':
+        "200":
           description: RPC success
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/tstiop.MyIfaceA.funNRes"
-        '500':
+        "500":
           description: RPC error
           content:
             application/json:
@@ -350,13 +350,13 @@ paths:
             schema:
               $ref: "#/components/schemas/tstiop.MyStructA"
       responses:
-        '200':
+        "200":
           description: RPC success
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/tstiop.MyIfaceA.funORes"
-        '500':
+        "500":
           description: RPC error
           content:
             application/json:

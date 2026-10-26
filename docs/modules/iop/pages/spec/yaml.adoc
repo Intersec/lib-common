@@ -33,7 +33,8 @@ compatibility rules] apply).
   error. A key takes no variables: the key `"$(name)"` is the text
   `$(name)`. A plain key that is not valid and holds `.`, `/`, `$` or
   `+` is not a key: the line `1.5: x` is a string, as in older
-  versions.
+  versions. When writing, a key is quoted only when it is not valid
+  unquoted.
 * Tags: a single `!name` per node (declaring more is `two tags have
   been declared`). Three reserved tags — `!bin`,
   `!include:<path>`, `!includeraw:<path>` — everything else is an IOP

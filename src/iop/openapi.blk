@@ -1396,14 +1396,14 @@ static void t_operation_object_to_yaml(
     t_yaml_data_new_obj(&response, 2);
     if (obj->ok_response) {
         t_json_response_object_to_yaml(obj->ok_response, &data);
-        /* XXX: the spec mandates use of quotes */
-        yaml_obj_add_field(&response, LSTR("'200'"), data);
+        /* the spec mandates quotes, the packer adds them */
+        yaml_obj_add_field(&response, LSTR("200"), data);
     }
 
     if (obj->exn_response) {
         t_json_response_object_to_yaml(obj->exn_response, &data);
-        /* XXX: the spec mandates use of quotes */
-        yaml_obj_add_field(&response, LSTR("'500'"), data);
+        /* the spec mandates quotes, the packer adds them */
+        yaml_obj_add_field(&response, LSTR("500"), data);
     }
 
     t_html_response_object_to_yaml(&obj->default_response, &data);
