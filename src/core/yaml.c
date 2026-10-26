@@ -5231,7 +5231,8 @@ static bool yaml_string_must_be_quoted(
         0x00000000,
         0x00000000,
     }};
-    /* '!', '&', '*', '-', '"', '\'' and '.' have special YAML meaning.
+    /* '!', '&', '*', '-', '"', '\'', '.', '|' and '>' have special YAML
+     * meaning.
      * Technically, '-' is only forbidden if followed by a space,
      * but it is simpler that way.
      * Also forbid starting with '[' or '{'. In YAML, this indicates inline
@@ -5240,9 +5241,9 @@ static bool yaml_string_must_be_quoted(
      */
     static ctype_desc_t const yaml_invalid_raw_string_start = {{
         0x00000000,
-        0x000064c6,
+        0x400064c6,
         0x08000000,
-        0x08000000,
+        0x18000000,
         0x00000000,
         0x00000000,
         0x00000000,

@@ -5716,6 +5716,20 @@ Z_GROUP_EXPORT(yaml) {
     /* }}} */
     /* {{{ Standard YAML */
 
+    Z_TEST(block_scalars) {
+        t_scope;
+        yaml_data_t data;
+
+        /* a string that starts with '|' or '>' is quoted on packing, with
+         * no presentation data that keeps the quotes */
+        yaml_data_set_string(&data, LSTR("|"));
+        Z_HELPER_RUN(z_check_yaml_pack(&data, NULL, "\"|\""));
+        yaml_data_set_string(&data, LSTR(">"));
+        Z_HELPER_RUN(z_check_yaml_pack(&data, NULL, "\">\""));
+        yaml_data_set_string(&data, LSTR(">x"));
+        Z_HELPER_RUN(z_check_yaml_pack(&data, NULL, "\">x\""));
+    } Z_TEST_END;
+
     Z_TEST(anchors) {
         t_scope;
         yaml_data_t data;
