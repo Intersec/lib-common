@@ -209,6 +209,8 @@ typedef enum yaml_parse_flags_t {
      *  * a block scalar header "|" or ">" with no content line, or with
      *    lines that all start with '#': it was a string, and these lines
      *    were comments.
+     *  * an escaped line break in a double-quoted string: the backslash and
+     *    the line break were kept.
      *
      * With this flag, the parser records each of these constructs in the
      * document and in its included files. Get them with

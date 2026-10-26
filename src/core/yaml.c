@@ -2958,31 +2958,52 @@ static int yaml_parse_quoted_string(
             }
             return 0;
 
-        case '\\':
+        case '\\': {
+            /* whether the escape wrote a "$(" that is not a variable */
+            bool escaped_dollar;
+            pstream_t after_backslash = env->ps;
+
             sb_add(buf, start.p, env->ps.s - start.s);
-            if (ps_has(&env->ps, 3) && env->ps.b[1] == '$' &&
-                env->ps.b[2] == '(')
+            __ps_skip(&after_backslash, 1);
+            if (ps_startswith_yaml_line_break(after_backslash)) {
+                /* An escaped line break joins the lines. Each empty line
+                 * that follows gives a line break. */
+                yaml_env_skipc(env);
+                sb_addnc(
+                    buf, RETHROW(yaml_env_skip_line_breaks(env, min_indent)),
+                    '\n'
+                );
+                /* it can join a '$' and a '(' */
+                escaped_dollar = lstr_endswithc(LSTR_SB_V(buf), '$') &&
+                                 ps_peekc(env->ps) == '(';
+                *change = "an escaped line break joins the lines; before, "
+                          "the backslash and the line break were kept";
+            } else if (
+                ps_has(&env->ps, 3) && env->ps.b[1] == '$' &&
+                env->ps.b[2] == '('
+            )
             {
-                /* escaped '$', this is not a variable */
+                /* escaped '$' */
                 sb_adds(buf, "$(");
                 ps_skip(&env->ps, 3);
-                var_pos += 1;
-                if (has_escaped_dollars) {
-                    *has_escaped_dollars = true;
-                }
+                escaped_dollar = true;
             } else if (yaml_parse_backslash(&env->ps, buf, change) < 0) {
                 return yaml_env_set_err(
                     env, YAML_ERR_BAD_STRING, "invalid backslash"
                 );
-            } else if (yaml_escape_writes_dollar_paren(buf, env->ps)) {
-                escape_gives_dollar = true;
+            } else {
+                escaped_dollar =
+                    yaml_escape_writes_dollar_paren(buf, env->ps);
+                escape_gives_dollar |= escaped_dollar;
+            }
+            if (escaped_dollar) {
                 var_pos += 1;
                 if (has_escaped_dollars) {
                     *has_escaped_dollars = true;
                 }
             }
             start = env->ps;
-            break;
+        } break;
 
         case '$':
             if (ps_has(&env->ps, 2) && env->ps.b[1] == '(') {

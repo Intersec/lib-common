@@ -2602,6 +2602,33 @@ Z_GROUP_EXPORT(yaml) {
         ));
         Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("$(a) $(b) d"));
 
+        /* idem when an escaped line break joins a '$' and a '(' */
+        Z_HELPER_RUN(
+            z_write_yaml_file("escaped_dollar3.yml", "\"$\\\n  (a) $(b)\"")
+        );
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "!include:escaped_dollar3.yml\n"
+            "variables:\n"
+            "  b: c",
+
+            "\"\\$(a) c\""
+        ));
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("$(a) c"));
+
+        Z_HELPER_RUN(z_write_yaml_file(
+            "escaped_dollar4.yml", "\"\\$(a) $\\\n  (b) $(c)\""
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "!include:escaped_dollar4.yml\n"
+            "variables:\n"
+            "  c: d",
+
+            "\"\\$(a) \\$(b) d\""
+        ));
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR("$(a) $(b) d"));
+
         /* a '#' starts a comment only after a space */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
             &data, NULL, NULL, 0, "a#b # c\n", "\"a#b\" # c\n"
@@ -6075,17 +6102,18 @@ Z_GROUP_EXPORT(yaml) {
             "b: \"one  \n"
             "   two\n"
             "\n"
-            "  three\"\n"
+            "  three \\\n"
+            "  four\"\n"
             "c: 'it''s\n"
             "  long'\n"
             "e: f",
 
-            "b: \"one two\\nthree\"\n"
+            "b: \"one two\\nthree four\"\n"
             "c: \"it's long\"\n"
             "e: f"
         ));
         Z_ASSERT_LSTREQUAL(
-            data.obj->fields.tab[0].data.scalar.s, LSTR("one two\nthree")
+            data.obj->fields.tab[0].data.scalar.s, LSTR("one two\nthree four")
         );
         Z_ASSERT_LSTREQUAL(
             data.obj->fields.tab[1].data.scalar.s, LSTR("it's long")
@@ -6096,12 +6124,26 @@ Z_GROUP_EXPORT(yaml) {
             &data, NULL, NULL, 0,
             "b: \"one\r\n"
             "\r\n"
-            "  two\"\r\n"
+            "  two \\\r\n"
+            "  three\"\r\n"
             "c: 'one\r\n"
             "  two'\r\n",
 
-            "b: \"one\\ntwo\"\n"
+            "b: \"one\\ntwo three\"\n"
             "c: \"one two\""
+        ));
+
+        /* each empty line after an escaped line break is a line break */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: \"one\\\n"
+            "\n"
+            "  two\\\n"
+            "\n"
+            "\n"
+            "  three\"",
+
+            "a: \"one\\ntwo\\n\\nthree\""
         ));
 
         /* a quoted key ends on its line: the parser checks it before it
@@ -6196,6 +6238,17 @@ Z_GROUP_EXPORT(yaml) {
             "y\" ]",
 
             "[ \"x y\" ]"
+        ));
+        /* idem after an escaped line break */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "a: \"x\\\n"
+            "b: y\"",
+
+            "<string>:2:1: wrong indentation, close the quoted string before "
+            "this line, or indent the line\n"
+            "b: y\"\n"
+            "^"
         ));
     } Z_TEST_END;
 
@@ -7155,6 +7208,18 @@ Z_GROUP_EXPORT(yaml) {
             "string\n"
             "a: >\n"
             "   ^\n"
+        ));
+
+        Z_HELPER_RUN(z_write_yaml_file(
+            "line_break.yml", "a: \"b\\\n"
+                              "  c\""
+        ));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "line_break.yml", 1,
+            "line_break.yml:1:4: an escaped line break joins the lines; "
+            "before, the backslash and the line break were kept\n"
+            "a: \"b\\\n"
+            "   ^ starting here\n"
         ));
 
         Z_HELPER_RUN(z_write_yaml_file("no_changes.yml", "a: \"b\""));

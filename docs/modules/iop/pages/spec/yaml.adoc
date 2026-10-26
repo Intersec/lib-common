@@ -82,8 +82,9 @@ Double-quoted escapes are the ones of standard YAML:
 tab, `\N \_ \L \P`, and the characters `\xHH`, `\uHHHH` (surrogate
 pairs recombine) and `\UHHHHHHHH`. The parser also accepts `\'`, the
 octal escapes `\1oo` and `\2oo`, and `\$(` (see Variables); it keeps
-an unknown escape sequence as is. A backslash before a newline
-continues the string.
+an unknown escape sequence as is. A backslash before a line break
+joins the lines: the blanks at the start of the next line are dropped,
+and each empty line after it still gives a line break.
 
 When *writing*, a string is quoted when it could parse as something
 else: empty, equal to `~`/`null`, starting with one of
@@ -236,7 +237,8 @@ who: !include:sub.yml
   and such a binding may not itself contain variables. Raw bindings
   and override values may contain variables — they simply become
   variables of the *including* document, to be bound further out.
-* `\$(` escapes the construct inside double-quoted strings only.
+* `\$(` escapes the construct inside double-quoted strings only. An
+  escaped line break between `$` and `(` escapes it too.
 * Variables are forbidden inside flow collections.
 * A block scalar has no variables: a `$(` in it is text.
 * Unbound variables at the end of the top-level parse are an error
@@ -282,6 +284,7 @@ standard YAML. The parser now follows standard YAML for them:
 | `"\x24(a) $(b)"` | `$(a)` and `$(b)` are variables | `$(a)` is a string
 | `&a value`, `*a` | part of a string | an anchor, an alias
 | a block scalar header, `\|` or `>` with its indicators such as `\|-` or `>2`, with no content line, or with lines that all start with `#` or hold only blanks | the header as a string, such as `\|-`, and comments or empty lines | a block scalar
+| `"a\<line break>b"` | a backslash and a line break | the lines joined: `ab`
 |===
 
 To check that a document keeps its meaning, parse it with the flag
