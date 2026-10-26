@@ -1245,6 +1245,56 @@ Z_GROUP_EXPORT(yaml) {
         yaml_parse_delete(&env);
     } Z_TEST_END;
 
+    Z_TEST(include_quoted_keys) {
+        t_scope;
+        yaml_data_t data;
+        yaml__document_presentation__t pres;
+        yaml_parse_t *env;
+
+        /* A quoted key that holds a '.' has its own presentation path: it
+         * does not take the path of a nested key. */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "quoted_keys.yml", "\"a.b\": 1 # first\n"
+                               "a:\n"
+                               "  b: 2 # second"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, &pres, &env, 0,
+            "x: !include:quoted_keys.yml\n"
+            "  \"c.d\": 3\n"
+            "  \"e\\\"f\": 4\n"
+            "  \"g h\": 5\n"
+            "  i_j: 6",
+
+            "x:\n"
+            "  a.b: 1 # first\n"
+            "  a:\n"
+            "    b: 2 # second\n"
+            "  c.d: 3\n"
+            "  \"e\\\"f\": 4\n"
+            "  \"g h\": 5\n"
+            "  i_j: 6"
+        ));
+
+        Z_HELPER_RUN(
+            z_pack_yaml_file("quoted_keys/root.yml", &data, &pres, 0)
+        );
+        Z_HELPER_RUN(z_check_file(
+            "quoted_keys/root.yml", "x: !include:quoted_keys.yml\n"
+                                    "  c.d: 3\n"
+                                    "  \"e\\\"f\": 4\n"
+                                    "  \"g h\": 5\n"
+                                    "  i_j: 6\n"
+        ));
+        Z_HELPER_RUN(z_check_file(
+            "quoted_keys/quoted_keys.yml", "a.b: 1 # first\n"
+                                           "a:\n"
+                                           "  b: 2 # second\n"
+        ));
+
+        yaml_parse_delete(&env);
+    } Z_TEST_END;
+
     /* }}} */
     /* {{{ Include raw */
 
@@ -3810,7 +3860,7 @@ Z_GROUP_EXPORT(yaml) {
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
             NULL, NULL, NULL, 0,
             "a: [ \"true\", \"1\", x ]\n"
-            "b: { k: \"~\", l: [ \"x\" ] }",
+            "b: { k: \"~\", l: [ \"x\" ], \"m[0]\": \"1\" }",
 
             NULL
         ));

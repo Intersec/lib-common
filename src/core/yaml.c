@@ -122,6 +122,9 @@ static struct yaml_g {
  *  '.a': applies to the 'a' key of the YAML object
  *  '[0]': applies to the first element of the YAML array
  *  '!': applies to the YAML value
+ *  '."a.b"': applies to the 'a.b' key. A key that holds '!', '"', '.', '['
+ *            or a backslash is quoted, with '"' and the backslash escaped
+ *            by a backslash.
  *
  * For example:
  *
@@ -2979,6 +2982,58 @@ static void t_yaml_pres_override_add_node(
     }
 }
 
+/* '!', '"', '.', '[' and '\\': the characters of the path syntax. */
+static ctype_desc_t const ctype_path_special_g = {{
+    0x00000000,
+    0x00004006,
+    0x18000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+}};
+
+/* Add a key to a presentation path. If the key holds a character of the
+ * path syntax, quote it. Unquoted, the key "a.b" would take the path of
+ * the key "b" in the object "a". */
+static void sb_add_yaml_path_key(sb_t *nonnull path, lstr_t key)
+{
+    pstream_t ps = ps_initlstr(&key);
+
+    sb_addc(path, '.');
+    if (!ps_has_char_in_ctype(&ps, &ctype_path_special_g)) {
+        sb_add_lstr(path, key);
+        return;
+    }
+    sb_addc(path, '"');
+    sb_add_slashes(path, key.s, key.len, "\"", "\"");
+    sb_addc(path, '"');
+}
+
+/* Read a key of a presentation path, as sb_add_yaml_path_key() writes
+ * it. */
+static lstr_t t_ps_get_yaml_path_key(pstream_t *nonnull path)
+{
+    pstream_t ps_key;
+    sb_t key;
+
+    if (ps_skipc(path, '"') < 0) {
+        ps_key = ps_get_cspan(path, &ctype_path_special_g);
+        return LSTR_PS_V(&ps_key);
+    }
+    t_sb_init(&key, 32);
+    while (!ps_done(path) && ps_peekc(*path) != '"') {
+        if (ps_skipc(path, '\\') >= 0 && ps_done(path)) {
+            break;
+        }
+        sb_addc(&key, __ps_getc(path));
+    }
+    IGNORE(ps_skipc(path, '"'));
+
+    return LSTR_SB_V(&key);
+}
+
 static int t_yaml_env_merge_data(
     yaml_parse_t *nonnull env, const yaml_data_t *nonnull override,
     yaml_presentation_override_t *nullable pres, yaml_data_t *nonnull data
@@ -3005,7 +3060,7 @@ static int t_yaml_env_merge_key_data(
             if (pres) {
                 prev_len = pres->path.len;
 
-                sb_addf(&pres->path, ".%pL", &data_pair->key);
+                sb_add_yaml_path_key(&pres->path, data_pair->key);
             }
 
             /* key found, recurse the merging of the inner data */
@@ -3029,9 +3084,12 @@ static int t_yaml_env_merge_key_data(
     qv_append(&obj->fields, *override);
 
     if (pres) {
-        lstr_t path = t_lstr_fmt("%pL.%pL", &pres->path, &override->key);
-
-        t_yaml_pres_override_add_node(path, NULL, &pres->nodes);
+        prev_len = pres->path.len;
+        sb_add_yaml_path_key(&pres->path, override->key);
+        t_yaml_pres_override_add_node(
+            t_lstr_dup(LSTR_SB_V(&pres->path)), NULL, &pres->nodes
+        );
+        sb_clip(&pres->path, prev_len);
     }
 
     return 0;
@@ -3423,7 +3481,7 @@ static void t_yaml_add_pres_mappings(
         int prev_len = path->len;
 
         tab_for_each_ptr(kv, &data->obj->fields) {
-            sb_addf(path, ".%pL", &kv->key);
+            sb_add_yaml_path_key(path, kv->key);
             if (kv->key_presentation) {
                 t_add_mapping(path, kv->key_presentation, mappings);
             }
@@ -4202,6 +4260,21 @@ yaml_pack_env_push_path(yaml_pack_env_t *nullable env, const char *fmt, ...)
     return prev_len;
 }
 
+static int
+yaml_pack_env_push_path_key(yaml_pack_env_t *nonnull env, lstr_t key)
+{
+    int prev_len;
+
+    if (!env->pres) {
+        return 0;
+    }
+
+    prev_len = env->absolute_path.len;
+    sb_add_yaml_path_key(&env->absolute_path, key);
+
+    return prev_len;
+}
+
 static void
 yaml_pack_env_pop_path(yaml_pack_env_t *nullable env, int prev_len)
 {
@@ -4690,7 +4763,7 @@ static int t_yaml_pack_key_data(
     yaml_pack_override_node_t *override = NULL;
 
     if (env->pres) {
-        path_len = yaml_pack_env_push_path(env, ".%pL", &kd->key);
+        path_len = yaml_pack_env_push_path_key(env, kd->key);
         node = yaml_pack_env_get_pres_node(env);
     } else {
         node = kd->key_presentation;
@@ -5007,7 +5080,7 @@ static int yaml_pack_flow_obj(
         }
         res += RETHROW(yaml_pack_key(env, kd));
         PUTS(": ");
-        path_len = yaml_pack_env_push_path(env, ".%pL", &kd->key);
+        path_len = yaml_pack_env_push_path_key(env, kd->key);
         res += RETHROW(yaml_pack_flow_data(env, &kd->data, false));
         yaml_pack_env_pop_path(env, path_len);
     }
@@ -5215,12 +5288,10 @@ static void t_set_data_from_path(
         yaml_seq_add_data(out, new_data);
     } else if (ps_peekc(path) == '.') {
         yaml_data_t new_data;
-        pstream_t ps_key;
         lstr_t key;
 
         ps_skipc(&path, '.');
-        ps_key = ps_get_span(&path, &ctype_isalnum);
-        key = LSTR_PS_V(&ps_key);
+        key = t_ps_get_yaml_path_key(&path);
 
         if (new) {
             t_yaml_data_new_obj(out, 1);

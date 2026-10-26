@@ -200,6 +200,8 @@ struct PresentationNodeMapping {
      * The format for the path is the following:
      *  * for the data itself: '!'
      *  * for a key: .<key>
+     *  * for a key that holds '!', '"', '.', '[' or a backslash: ."<key>",
+     *    with '"' and the backslash escaped by a backslash
      *  * for a seq indicator: [idx]
      * So for example:
      *
