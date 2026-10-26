@@ -142,6 +142,71 @@ static int iop_yaml_test_pack(
     Z_HELPER_END;
 }
 
+/* Unpack a file that sets the variable "x" to \p value and includes the file
+ * \p uses, as a tstiop.MyStructAOpt. Pack the value again with \p flags in
+ * a new directory, check the variables that the including file sets, and
+ * check that the output reads back to the same value.
+ */
+static int iop_yaml_test_pack_variable(
+    const iop_env_t *nonnull iop_env, unsigned flags,
+    const char *nonnull value, const char *nonnull uses,
+    const char *nonnull exp_value
+)
+{
+    t_scope;
+    iop_env_ctx_scope(iop_env, iop_env_ctx);
+    const iop_struct_t *st = &tstiop__my_struct_a_opt__s;
+    const char *dir = t_fmt("%*pM", LSTR_FMT_ARG(z_tmpdir_g));
+    const char *outdir = t_fmt("%s/pv_out", dir);
+    yaml__document_presentation__t *pres;
+    yaml_pack_env_t *pack_env;
+    yaml_data_t data;
+    void *res = NULL;
+    void *out_res = NULL;
+    SB_1k(sb);
+    SB_1k(err);
+
+    sb_set(&sb, uses, strlen(uses));
+    Z_ASSERT_N(sb_write_file(&sb, t_fmt("%s/pv_uses.yml", dir)));
+    sb_setf(&sb, "!include:pv_uses.yml\nvariables:\n  x: %s\n", value);
+    Z_ASSERT_N(sb_write_file(&sb, t_fmt("%s/pv_root.yml", dir)));
+    Z_ASSERT_N(
+        t_iop_yunpack_ptr_file(
+            iop_env_ctx, t_fmt("%s/pv_root.yml", dir), st, &res, 0, &pres,
+            &err
+        ),
+        "%pL", &err
+    );
+
+    t_iop_to_yaml_data(st, res, &data);
+    pack_env = t_yaml_pack_env_new();
+    yaml_pack_env_set_flags(pack_env, flags);
+    t_yaml_pack_env_set_presentation(pack_env, pres);
+    Z_ASSERT_N(
+        t_yaml_pack_env_set_outdir(pack_env, outdir, &err), "%pL", &err
+    );
+    Z_ASSERT_N(
+        t_yaml_pack_file(pack_env, "pv_root.yml", &data, &err), "%pL", &err
+    );
+    sb_reset(&sb);
+    Z_ASSERT_N(sb_read_file(&sb, t_fmt("%s/pv_root.yml", outdir)));
+    Z_ASSERT_STREQUAL(
+        sb.data,
+        t_fmt("!include:pv_uses.yml\nvariables:\n  x: %s\n", exp_value)
+    );
+
+    Z_ASSERT_N(
+        t_iop_yunpack_ptr_file(
+            iop_env_ctx, t_fmt("%s/pv_root.yml", outdir), st, &out_res, 0,
+            NULL, &err
+        ),
+        "%pL", &err
+    );
+    Z_ASSERT_IOPEQUAL_DESC(st, res, out_res);
+
+    Z_HELPER_END;
+}
+
 static int z_test_json_subfiles_conversion(
     const iop_env_t *iop_env, const iop_json_subfile__array_t *json_subfiles,
     const iop_struct_t *st, const void *value, const char *yaml_expected,
@@ -1483,6 +1548,34 @@ Z_GROUP_EXPORT(iop_yaml) {
             "%pL", &err
         );
         Z_ASSERT_IOPEQUAL_DESC(st, value, res);
+    } Z_TEST_END;
+    /* }}} */
+    Z_TEST(pack_variable_string_and_number) { /* {{{ */
+        /* A string field or a template that uses the variable "x: 3" gets
+         * the string "3". A number field that uses "x" too reads it back
+         * only if "x" stays plain, also in standard mode. The packer meets
+         * the uses in the order of the fields: "a", "j", then "m", "n" and
+         * "p". */
+#define TST(_value, _uses, _exp)                                             \
+    do {                                                                     \
+        Z_HELPER_RUN(iop_yaml_test_pack_variable(                            \
+            iop_env, 0, (_value), (_uses), (_exp)                            \
+        ));                                                                  \
+        Z_HELPER_RUN(iop_yaml_test_pack_variable(                            \
+            iop_env, YAML_PACK_STANDARD, (_value), (_uses), (_exp)           \
+        ));                                                                  \
+    } while (0)
+
+        TST("3", "j: x-$(x)\np: $(x)\n", "3");
+        TST("3", "j: $(x)\np: $(x)\n", "3");
+        TST("-3", "j: x-$(x)\np: $(x)\n", "-3");
+        TST("true", "j: x-$(x)\nn: $(x)\n", "true");
+        TST("1.5", "j: x-$(x)\nm: $(x)\n", "1.5");
+
+        /* the number comes first */
+        TST("3", "a: $(x)\nj: x-$(x)\n", "3");
+
+#undef TST
     } Z_TEST_END;
     /* }}} */
     Z_TEST(report_changes) { /* {{{ */

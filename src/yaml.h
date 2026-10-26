@@ -400,7 +400,12 @@ typedef enum yaml_pack_flags_t {
      *    libraries decode "!!binary" to raw bytes, so a tool that writes
      *    their output again loses the Base64. To pack a document that has
      *    raw includes into string fields, pack its IOP value, not its
-     *    parsed AST.
+     *    parsed AST;
+     *  * a string or a key that a reader could take as a boolean, a null, a
+     *    number or a date is quoted ("yes", "on", "n", "0123",
+     *    "2024-01-01", ...);
+     *  * a string that standard YAML forbids unquoted, but that the parser
+     *    accepts, is quoted ("@/var/run/a.ctl", "%Y", ...).
      *
      * The include tags are kept when the packer writes the included files,
      * or with YAML_PACK_NO_SUBFILES. Other readers do not resolve them, and

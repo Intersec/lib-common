@@ -208,7 +208,12 @@ The packer writes the other constructs this way:
   JSON: the type of the IOP field gives the meaning of the string. The
   Go libraries decode `!!binary` to a string of raw bytes. A tool that
   converts their output to JSON, or writes it again, gets text with no
-  Base64, and loses the bytes that are not valid UTF-8.
+  Base64, and loses the bytes that are not valid UTF-8;
+* a string or a key that a reader could take as a boolean, a null, a
+  number or a date is quoted: `"yes"`, `"on"`, `"n"`, `"2024-01-01"`,
+  `"0123"`;
+* a string that standard YAML forbids unquoted is quoted:
+  `"@/var/run/a.ctl"`, `"%Y"`.
 
 == Includes
 

@@ -4825,7 +4825,70 @@ Z_GROUP_EXPORT(yaml) {
                                 "- $(var)\n"
                                 "- $(var)\n"
         ));
+        /* in standard mode too: only the parser reads the variables, and
+         * a quoted value would not read back in a number field */
+        Z_HELPER_RUN(_z_pack_yaml_file(
+            "vt_std/root.yml", &data, &pres, YAML_PACK_STANDARD, false
+        ));
+        Z_HELPER_RUN(z_check_file(
+            "vt_std/root.yml", "!include:inner.yml\n"
+                               "variables:\n"
+                               "  var: 1.50\n"
+        ));
         yaml_parse_delete(&env);
+
+        /* So does a value that starts with '-' or '.', or a boolean, and
+         * the output reads back. The string "null" is not the text of a
+         * number: it stays quoted. */
+        for (int i = 0; i < 4; i++) {
+            static const char *values[] = {"-1.5", ".5", "true", "\"null\""};
+            static const char *reads[] = {"-1.5", "0.5", "true", "\"null\""};
+            const char *dir = t_fmt("%s/vt_std%d", z_tmpdir_g.s, i);
+            yaml_parse_t *reenv;
+            yaml_data_t redata;
+            SB_1k(err);
+
+            Z_HELPER_RUN(t_z_yaml_test_parse_success(
+                &data, &pres, &env, 0,
+                t_fmt(
+                    "!include:inner.yml\n"
+                    "variables:\n"
+                    "  var: %s\n",
+                    values[i]
+                ),
+                t_fmt("- %s\n- %s\n- %s", reads[i], reads[i], reads[i])
+            ));
+            if (i < 3) {
+                elem = &data.seq->datas.tab[1];
+                elem->scalar.type = YAML_SCALAR_STRING;
+                elem->scalar.s = LSTR(values[i]);
+            }
+            Z_HELPER_RUN(_z_pack_yaml_file(
+                t_fmt("vt_std%d/root.yml", i), &data, &pres,
+                YAML_PACK_STANDARD, false
+            ));
+            Z_HELPER_RUN(z_check_file(
+                t_fmt("vt_std%d/root.yml", i), t_fmt(
+                                                   "!include:inner.yml\n"
+                                                   "variables:\n"
+                                                   "  var: %s\n",
+                                                   values[i]
+                                               )
+            ));
+            yaml_parse_delete(&env);
+
+            reenv = t_yaml_parse_new(0);
+            Z_ASSERT_N(
+                t_yaml_parse_attach_file(reenv, "root.yml", dir, &err), "%pL",
+                &err
+            );
+            Z_ASSERT_N(t_yaml_parse(reenv, &redata, &err), "%pL", &err);
+            Z_HELPER_RUN(z_yaml_test_pack(
+                &redata, NULL, 0,
+                t_fmt("- %s\n- %s\n- %s", reads[i], reads[i], reads[i])
+            ));
+            yaml_parse_delete(&reenv);
+        }
 
         /* the same when a string also holds the variable */
         Z_HELPER_RUN(z_write_yaml_file(
@@ -7391,31 +7454,71 @@ Z_GROUP_EXPORT(yaml) {
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
             &data, NULL, NULL, 0,
             "!pkg.Cls\n"
+            "a: yes\n"
+            "b: \"on\"\n"
+            "c: 0123\n"
+            "d: 2024-01-01\n"
             "g: !bin aGVsbG8=\n"
             "j: !pkg.Sub\n"
             "  k: 1\n"
             "l: !pkg.Empty\n"
-            "s: \"x\\x7f\"",
+            "y: 1\n"
+            "on: [ \"n\", No ]\n"
+            "p: @/var/run/a.ctl\n"
+            "q: %Y-%m-%d\n"
+            "r: [ \"+.inf\", \"+inf\", \"<<\", \"+_1\" ]\n"
+            "s: \"x\\x7f\"\n"
+            "t: \"true\"\n"
+            "\".nan\": 1",
 
             "!pkg.Cls\n"
+            "a: yes\n"
+            "b: \"on\"\n"
+            "c: 123\n"
+            "d: 2024-01-01\n"
             "g: !bin aGVsbG8=\n"
             "j: !pkg.Sub\n"
             "  k: 1\n"
             "l: !pkg.Empty\n"
-            "s: \"x\\u007f\""
+            "y: 1\n"
+            "on: [ \"n\", No ]\n"
+            "p: @/var/run/a.ctl\n"
+            "q: %Y-%m-%d\n"
+            "r: [ \"+.inf\", \"+inf\", \"<<\", \"+_1\" ]\n"
+            "s: \"x\\u007f\"\n"
+            "t: \"true\"\n"
+            ".nan: 1"
         ));
 
-        /* the class tags are "_class" keys */
+        /* the class tags are "_class" keys, and the strings and keys that
+         * a reader could take as another type are quoted */
         Z_HELPER_RUN(z_yaml_test_pack(
             &data, &empty_pres, YAML_PACK_STANDARD,
             "_class: pkg.Cls\n"
+            "a: \"yes\"\n"
+            "b: \"on\"\n"
+            "c: 123\n"
+            "d: \"2024-01-01\"\n"
             "g: aGVsbG8=\n"
             "j:\n"
             "  _class: pkg.Sub\n"
             "  k: 1\n"
             "l:\n"
             "  _class: pkg.Empty\n"
-            "s: \"x\\u007f\""
+            "\"y\": 1\n"
+            "\"on\":\n"
+            "  - \"n\"\n"
+            "  - \"No\"\n"
+            "p: \"@/var/run/a.ctl\"\n"
+            "q: \"%Y-%m-%d\"\n"
+            "r:\n"
+            "  - \"+.inf\"\n"
+            "  - \"+inf\"\n"
+            "  - \"<<\"\n"
+            "  - \"+_1\"\n"
+            "s: \"x\\u007f\"\n"
+            "t: \"true\"\n"
+            "\".nan\": 1"
         ));
     } Z_TEST_END;
 

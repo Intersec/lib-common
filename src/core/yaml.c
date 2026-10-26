@@ -5982,11 +5982,66 @@ static int yaml_pack_pres_node_inline(
  */
 #define IBUF_LEN 25
 
+/* Whether a reader can take an unquoted string as a boolean, a null, a
+ * number or a date: the parser itself, YAML 1.2 readers, or YAML 1.1
+ * readers.
+ *
+ * \p s must not be empty.
+ */
+static bool yaml_string_is_ambiguous(const lstr_t s)
+{
+    /* the YAML 1.1 booleans, and its value key */
+    static const lstr_t yaml_1_1_keywords[] = {
+        LSTR_IMMED("y"),  LSTR_IMMED("yes"), LSTR_IMMED("n"),
+        LSTR_IMMED("no"), LSTR_IMMED("on"),  LSTR_IMMED("off"),
+        LSTR_IMMED("="),
+    };
+    pstream_t ps = ps_initlstr(&s);
+    yaml_scalar_t scalar;
+
+    if (yaml_parse_special_scalar(s, &scalar) >= 0 ||
+        yaml_parse_numeric_scalar(s, &scalar) >= 0)
+    {
+        return true;
+    }
+    carray_for_each_ptr(keyword, yaml_1_1_keywords) {
+        if (lstr_ascii_iequal(s, *keyword)) {
+            return true;
+        }
+    }
+
+    /* numbers, dates and times, "+.inf" or "-.inf" */
+    if (ps_skipc(&ps, '+') >= 0 || ps_skipc(&ps, '-') >= 0) {
+        /* the Go readers drop each '_' of a number: "+_1" is 1 */
+        while (ps_skipc(&ps, '_') >= 0) {
+        }
+        if (ps_peekc(ps) == '.') {
+            return true;
+        }
+    } else {
+        IGNORE(ps_skipc(&ps, '.'));
+    }
+    return isdigit(ps_peekc(ps));
+}
+
 static bool yaml_string_must_be_quoted(
     const lstr_t s, const yaml__presentation_node__t *nullable pres,
-    bool in_flow
+    bool in_flow, bool standard
 )
 {
+    /* '%', ',', '@', ']', '`' and '}' cannot start a plain scalar in
+     * standard YAML, and '?' cannot in a flow collection. The parser accepts
+     * them all. Quote '?' in block context too: it is simpler. */
+    static ctype_desc_t const yaml_std_invalid_start = {{
+        0x00000000,
+        0x80001020,
+        0x20000001,
+        0x20000001,
+        0x00000000,
+        0x00000000,
+        0x00000000,
+        0x00000000,
+    }};
     /* ',', '[', ']', '{' and '}' */
     static ctype_desc_t const yaml_flow_indicators = {{
         0x00000000,
@@ -6064,6 +6119,17 @@ static bool yaml_string_must_be_quoted(
         return true;
     }
     if (lstr_equal(s, LSTR("~")) || lstr_equal(s, LSTR("null"))) {
+        return true;
+    }
+    /* In standard mode, also quote these strings:
+     *  - a string that a reader takes as another type;
+     *  - a string that standard YAML forbids unquoted;
+     *  - "<<", which a standard reader takes as a merge key.
+     */
+    if (standard && (yaml_string_is_ambiguous(s) ||
+                     ctype_desc_contains(&yaml_std_invalid_start, s.s[0]) ||
+                     lstr_equal(s, YAML_MERGE_KEY)))
+    {
         return true;
     }
     if (in_flow) {
@@ -6200,7 +6266,10 @@ static int yaml_pack_string(
     const yaml__presentation_node__t *nullable pres, bool in_flow
 )
 {
-    if (!yaml_string_must_be_quoted(val, pres, in_flow)) {
+    if (!yaml_string_must_be_quoted(
+            val, pres, in_flow, env->flags & YAML_PACK_STANDARD
+        ))
+    {
         return do_write(env, val.s, val.len);
     }
 
@@ -6216,9 +6285,11 @@ yaml_pack_key(yaml_pack_env_t *nonnull env, const yaml_key_data_t *nonnull kd)
     if (kd->is_merge_key) {
         return do_write(env, key.s, key.len);
     }
-    /* An unquoted "<<" would read back as a merge key. */
+    /* An unquoted "<<" would read back as a merge key. In standard mode, a
+     * key that a reader could take as another type is quoted too. */
     if (key.len == 0 || !lstr_match_ctype(key, &ctype_yaml_key_chars) ||
-        !yaml_key_is_valid(key) || lstr_equal(key, YAML_MERGE_KEY))
+        !yaml_key_is_valid(key) || lstr_equal(key, YAML_MERGE_KEY) ||
+        (env->flags & YAML_PACK_STANDARD && yaml_string_is_ambiguous(key)))
     {
         return yaml_pack_quoted_string(env, key, NULL);
     }
@@ -7551,6 +7622,42 @@ static bool yaml_data_is_string_of_text(
     return false;
 }
 
+/* Whether the string \p str is the text that the weak comparison gives for
+ * the number or the boolean \p data, such as "3" for 3. Written plain, this
+ * text reads back as \p data in a field of its type.
+ *
+ * Unlike yaml_data_is_string_of_text(), a negative integer counts: the IOP
+ * unpacker refuses it in a string field, but a template takes its text.
+ */
+static bool yaml_data_is_string_of_value(
+    const yaml_data_t *nonnull str, const yaml_data_t *nonnull data
+)
+{
+    t_scope;
+
+    if (str->type != YAML_DATA_SCALAR ||
+        str->scalar.type != YAML_SCALAR_STRING || str->tag.s ||
+        data->type != YAML_DATA_SCALAR || data->tag.s)
+    {
+        return false;
+    }
+    switch (data->scalar.type) {
+    case YAML_SCALAR_DOUBLE:
+    case YAML_SCALAR_UINT:
+    case YAML_SCALAR_INT:
+    case YAML_SCALAR_BOOL:
+        return lstr_equal(
+            str->scalar.s, t_yaml_scalar_to_string(&data->scalar)
+        );
+    case YAML_SCALAR_STRING:
+    case YAML_SCALAR_BYTES:
+    case YAML_SCALAR_NULL:
+        return false;
+    }
+
+    return false;
+}
+
 /* Get the string \p str with its own text, so that the packer writes it
  * plain in the settings of an include, see yaml_pack_scalar(). */
 static const yaml_data_t *nonnull
@@ -7575,6 +7682,11 @@ t_yaml_string_with_text(const yaml_data_t *nonnull str)
  * "<$(x)>" gives that text too. A use of the same variable in a field of
  * another type keeps the number: take both as one value. Keep the string,
  * written plain, so that both fields read the value back.
+ *
+ * A number from an IOP value has no text. A string field or a template
+ * that comes first then gives the string of its value, such as "3" for 3.
+ * Keep that string written plain too: quoted, the number field cannot read
+ * it back.
  */
 static bool t_yaml_pack_variable_take_value(
     yaml_pack_variable_t *nonnull var, const yaml_data_t *nonnull data
@@ -7586,7 +7698,9 @@ static bool t_yaml_pack_variable_take_value(
         var->deduced_value = t_yaml_string_with_text(data);
         return true;
     }
-    if (yaml_data_is_string_of_text(value, data)) {
+    if (yaml_data_is_string_of_text(value, data) ||
+        yaml_data_is_string_of_value(value, data))
+    {
         var->deduced_value = t_yaml_string_with_text(value);
         return true;
     }
