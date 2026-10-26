@@ -2241,9 +2241,12 @@ static int yaml_parse_quoted_string(
 {
     int line_nb = 0;
     int col_nb = 0;
-    pstream_t start = env->ps;
+    pstream_t start;
     int var_pos = 0;
 
+    assert(ps_peekc(env->ps) == '"');
+    yaml_env_skipc(env);
+    start = env->ps;
     while (!ps_done(&env->ps)) {
         switch (ps_peekc(env->ps)) {
         case '\n':
@@ -2300,8 +2303,11 @@ static int yaml_parse_quoted_string(
 static int
 yaml_parse_single_quoted_string(yaml_parse_t *nonnull env, sb_t *nonnull buf)
 {
-    pstream_t start = env->ps;
+    pstream_t start;
 
+    assert(ps_peekc(env->ps) == '\'');
+    yaml_env_skipc(env);
+    start = env->ps;
     while (!ps_done(&env->ps)) {
         switch (ps_peekc(env->ps)) {
         case '\n':
@@ -2338,9 +2344,6 @@ static int t_yaml_env_parse_single_quoted_string(
 {
     t_SB(buf, 128);
 
-    assert(ps_peekc(env->ps) == '\'');
-    yaml_env_skipc(env);
-
     RETHROW(yaml_parse_single_quoted_string(env, &buf));
 
     yaml_env_end_data(env, out);
@@ -2361,9 +2364,6 @@ static int t_yaml_env_parse_quoted_string(
 )
 {
     sb_t buf;
-
-    assert(ps_peekc(env->ps) == '"');
-    yaml_env_skipc(env);
 
     t_sb_init(&buf, 128);
     RETHROW(
