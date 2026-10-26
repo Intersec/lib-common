@@ -6017,12 +6017,13 @@ static bool yaml_string_must_be_quoted(
         0x00000000,
     }};
     /* printable ascii characters minus ':' and '#'. Also should be
-     * followed by space to be forbidden, but simpler that way. */
+     * followed by space to be forbidden, but simpler that way. DEL is not
+     * printable: YAML forbids it. */
     static ctype_desc_t const yaml_raw_string_contains = {{
         0x00000000,
         0xfbfffff7,
         0xffffffff,
-        0xffffffff,
+        0x7fffffff,
         0x00000000,
         0x00000000,
         0x00000000,
@@ -6095,12 +6096,12 @@ static int yaml_pack_quoted_string(
     ps = ps_initlstr(&val);
     PUTS("\"");
     while (!ps_done(&ps)) {
-        /* r:32-127 -s:'\\"$' */
+        /* r:32-126 -s:'\\"$' */
         static ctype_desc_t const safe_chars = {{
             0x00000000,
             0xffffffeb,
             0xefffffff,
-            0xffffffff,
+            0x7fffffff,
             0x00000000,
             0x00000000,
             0x00000000,

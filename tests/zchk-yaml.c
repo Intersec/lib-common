@@ -7394,13 +7394,15 @@ Z_GROUP_EXPORT(yaml) {
             "g: !bin aGVsbG8=\n"
             "j: !pkg.Sub\n"
             "  k: 1\n"
-            "l: !pkg.Empty",
+            "l: !pkg.Empty\n"
+            "s: \"x\\x7f\"",
 
             "!pkg.Cls\n"
             "g: !bin aGVsbG8=\n"
             "j: !pkg.Sub\n"
             "  k: 1\n"
-            "l: !pkg.Empty"
+            "l: !pkg.Empty\n"
+            "s: \"x\\u007f\""
         ));
 
         /* the class tags are "_class" keys */
@@ -7412,7 +7414,8 @@ Z_GROUP_EXPORT(yaml) {
             "  _class: pkg.Sub\n"
             "  k: 1\n"
             "l:\n"
-            "  _class: pkg.Empty"
+            "  _class: pkg.Empty\n"
+            "s: \"x\\u007f\""
         ));
     } Z_TEST_END;
 
