@@ -633,6 +633,13 @@ typedef struct yaml_parse_t {
      * YAML_PARSE_REPORT_CHANGES is set.
      */
     qv_t(yaml_change) *nullable changes;
+
+    /* Data of the anchors defined so far in the document, by name. */
+    qm_t(yaml_data) anchors;
+
+    /* The data that an anchor names, while its properties are parsed: it
+     * cannot have a second anchor, or be an alias. */
+    const yaml_data_t *nullable anchored_data;
 } yaml_parse_t;
 
 /* }}} */
@@ -813,6 +820,8 @@ typedef enum yaml_error_t {
     YAML_ERR_INVALID_OVERRIDE,
     YAML_ERR_INVALID_VAR,
     YAML_ERR_FORBIDDEN_VAR,
+    YAML_ERR_INVALID_ALIAS,
+    YAML_ERR_INVALID_ANCHOR,
 } yaml_error_t;
 
 static int yaml_env_set_err_at(
@@ -861,6 +870,12 @@ static int yaml_env_set_err_at(
         break;
     case YAML_ERR_FORBIDDEN_VAR:
         sb_addf(&err, "use of variables is forbidden, %s", msg);
+        break;
+    case YAML_ERR_INVALID_ALIAS:
+        sb_addf(&err, "invalid alias, %s", msg);
+        break;
+    case YAML_ERR_INVALID_ANCHOR:
+        sb_addf(&err, "invalid anchor, %s", msg);
         break;
     }
 
@@ -1716,6 +1731,28 @@ t_handle_binary_tag(yaml_parse_t *nonnull env, yaml_data_t *nonnull data)
     return 0;
 }
 
+/* Apply the tag of a data, once the data is parsed. Applying it again
+ * changes nothing. */
+static int
+t_yaml_env_apply_tag(yaml_parse_t *nonnull env, yaml_data_t *nonnull data)
+{
+    data->span.start = data->tag_span->start;
+    if (lstr_equal(data->tag, LSTR("bin"))) {
+        RETHROW(t_handle_binary_tag(env, data));
+    }
+    /* The text of a tagged scalar starts at its tag: a template that uses
+     * it as the value of a variable keeps the tag, as older versions did.
+     * The span of an empty value can end on the next line. The IOP
+     * unpacker refuses a tag on a scalar of a field. */
+    if (data->type == YAML_DATA_SCALAR &&
+        data->scalar.type != YAML_SCALAR_STRING)
+    {
+        data->scalar.text = lstr_rtrim(yaml_span_to_lstr(&data->span));
+    }
+
+    return 0;
+}
+
 static int t_yaml_env_parse_tag(
     yaml_parse_t *nonnull env, const uint32_t min_indent,
     yaml_data_t *nonnull out, yaml_tag_type_t *nonnull type
@@ -1769,22 +1806,7 @@ static int t_yaml_env_parse_tag(
 
     RETHROW(t_yaml_env_parse_data(env, min_indent, out));
 
-    out->span.start = out->tag_span->start;
-
-    if (lstr_equal(out->tag, LSTR("bin"))) {
-        RETHROW(t_handle_binary_tag(env, out));
-    }
-    /* The text of a tagged scalar starts at its tag: a template that uses
-     * it as the value of a variable keeps the tag, as older versions did.
-     * The span of an empty value can end on the next line. The IOP
-     * unpacker refuses a tag on a scalar of a field. */
-    if (out->type == YAML_DATA_SCALAR &&
-        out->scalar.type != YAML_SCALAR_STRING)
-    {
-        out->scalar.text = lstr_rtrim(yaml_span_to_lstr(&out->span));
-    }
-
-    return 0;
+    return t_yaml_env_apply_tag(env, out);
 }
 
 static bool
@@ -3060,6 +3082,13 @@ t_yaml_env_parse_flow_key_val(yaml_parse_t *env, yaml_key_data_t *out)
     return 0;
 }
 
+static int t_yaml_env_parse_anchor(
+    yaml_parse_t *nonnull env, const uint32_t min_indent, bool in_flow,
+    yaml_data_t *nonnull out
+);
+static int
+t_yaml_env_parse_alias(yaml_parse_t *nonnull env, yaml_data_t *nonnull out);
+
 /* Parse a data of a flow context that is not a key-value mapping. */
 static int t_yaml_env_parse_flow_data(
     yaml_parse_t *nonnull env, yaml_data_t *nonnull out
@@ -3070,6 +3099,10 @@ static int t_yaml_env_parse_flow_data(
         return t_yaml_env_parse_flow_seq(env, out);
     case '{':
         return t_yaml_env_parse_flow_obj(env, out);
+    case '&':
+        return t_yaml_env_parse_anchor(env, 0, true, out);
+    case '*':
+        return t_yaml_env_parse_alias(env, out);
     default:
         return t_yaml_env_parse_scalar(env, true, out);
     }
@@ -3110,8 +3143,7 @@ end:
 
 /* Some data can have an "override" that modifies the previously parsed
  * content.
- * This is for example true for !include, and would be true for anchors
- * if implemented.
+ * Only the data of an !include can have an override.
  * These overrides are specified by defining an object on a greater
  * indentation than the including object:
  *
@@ -3502,6 +3534,228 @@ static int t_yaml_env_handle_override(
 
 /* }}} */
 /* }}} */
+/* {{{ Anchors and aliases */
+
+/* Parse the name of an anchor or an alias, after its '&' or '*'. */
+static int yaml_env_parse_anchor_name(
+    yaml_parse_t *nonnull env, lstr_t *nonnull name, yaml_span_t *nonnull span
+)
+{
+    /* ' ', '\t', '\r', '\n', ',', '[', ']', '{' and '}' */
+    static const ctype_desc_t ctype_anchor_end = {{
+        0x00002600,
+        0x00001001,
+        0x28000000,
+        0x28000000,
+        0x00000000,
+        0x00000000,
+        0x00000000,
+        0x00000000,
+    }};
+    yaml_pos_t start = yaml_env_get_pos(env);
+    yaml_error_t err_type;
+    pstream_t ps_name;
+
+    err_type = ps_peekc(env->ps) == '&' ? YAML_ERR_INVALID_ANCHOR
+                                        : YAML_ERR_INVALID_ALIAS;
+    yaml_env_skipc(env);
+    ps_name = ps_get_cspan(&env->ps, &ctype_anchor_end);
+    yaml_span_init(span, env, start, yaml_env_get_pos(env));
+    if (ps_done(&ps_name)) {
+        return yaml_env_set_err_at(
+            env, span, err_type,
+            "missing name, quote the value if it is a string"
+        );
+    }
+    *name = LSTR_PS_V(&ps_name);
+
+    return 0;
+}
+
+static const yaml__presentation_node__t *nullable yaml_doc_pres_get_root_node(
+    const yaml__document_presentation__t *nonnull pres
+)
+{
+    tab_for_each_ptr(mapping, &pres->mappings) {
+        if (lstr_equal(mapping->path, LSTR("!"))) {
+            return &mapping->node;
+        }
+    }
+
+    return NULL;
+}
+
+/* Get the presentation node that holds the quotes of a scalar. The node of
+ * an included document only holds the include: the quotes are in the root
+ * node of the included file. */
+static const yaml__presentation_node__t *nullable
+yaml_data_get_meaning_node(const yaml_data_t *nonnull data)
+{
+    const yaml__presentation_node__t *node = data->presentation;
+
+    while (node && node->included) {
+        node = yaml_doc_pres_get_root_node(
+            &node->included->document_presentation
+        );
+    }
+
+    return node;
+}
+
+/* Copy a data, so that an alias can be modified, for example by an
+ * override, without modifying its anchor. The presentation data stays with
+ * the anchor, except the quotes of a string: without them, the packer
+ * writes the string "true" as a boolean. */
+static void
+t_yaml_data_dup_ast(const yaml_data_t *nonnull src, yaml_data_t *nonnull dst)
+{
+    const yaml__presentation_node__t *pres = yaml_data_get_meaning_node(src);
+
+    *dst = *src;
+    dst->presentation = NULL;
+    if (pres && pres->quoted) {
+        dst->presentation = t_iop_new(yaml__presentation_node);
+        dst->presentation->quoted = true;
+    }
+
+    switch (src->type) {
+    case YAML_DATA_SCALAR:
+        break;
+
+    case YAML_DATA_SEQ:
+        dst->seq = t_new(yaml_seq_t, 1);
+        t_qv_init(&dst->seq->datas, src->seq->datas.len);
+        t_qv_init(&dst->seq->pres_nodes, 0);
+        tab_for_each_ptr(elem, &src->seq->datas) {
+            t_yaml_data_dup_ast(elem, qv_growlen(&dst->seq->datas, 1));
+        }
+        break;
+
+    case YAML_DATA_OBJ:
+        dst->obj = t_new(yaml_obj_t, 1);
+        t_qv_init(&dst->obj->fields, src->obj->fields.len);
+        tab_for_each_ptr(kd, &src->obj->fields) {
+            yaml_key_data_t *dst_kd = qv_growlen(&dst->obj->fields, 1);
+
+            *dst_kd = *kd;
+            dst_kd->key_presentation = NULL;
+            t_yaml_data_dup_ast(&kd->data, &dst_kd->data);
+        }
+        break;
+    }
+}
+
+/* Parse an alias, "*name": it gives a copy of the data of the anchor
+ * "&name". */
+static int
+t_yaml_env_parse_alias(yaml_parse_t *nonnull env, yaml_data_t *nonnull out)
+{
+    const yaml_data_t *anchor;
+    const yaml__presentation_node__t *meaning;
+    yaml_data_t alias;
+    yaml_span_t span;
+    lstr_t name;
+
+    assert(ps_peekc(env->ps) == '*');
+    /* As in standard YAML, an alias has no tag: its data keeps the tag of
+     * the anchored data. */
+    if (out->tag.s) {
+        return yaml_env_set_err_at(
+            env, out->tag_span, YAML_ERR_INVALID_TAG,
+            "an alias cannot have a tag"
+        );
+    }
+    if (env->anchored_data == out) {
+        return yaml_env_set_err(
+            env, YAML_ERR_INVALID_ALIAS, "an alias cannot have an anchor"
+        );
+    }
+    yaml_env_start_data(env, YAML_DATA_SCALAR, out);
+    RETHROW(yaml_env_parse_anchor_name(env, &name, &span));
+
+    anchor = qm_get_def_p_safe(yaml_data, &env->anchors, &name, NULL);
+    if (!anchor) {
+        return yaml_env_set_err_at(
+            env, &span, YAML_ERR_INVALID_ALIAS,
+            t_fmt(
+                "unknown anchor `%pL`, quote the value if it is a string",
+                &name
+            )
+        );
+    }
+    yaml_env_report_change(
+        env, &span, "'*' starts an alias; before, it was part of a string"
+    );
+
+    t_yaml_data_dup_ast(anchor, &alias);
+    yaml_env_end_data(env, out);
+    /* an error on the alias, or on its tag, points to it */
+    alias.span = out->span;
+    if (alias.tag_span) {
+        alias.tag_span = t_new(yaml_span_t, 1);
+        *alias.tag_span = out->span;
+    }
+    alias.presentation = out->presentation;
+    *out = alias;
+    /* as in t_yaml_data_dup_ast(), keep the quotes of a string */
+    meaning = yaml_data_get_meaning_node(anchor);
+    if (meaning && meaning->quoted) {
+        t_yaml_env_pres_set_quoted(env);
+    }
+
+    return 0;
+}
+
+/* Parse an anchor, "&name", and the data it names. A later anchor with
+ * the same name replaces it, as in standard YAML. */
+static int t_yaml_env_parse_anchor(
+    yaml_parse_t *nonnull env, const uint32_t min_indent, bool in_flow,
+    yaml_data_t *nonnull out
+)
+{
+    yaml_span_t span;
+    lstr_t name;
+
+    /* An include replaces its data once the data is parsed: an anchor after
+     * the include tag would name the data before the include. */
+    if (out->tag.s && get_tag_type(out->tag) != YAML_TAG_TYPE_NONE) {
+        return yaml_env_set_err(
+            env, YAML_ERR_INVALID_INCLUDE, "put the anchor before the tag"
+        );
+    }
+    /* as in standard YAML */
+    if (env->anchored_data == out) {
+        return yaml_env_set_err(
+            env, YAML_ERR_INVALID_ANCHOR, "a value cannot have two anchors"
+        );
+    }
+
+    assert(ps_peekc(env->ps) == '&');
+    RETHROW(yaml_env_parse_anchor_name(env, &name, &span));
+    yaml_env_report_change(
+        env, &span, "'&' starts an anchor; before, it was part of a string"
+    );
+    env->anchored_data = out;
+
+    if (in_flow) {
+        RETHROW(t_yaml_env_ltrim(env));
+        RETHROW(t_yaml_env_parse_flow_data(env, out));
+    } else {
+        RETHROW(t_yaml_env_parse_data(env, min_indent, out));
+    }
+    env->anchored_data = NULL;
+    /* A tag before the anchor is applied after this function: apply it
+     * now, so that the aliases copy the tagged data. */
+    if (out->tag_span) {
+        RETHROW(t_yaml_env_apply_tag(env, out));
+    }
+
+    qm_replace(yaml_data, &env->anchors, &name, *out);
+
+    return 0;
+}
+
+/* }}} */
 /* {{{ Data */
 
 /* XXX: out must have been initialized prior to the call */
@@ -3536,7 +3790,11 @@ static int t_yaml_env_parse_data(
         return 0;
     }
 
-    if (ps_peekc(env->ps) == '!') {
+    if (ps_peekc(env->ps) == '&') {
+        RETHROW(t_yaml_env_parse_anchor(env, min_indent, false, out));
+    } else if (ps_peekc(env->ps) == '*') {
+        RETHROW(t_yaml_env_parse_alias(env, out));
+    } else if (ps_peekc(env->ps) == '!') {
         yaml_tag_type_t type = YAML_TAG_TYPE_NONE;
 
         RETHROW(t_yaml_env_parse_tag(env, min_indent, out, &type));
@@ -3694,6 +3952,7 @@ yaml_parse_t *t_yaml_parse_new(int flags)
     if (flags & YAML_PARSE_REPORT_CHANGES) {
         env->changes = t_qv_new(yaml_change, 0);
     }
+    t_qm_init(yaml_data, &env->anchors, 0);
 
     return env;
 }
@@ -6431,6 +6690,7 @@ static int t_yaml_pack_data(
 )
 {
     const yaml__presentation_node__t *node;
+    const yaml__presentation_node__t *inline_node;
     yaml_pack_override_node_t *override = NULL;
     int res = 0;
 
@@ -6500,12 +6760,22 @@ static int t_yaml_pack_data(
         res += yaml_pack_tag(env, data->tag);
     }
 
+    inline_node = node;
     if (node && node->flow_mode && yaml_env_data_can_use_flow_mode(env, data))
     {
         GOTO_STATE(CLEAN);
         res += yaml_pack_flow_data(env, data, false);
         env->state = PACK_STATE_AFTER_DATA;
     } else {
+        /* A block collection starts on the next line: write its inline
+         * comment first, on the line of its key or of its "-". An alias of a
+         * block collection has such a comment: "key: *x # c". */
+        if ((data->type == YAML_DATA_SEQ && data->seq->datas.len > 0) ||
+            (data->type == YAML_DATA_OBJ && data->obj->fields.len > 0))
+        {
+            res += yaml_pack_pres_node_inline(env, inline_node);
+            inline_node = NULL;
+        }
         switch (data->type) {
         case YAML_DATA_SCALAR: {
             res += RETHROW(yaml_pack_scalar(env, &data->scalar, node, false));
@@ -6518,10 +6788,7 @@ static int t_yaml_pack_data(
             break;
         }
     }
-
-    if (node) {
-        res += yaml_pack_pres_node_inline(env, node);
-    }
+    res += yaml_pack_pres_node_inline(env, inline_node);
 
     return res;
 }

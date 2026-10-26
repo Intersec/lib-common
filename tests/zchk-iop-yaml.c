@@ -1145,6 +1145,30 @@ Z_GROUP_EXPORT(iop_yaml) {
             "     ^^^"
         );
 
+        /* an error on an alias points to the alias */
+        TST_ERROR(
+            0,
+            "j: &x foo\n"
+            "n: true\n"
+            "a: *x",
+            "<string>:3:4: " ERR_COMMON ": cannot set field `a`: "
+            "cannot set a string value in a field of type int\n"
+            "a: *x\n"
+            "   ^^"
+        );
+        /* so does an error on its tag */
+        TST_ERROR(
+            0,
+            "o: &x !tstiop.MyStructB { a: 1 }\n"
+            "j: foo\n"
+            "l: *x",
+            "<string>:3:4: " ERR_COMMON ": cannot set field `l`: "
+            "cannot unpack YAML as a `tstiop.MyUnionA` IOP union: wrong type "
+            "`tstiop.MyStructB` provided in tag, expected `tstiop.MyUnionA`\n"
+            "l: *x\n"
+            "   ^^"
+        );
+
 #undef ERR_COMMON
 #undef TST
 #undef TST_ERROR
@@ -1205,6 +1229,14 @@ Z_GROUP_EXPORT(iop_yaml) {
             "g: 5\n"
             "h: 5",
             NULL);
+
+        /* an alias of a number in a string field gives the text of the
+         * anchored number */
+        TST(&tstiop__my_struct_a_opt__s,
+            "a: &x 01\n"
+            "j: *x",
+            "a: 1\n"
+            "j: 01");
 
         /* keys can be quoted */
         TST(&tstiop__my_struct_a_opt__s,

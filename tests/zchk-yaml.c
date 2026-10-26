@@ -5716,6 +5716,245 @@ Z_GROUP_EXPORT(yaml) {
     /* }}} */
     /* {{{ Standard YAML */
 
+    Z_TEST(anchors) {
+        t_scope;
+        yaml_data_t data;
+        const yaml_data_t *base;
+        const yaml_data_t *copy;
+
+        /* an alias gives a copy of the data of its anchor */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "base: &b\n"
+            "  x: 1\n"
+            "  y: 2\n"
+            "copy: *b\n"
+            "merged:\n"
+            "  <<: *b\n"
+            "  y: 3\n"
+            "list: [ &s str, *s ]",
+
+            "base:\n"
+            "  x: 1\n"
+            "  y: 2\n"
+            "copy:\n"
+            "  x: 1\n"
+            "  y: 2\n"
+            "merged:\n"
+            "  <<:\n"
+            "    x: 1\n"
+            "    y: 2\n"
+            "  y: 3\n"
+            "list: [ str, str ]"
+        ));
+        base = &data.obj->fields.tab[0].data;
+        copy = &data.obj->fields.tab[1].data;
+        Z_ASSERT(base->obj != copy->obj);
+        Z_HELPER_RUN(z_check_yaml_data(copy, YAML_DATA_OBJ, 4, 7, 4, 9));
+
+        /* the inline comment after an alias of a block collection stays
+         * on the line of its key */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: &x\n"
+            "  k: 1\n"
+            "  l:\n"
+            "    m: 2\n"
+            "b: *x # c\n"
+            "c:\n"
+            "  - *x # d\n"
+            "e: 2",
+
+            "a:\n"
+            "  k: 1\n"
+            "  l:\n"
+            "    m: 2\n"
+            "b: # c\n"
+            "  k: 1\n"
+            "  l:\n"
+            "    m: 2\n"
+            "c:\n"
+            "  - # d\n"
+            "    k: 1\n"
+            "    l:\n"
+            "      m: 2\n"
+            "e: 2"
+        ));
+
+        /* a variable in a string, bound to an alias of a number, gets the
+         * text of the anchored number */
+        Z_HELPER_RUN(z_write_yaml_file("alias_var.yml", "<$(v)>"));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: &x 01\n"
+            "b: !include:alias_var.yml\n"
+            "  variables:\n"
+            "    v: *x",
+
+            "a: 1\n"
+            "b: <01>"
+        ));
+
+        /* a '\r' of a CRLF line end is not part of the name */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: &x 1\r\n"
+            "b: *x\r\n",
+
+            "a: 1\n"
+            "b: 1"
+        ));
+
+        /* a later anchor with the same name replaces the first one */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "[ &a 1, &a 2, *a ]", "[ 1, 2, 2 ]"
+        ));
+
+        /* An alias has its own span, so that an error points to it. The
+         * copy of a scalar keeps the text of the anchored scalar. */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "a: &x 01\nb: [ k: *x ]",
+            "a: 1\nb: [ k: 1 ]"
+        ));
+        copy = &data.obj->fields.tab[1].data.seq->datas.tab[0];
+        Z_HELPER_RUN(z_check_yaml_data(copy, YAML_DATA_OBJ, 2, 6, 2, 11));
+        copy = &copy->obj->fields.tab[0].data;
+        Z_HELPER_RUN(z_check_yaml_data(copy, YAML_DATA_SCALAR, 2, 9, 2, 11));
+        Z_ASSERT_LSTREQUAL(copy->scalar.text, LSTR("01"));
+
+        /* an alias cannot have a tag */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "a: &x 1\nb: !foo *x",
+
+            "<string>:2:4: invalid tag, an alias cannot have a tag\n"
+            "b: !foo *x\n"
+            "   ^^^^"
+        ));
+
+        /* an include replaces its data after the anchor recorded it */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "a: !include:x.yml &x\nb: *x",
+
+            "<string>:1:19: invalid include, put the anchor before the tag\n"
+            "a: !include:x.yml &x\n"
+            "                  ^"
+        ));
+
+        /* as in standard YAML, a value has one anchor at most, and an alias
+         * has none */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "a: &x &y 1",
+
+            "<string>:1:7: invalid anchor, a value cannot have two anchors\n"
+            "a: &x &y 1\n"
+            "      ^"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "- &x\n  &y 1",
+
+            "<string>:2:3: invalid anchor, a value cannot have two anchors\n"
+            "  &y 1\n"
+            "  ^"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "a: &x 1\nb: &y *x",
+
+            "<string>:2:7: invalid alias, an alias cannot have an anchor\n"
+            "b: &y *x\n"
+            "      ^"
+        ));
+
+        /* a tag before the anchor applies to the anchored data */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "- !bin &x SGk=\n"
+            "- *x",
+
+            "- !bin SGk=\n"
+            "- !bin SGk="
+        ));
+        Z_ASSERT(data.seq->datas.tab[1].scalar.type == YAML_SCALAR_BYTES);
+
+        /* an alias keeps the quotes of its strings: "true" stays a string */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: &x \"true\"\n"
+            "b: *x\n"
+            "c: &y\n"
+            "  k: \"12\"\n"
+            "d: *y",
+
+            "a: \"true\"\n"
+            "b: \"true\"\n"
+            "c:\n"
+            "  k: \"12\"\n"
+            "d:\n"
+            "  k: \"12\""
+        ));
+        /* and the quotes of an included string */
+        Z_HELPER_RUN(z_write_yaml_file("alias_str.yml", "\"true\""));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: &x !include:alias_str.yml\n"
+            "b: *x",
+
+            "a: \"true\"\n"
+            "b: \"true\""
+        ));
+
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "a: *x",
+
+            "<string>:1:4: invalid alias, unknown anchor `x`, quote the "
+            "value if it is a string\n"
+            "a: *x\n"
+            "   ^^"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "a: & b",
+
+            "<string>:1:4: invalid anchor, missing name, quote the value if "
+            "it is a string\n"
+            "a: & b\n"
+            "   ^"
+        ));
+
+        /* the anchors of a file are not visible in its included files */
+        Z_HELPER_RUN(z_write_yaml_file("anchor_inc.yml", "b: *p"));
+        Z_HELPER_RUN(z_yaml_test_file_parse_fail(
+            "a: &p 1\n"
+            "c: !include:anchor_inc.yml",
+
+            "input.yml:2:4: error in included file\n"
+            "c: !include:anchor_inc.yml\n"
+            "   ^ starting here\n"
+            "anchor_inc.yml:1:4: invalid alias, unknown anchor `p`, quote "
+            "the value if it is a string\n"
+            "b: *p\n"
+            "   ^^"
+        ));
+
+        /* the copy is deep: an override of the alias does not change its
+         * anchor */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "anchor_copy.yml", "base: &b { x: 1, n: { m: 1 } }\n"
+                               "copy: *b"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "!include:anchor_copy.yml\n"
+            "copy:\n"
+            "  n:\n"
+            "    m: 2",
+
+            "base: { x: 1, n: { m: 1 } }\n"
+            "copy:\n"
+            "  x: 1\n"
+            "  n:\n"
+            "    m: 2"
+        ));
+    } Z_TEST_END;
+
     Z_TEST(report_changes) {
         t_scope;
 
@@ -5854,6 +6093,22 @@ Z_GROUP_EXPORT(yaml) {
             "was kept as is\n"
             "a: \"x\\\ty\"\n"
             "   ^^^^^^\n"
+        ));
+
+        Z_HELPER_RUN(z_write_yaml_file(
+            "anchors.yml", "a: &x 1\n"
+                           "b: *x"
+        ));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "anchors.yml", 2,
+            "anchors.yml:1:4: '&' starts an anchor; before, it was part of a "
+            "string\n"
+            "a: &x 1\n"
+            "   ^^\n"
+            "anchors.yml:2:4: '*' starts an alias; before, it was part of a "
+            "string\n"
+            "b: *x\n"
+            "   ^^\n"
         ));
 
         Z_HELPER_RUN(z_write_yaml_file("no_changes.yml", "a: \"b\""));
