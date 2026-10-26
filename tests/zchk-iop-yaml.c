@@ -1018,10 +1018,19 @@ Z_GROUP_EXPORT(iop_yaml) {
             "         ^ starting here"
         );
 
-        /* as in IOP JSON, a struct has no "_class" field */
+        /* a string in a bytes field must be Base64 */
         st = &tstiop__my_struct_a_opt__s;
 #undef ERR_COMMON
 #define ERR_COMMON "cannot unpack YAML as a `tstiop.MyStructAOpt` IOP struct"
+        TST_ERROR(
+            0, "i: not base64!",
+            "<string>:1:4: " ERR_COMMON ": cannot set field `i`: "
+            "the value must be encoded in base64\n"
+            "i: not base64!\n"
+            "   ^^^^^^^^^^^"
+        );
+
+        /* as in IOP JSON, a struct has no "_class" field */
         TST_ERROR(
             0, "_class: tstiop.MyStructAOpt",
             "<string>:1:1: " ERR_COMMON ": unknown field `_class`\n"
@@ -1245,6 +1254,9 @@ Z_GROUP_EXPORT(iop_yaml) {
             "a: 1\n"
             "b: 2");
 
+        /* a string in a bytes field is Base64, as in IOP JSON */
+        TST(&tstiop__my_struct_a_opt__s, "i: YmxvYg==", "i: !bin YmxvYg==");
+
         /* ~ can be used to indicate a field is present */
         TST(&tstiop__my_struct_a_opt__s, "v: ~", "v: {}");
         TST(&tstiop__my_struct_a_opt__s, "v: {}", NULL);
@@ -1423,6 +1435,116 @@ Z_GROUP_EXPORT(iop_yaml) {
             NULL);
 
 #undef TST
+    } Z_TEST_END;
+    /* }}} */
+    Z_TEST(report_changes) { /* {{{ */
+        t_scope;
+        iop_env_ctx_scope(iop_env, iop_env_ctx);
+        yaml_parse_t *env;
+        yaml_data_t data;
+        void *res = NULL;
+        SB_1k(err);
+        SB_1k(changes);
+
+        /* The unpacker reports a string in a bytes field: older versions
+         * took it as is. A "!bin" tag already decoded the data. */
+        env = t_yaml_parse_new(YAML_PARSE_REPORT_CHANGES);
+        yaml_parse_attach_ps(
+            env, ps_initstr(
+                     "i: YmxvYg==\n"
+                     "j: !bin YmxvYg=="
+                 )
+        );
+        Z_ASSERT_N(t_yaml_parse(env, &data, &err), "%pL", &err);
+        Z_ASSERT_N(
+            t_iop_yunpack_ptr_yaml_data(
+                iop_env_ctx, &data, &tstiop__my_struct_a_opt__s, &res, 0, &err
+            ),
+            "%pL", &err
+        );
+        Z_ASSERT_EQ(yaml_parse_print_changes(env, &changes), 1);
+        Z_ASSERT_STREQUAL(
+            changes.data,
+            "<string>:1:4: a string in a bytes field is decoded from Base64; "
+            "before, it was taken as is\n"
+            "i: YmxvYg==\n"
+            "   ^^^^^^^^\n"
+        );
+        yaml_parse_delete(&env);
+
+        /* The unpacker can report from a nested t_frame:
+         * the first report is in a nested frame, the next ones are in the
+         * frame of the parsing. */
+        env = t_yaml_parse_new(YAML_PARSE_REPORT_CHANGES);
+        yaml_parse_attach_ps(env, ps_initstr("i: YmxvYg=="));
+        Z_ASSERT_N(t_yaml_parse(env, &data, &err), "%pL", &err);
+        {
+            t_scope;
+            void *frame_res = NULL;
+
+            Z_ASSERT_N(
+                t_iop_yunpack_ptr_yaml_data(
+                    iop_env_ctx, &data, &tstiop__my_struct_a_opt__s,
+                    &frame_res, 0, &err
+                ),
+                "%pL", &err
+            );
+        }
+        for (int i = 0; i < 100; i++) {
+            void *frame_res = NULL;
+
+            Z_ASSERT_N(
+                t_iop_yunpack_ptr_yaml_data(
+                    iop_env_ctx, &data, &tstiop__my_struct_a_opt__s,
+                    &frame_res, 0, &err
+                ),
+                "%pL", &err
+            );
+        }
+        sb_reset(&changes);
+        Z_ASSERT_EQ(yaml_parse_print_changes(env, &changes), 101);
+        Z_ASSERT(strstart(
+            changes.data,
+            "<string>:1:4: a string in a bytes field is decoded from Base64; "
+            "before, it was taken as is\n"
+            "i: YmxvYg==\n"
+            "   ^^^^^^^^\n",
+            NULL
+        ));
+        yaml_parse_delete(&env);
+
+        /* An empty string gives the same empty data as before. */
+        env = t_yaml_parse_new(YAML_PARSE_REPORT_CHANGES);
+        yaml_parse_attach_ps(env, ps_initstr("i: \"\""));
+        Z_ASSERT_N(t_yaml_parse(env, &data, &err), "%pL", &err);
+        Z_ASSERT_N(
+            t_iop_yunpack_ptr_yaml_data(
+                iop_env_ctx, &data, &tstiop__my_struct_a_opt__s, &res, 0, &err
+            ),
+            "%pL", &err
+        );
+        sb_reset(&changes);
+        Z_ASSERT_ZERO(yaml_parse_print_changes(env, &changes));
+        yaml_parse_delete(&env);
+
+        /* An AST that code built has no parsing env to report to. */
+        {
+            tstiop__my_struct_a_opt__t *opt;
+            yaml_data_t field;
+
+            t_yaml_data_new_obj(&data, 1);
+            yaml_data_set_string(&field, LSTR("YmxvYg=="));
+            yaml_obj_add_field(&data, LSTR("i"), field);
+            Z_ASSERT_N(
+                t_iop_yunpack_ptr_yaml_data(
+                    iop_env_ctx, &data, &tstiop__my_struct_a_opt__s, &res, 0,
+                    &err
+                ),
+                "%pL", &err
+            );
+            opt = res;
+            Z_ASSERT_LSTREQUAL(opt->i, LSTR("blob"));
+        }
     } Z_TEST_END;
     /* }}} */
     Z_TEST(unpack_compat) { /* {{{ */

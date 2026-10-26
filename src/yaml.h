@@ -215,7 +215,9 @@ typedef enum yaml_parse_flags_t {
      *    "...": the marker was part of the string.
      *
      * With this flag, the parser records each of these constructs in the
-     * document and in its included files. Get them with
+     * document and in its included files. The IOP unpacker also records
+     * the strings in bytes fields: older versions took them as is; now,
+     * they are decoded from Base64, as in IOP JSON. Get them with
      * yaml_parse_print_changes(). Use it to check that a document keeps
      * its meaning after an upgrade.
      */

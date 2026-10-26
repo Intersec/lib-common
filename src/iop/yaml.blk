@@ -127,6 +127,29 @@ static yunpack_res_t t_yaml_string_to_iop_field(
     }
 }
 
+/* Decode the Base64 string of \p data, and report the change of meaning:
+ * older versions took the string as is. */
+static yunpack_res_t
+t_yaml_base64_decode(const yaml_data_t *nonnull data, lstr_t *nonnull out)
+{
+    lstr_t str = data->scalar.s;
+    sb_t sb;
+
+    t_sb_init(&sb, DIV_ROUND_UP(str.len * 3, 4) + 1);
+    if (sb_add_lstr_unb64(&sb, str) < 0) {
+        return YUNPACK_INVALID_B64_VAL;
+    }
+    *out = LSTR_SB_V(&sb);
+    if (str.len > 0) {
+        yaml_span_report_change(
+            &data->span, "a string in a bytes field is decoded from Base64; "
+                         "before, it was taken as is"
+        );
+    }
+
+    return YUNPACK_OK;
+}
+
 static void
 t_set_string_from_text(const yaml_data_t *nonnull data, lstr_t *nonnull out)
 {
@@ -323,6 +346,13 @@ static yunpack_res_t t_yaml_scalar_to_iop_field(
     case YAML_SCALAR_NULL:
         return t_yaml_nil_to_iop_field(env, data, fdesc, in_array, out);
     case YAML_SCALAR_STRING:
+        if (fdesc->type == IOP_T_DATA) {
+            /* A string in a bytes field is Base64, as in IOP JSON. The
+             * binary data of a "!bin" tag or of a raw include is already
+             * decoded. */
+            return t_yaml_base64_decode(data, out);
+        }
+        /* FALLTHROUGH */
     case YAML_SCALAR_BYTES:
         return t_yaml_string_to_iop_field(scalar->s, fdesc, out);
     case YAML_SCALAR_DOUBLE:

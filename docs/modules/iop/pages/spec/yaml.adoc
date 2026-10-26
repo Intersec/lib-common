@@ -168,6 +168,7 @@ resource:
   integers (strict enums validate the value).
 * Numbers and booleans coerce into string fields using their source
   text; integers coerce into doubles.
+* A string in a `bytes` field is read as Base64, as in IOP JSON.
 
 IOP mapping failures — type mismatches, out-of-range values, invalid
 enum values, invalid Base64, unknown or missing fields, wrong union
@@ -282,8 +283,9 @@ merged:
 
 == Changes from older versions
 
-Older versions of the parser read some constructs differently from
-standard YAML. The parser now follows standard YAML for them:
+Older versions read some constructs differently. The parser now
+follows standard YAML for them, and the IOP unpacker reads a string in a
+`bytes` field as Base64, as IOP JSON does:
 
 [cols="2,3,3"]
 |===
@@ -301,11 +303,13 @@ standard YAML. The parser now follows standard YAML for them:
 | a block scalar header, `\|` or `>` with its indicators such as `\|-` or `>2`, with no content line, or with lines that all start with `#` or hold only blanks | the header as a string, such as `\|-`, and comments or empty lines | a block scalar
 | `"a\<line break>b"` | a backslash and a line break | the lines joined: `ab`
 | `---` before a document on one line, such as `--- text`, or a document of only `...` | part of the string | a document marker
+| a string in a `bytes` field | the bytes of the string | the bytes decoded from Base64
 |===
 
 To check that a document keeps its meaning, parse it with the flag
 `YAML_PARSE_REPORT_CHANGES`: the parser then reports each of these
-constructs, in the document and in its included files.
+constructs, in the document and in its included files. The IOP
+unpacker reports the strings in `bytes` fields.
 
 == Presentation round-trip
 
