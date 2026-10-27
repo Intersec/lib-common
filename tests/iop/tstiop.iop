@@ -661,6 +661,7 @@ struct FirstDiffSt {
     int[] tab;
     FirstDiffC0? o;
     FirstDiffEnum? e;
+    TestUnion? u;
     double d;
     double? optD;
     double[] dTab;

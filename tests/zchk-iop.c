@@ -10788,6 +10788,8 @@ Z_GROUP_EXPORT(iop) {
         z_first_diff_st__t d2;
         z_first_diff_c1__t c1;
         z_first_diff_c2__t c2;
+        tstiop__test_union__t u1;
+        tstiop__test_union__t u2;
         int tab1[] = {1, 2, 3};
         int tab2[] = {1};
         int tab3[] = {1, 3, 3};
@@ -10893,6 +10895,23 @@ Z_GROUP_EXPORT(iop) {
         Z_ASSERT_STREQUAL(
             diff_desc.data, "field `e`: "
                             "value differs (A(0) vs C(2))"
+        );
+
+        u1 = IOP_UNION(tstiop__test_union, i, 1);
+        u2 = IOP_UNION(tstiop__test_union, s, LSTR("1"));
+        Z_ASSERT_N(
+            iop_first_diff_desc(&tstiop__test_union__s, &u1, &u2, &diff_desc)
+        );
+        Z_ASSERT_STREQUAL(diff_desc.data, "union field differs (`i` vs `s`)");
+
+        d2 = d1;
+        d1.u = &u1;
+        d2.u = &u2;
+        Z_ASSERT_N(
+            iop_first_diff_desc(&z_first_diff_st__s, &d1, &d2, &diff_desc)
+        );
+        Z_ASSERT_STREQUAL(
+            diff_desc.data, "field `u`: union field differs (`i` vs `s`)"
         );
 
         /* Doubles are compared with a tolerance: a one-ULP difference is

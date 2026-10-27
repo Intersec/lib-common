@@ -1935,7 +1935,7 @@ static int __iop_first_diff(
                 diff_desc, "union field differs (`%*pU` vs `%*pU`)",
                 (uint16_t)tag_v1, st, (uint16_t)tag_v2, st
             );
-            return -1;
+            return 0;
         }
 
         fdesc = get_union_field(st, v1);
