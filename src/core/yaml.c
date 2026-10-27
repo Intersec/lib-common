@@ -2376,14 +2376,17 @@ t_yaml_env_parse_scalar(yaml_parse_t *env, bool in_flow, yaml_data_t *out)
     line = LSTR_PS_V(&ps_line);
     yaml_env_end_data(env, out);
 
-    /* special strings */
-    if (yaml_parse_special_scalar(line, &out->scalar) >= 0) {
-        return 0;
-    }
+    /* The Base64 text of a binary tag is a string, even "1234". */
+    if (!lstr_equal(out->tag, LSTR("bin"))) {
+        /* special strings */
+        if (yaml_parse_special_scalar(line, &out->scalar) >= 0) {
+            return 0;
+        }
 
-    /* try to parse it as a int/uint or float */
-    if (yaml_parse_numeric_scalar(line, &out->scalar) >= 0) {
-        return 0;
+        /* try to parse it as a int/uint or float */
+        if (yaml_parse_numeric_scalar(line, &out->scalar) >= 0) {
+            return 0;
+        }
     }
 
     /* If all else fail, it is a string. */

@@ -2498,6 +2498,15 @@ Z_GROUP_EXPORT(yaml) {
             z_check_yaml_scalar(&data, YAML_SCALAR_BYTES, 1, 1, 1, 12)
         );
         Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR_DATA_V("\xd7\x6d\xf8", 3));
+        /* the binary tag reads the text of a plain scalar, even if it reads
+         * as a number */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "!bin 1234", NULL
+        ));
+        Z_HELPER_RUN(
+            z_check_yaml_scalar(&data, YAML_SCALAR_BYTES, 1, 1, 1, 10)
+        );
+        Z_ASSERT_LSTREQUAL(data.scalar.s, LSTR_DATA_V("\xd7\x6d\xf8", 3));
     } Z_TEST_END;
 
     /* }}} */
