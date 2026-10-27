@@ -103,36 +103,27 @@ void crypto_rand_bytes(void *dest, size_t len)
 }
 
 /*
- RFC 4122
+ RFC 9562 §5.4, UUID version 4:
       0                   1                   2                   3
     0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-   |                          time_low                             |
+   |                           random_a                            |
    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-   |       time_mid                |         time_hi_and_version   |
+   |          random_a             |  ver  |       random_b        |
    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-   |clk_seq_hi_res |  clk_seq_low  |         node (0-1)            |
+   |var|                       random_c                            |
    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-   |                         node (2-5)                            |
+   |                           random_c                            |
    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 
- §4.4:
-   +--------+--------+--------+--------+
-   |........|........|........|........|
-   |........|........|0100....|........|
-   |10......|........|........|........|
-   |........|........|........|........|
-   +--------+--------+--------+--------+
-
-  IOW gives a uuid under the form:
+ ver is 0b0100, in the high nibble of uuid[6].
+ var is 0b10, in the 2 high bits of uuid[8].
+ The UUID takes the form:
     xxxxxxxx-xxxx-4xxx-[89ab]xxx-xxxxxxxxxxxx
 */
 void rand_generate_uuid_v4(uuid_t uuid)
 {
-    ((uint32_t *)uuid)[0] = rand32();
-    ((uint32_t *)uuid)[1] = rand32();
-    ((uint32_t *)uuid)[2] = rand32();
-    ((uint32_t *)uuid)[3] = rand32();
+    crypto_rand_bytes(uuid, sizeof(uuid_t));
 
     uuid[6] = (uuid[6] & 0x0f) | 0x40;
     uuid[8] = (uuid[8] & 0x3f) | 0x80;

@@ -71,6 +71,11 @@ void crypto_rand_bytes(void *nonnull dest, size_t len);
 
 #  define UUID_HEX_LEN (32 + 4)
 typedef uint8_t uuid_t[16];
+
+/** Generate a version 4 UUID from crypto_rand_bytes().
+ *
+ * The process panics if the system generator cannot be read.
+ */
 void rand_generate_uuid_v4(uuid_t uuid);
 #  ifndef __cplusplus
 void __uuid_fmt(char buf[static UUID_HEX_LEN], uuid_t uuid);

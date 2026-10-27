@@ -547,8 +547,8 @@ int ssl_encrypt_pkey_sb(ssl_ctx_t *ctx, lstr_t data, sb_t *out)
     }
 
     /* Otherwise, generate AES-256 key and initialisation vector. */
-    THROW_IF(RAND_bytes(key.data, 32) != 1, -1);
-    THROW_IF(RAND_bytes(iv.data, 16) != 1, -1);
+    crypto_rand_bytes(key.data, key.len);
+    crypto_rand_bytes(iv.data, iv.len);
 
     /* Append the encrypted AES key, its IV, and the first data. */
     sb_add_lstr(&rsa_buf, key);

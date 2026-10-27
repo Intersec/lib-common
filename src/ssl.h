@@ -317,6 +317,8 @@ __must_check__ int ssl_encrypt_reset(ssl_ctx_t *ctx, sb_t *out);
  * single RSA message, we use hybrid cryptography (RSA + AES). The format is
  * described in the code.
  *
+ * The process panics if the system generator cannot be read.
+ *
  * \param[in]  ctx  An ssl context initialized with an RSA key.
  * \param[in]  data  The data to encrypt.
  * \param[out]  out  The buffer where encrypted data are accumulated.

@@ -44,6 +44,21 @@ Z_GROUP_EXPORT(core_havege) {
         number1 = rand_range(-10, 10);
         Z_ASSERT(number1 >= -10 && number1 <= 10);
     } Z_TEST_END;
+
+    Z_TEST(uuid_v4) {
+        uuid_t uuid1;
+        uuid_t uuid2;
+
+        /* A UUID must not depend on the seed of the rand() family. */
+        is_rand_set_seed(42);
+        rand_generate_uuid_v4(uuid1);
+        is_rand_set_seed(42);
+        rand_generate_uuid_v4(uuid2);
+        Z_ASSERT_NE(memcmp(uuid1, uuid2, sizeof(uuid_t)), 0);
+
+        Z_ASSERT_EQ(uuid1[6] & 0xf0, 0x40, "version 4");
+        Z_ASSERT_EQ(uuid1[8] & 0xc0, 0x80, "RFC 9562 variant");
+    } Z_TEST_END;
 } Z_GROUP_END;
 
 /* LCOV_EXCL_STOP */
