@@ -1658,29 +1658,49 @@ cdef class StructUnionBase(Basic):
         """Deprecated, use to_yaml() instead."""
         return self.to_yaml()
 
-    def to_bin(StructUnionBase self):
+    def to_bin(StructUnionBase self, *, bint skip_default=False,
+               bint skip_private=False):
         """Format the struct or union object as binary.
+
+        Parameters
+        ----------
+        skip_default : bool, optional
+            Skip the fields that have their default value. A reader with
+            another default value for a field then reads its own default.
+        skip_private : bool, optional
+            Skip the private fields.
 
         Returns
         -------
-        str
-            The formatted string.
+        bytes
+            The formatted bytes.
         """
-        return format_py_obj_to_bin(self)
+        return format_py_obj_to_bin(
+            self, bpack_flags(skip_default, skip_private))
 
     def __bin__(StructUnionBase self):
         """Deprecated, use to_bin() instead."""
         return self.to_bin()
 
-    def to_hex(StructUnionBase self):
+    def to_hex(StructUnionBase self, *, bint skip_default=False,
+               bint skip_private=False):
         """Format the struct or union object as hex.
+
+        Parameters
+        ----------
+        skip_default : bool, optional
+            Skip the fields that have their default value. A reader with
+            another default value for a field then reads its own default.
+        skip_private : bool, optional
+            Skip the private fields.
 
         Returns
         -------
         str
             The formatted string.
         """
-        return format_py_obj_to_hex(self)
+        return format_py_obj_to_hex(
+            self, bpack_flags(skip_default, skip_private))
 
     # XXX: Ugly hack to avoid that cython uses __hex__ as the function to
     # convert a number to hexadecimal with the hex() function.
@@ -4357,50 +4377,74 @@ cdef str format_py_obj_to_yaml(StructUnionBase py_obj, unsigned flags,
     return lstr_to_py_str(LSTR_SB_V(&sb))
 
 
-cdef bytes format_py_obj_to_bin(StructUnionBase py_obj):
+cdef unsigned bpack_flags(cbool skip_default, cbool skip_private):
+    """Get the binary packing flags of the arguments of to_bin()."""
+    cdef unsigned flags = 0
+
+    if skip_default:
+        flags |= IOP_BPACK_SKIP_DEFVAL
+    if skip_private:
+        flags |= IOP_BPACK_SKIP_PRIVATE
+    return flags
+
+
+cdef lstr_t t_bpack_py_obj(StructUnionBase py_obj, unsigned flags):
+    """Pack struct or union object to binary on the t_stack.
+
+    No IOP_BPACK_STRICT: to_json() and to_yaml() do not check the
+    constraints either.
+    """
+    cdef void *val = NULL
+
+    mp_iop_py_obj_to_c_val(t_pool(), False, py_obj, &val)
+    return t_iop_bpack_struct_flags(struct_union_get_desc(py_obj), val,
+                                    flags)
+
+
+cdef bytes format_py_obj_to_bin(StructUnionBase py_obj, unsigned flags):
     """Format struct or union object to bin str.
 
     Parameters
     ----------
     py_obj
         The struct or union python object to format.
+    flags
+        The binary packing flags, see iop_bpack_flags.
 
     Returns
     -------
         The formatted string.
     """
     cdef t_scope_t t_scope_guard = t_scope_init()
-    cdef void *val = NULL
     cdef lstr_t bin_lstr
 
     t_scope_ignore(t_scope_guard)
-    mp_iop_py_obj_to_c_val(t_pool(), False, py_obj, &val)
-    bin_lstr = t_iop_bpack_struct(struct_union_get_desc(py_obj), val)
+    bin_lstr = t_bpack_py_obj(py_obj, flags)
     return lstr_to_py_bytes(bin_lstr)
 
 
-cdef str format_py_obj_to_hex(StructUnionBase py_obj):
+cdef str format_py_obj_to_hex(StructUnionBase py_obj, unsigned flags):
     """Format struct or union object to hex str.
 
     Parameters
     ----------
     py_obj
         The struct or union python object to format.
+    flags
+        The binary packing flags, see iop_bpack_flags.
 
     Returns
     -------
         The formatted string.
     """
     cdef t_scope_t t_scope_guard = t_scope_init()
-    cdef void *val = NULL
     cdef lstr_t bin_lstr
     cdef int hsize
     cdef char *hex_str
     cdef int res_size
 
     t_scope_ignore(t_scope_guard)
-    mp_iop_py_obj_to_c_val(t_pool(), False, py_obj, &val)
-    bin_lstr = t_iop_bpack_struct(struct_union_get_desc(py_obj), val)
+    bin_lstr = t_bpack_py_obj(py_obj, flags)
 
     hsize = bin_lstr.len * 2 + 1
     hex_str = t_new_char(hsize)

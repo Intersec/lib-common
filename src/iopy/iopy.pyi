@@ -238,29 +238,15 @@ class StructUnionBase(Basic):
     ) -> str: ...
     def to_bin(
         self,
-        no_whitespaces: bool | None = None,
-        no_trailing_eol: bool | None = None,
-        skip_private: bool | None = None,
-        skip_default: bool | None = None,
-        skip_empty_arrays: bool | None = None,
-        skip_empty_structs: bool | None = None,
-        shorten_data: bool | None = None,
-        skip_class_names: bool | None = None,
-        skip_optional_class_names: bool | None = None,
-        minimal: bool | None = None,
+        *,
+        skip_default: bool = False,
+        skip_private: bool = False,
     ) -> bytes: ...
     def to_hex(
         self,
-        no_whitespaces: bool | None = None,
-        no_trailing_eol: bool | None = None,
-        skip_private: bool | None = None,
-        skip_default: bool | None = None,
-        skip_empty_arrays: bool | None = None,
-        skip_empty_structs: bool | None = None,
-        shorten_data: bool | None = None,
-        skip_class_names: bool | None = None,
-        skip_optional_class_names: bool | None = None,
-        minimal: bool | None = None,
+        *,
+        skip_default: bool = False,
+        skip_private: bool = False,
     ) -> str: ...
     def to_xml(
         self,

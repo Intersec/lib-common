@@ -399,6 +399,18 @@ class IopyTest(z.TestCase):
         exp = b'\x01\x05plop\x00\x02\x05plip\x00\x03\x05plup\x00'
         self.assertEqual(exp, b.to_bin())
 
+    def test_to_bin_flags(self) -> None:
+        b = self.p.test.ClassB(field1=0, field2=0, priv=True)
+        exp = b'\x80\x02\x81\x00\x82\x01\x80\x01\x81\x00'
+        self.assertEqual(exp, b.to_bin())
+        self.assertEqual(exp.hex(), b.to_hex())
+        exp = b'\x80\x02\x82\x01'
+        self.assertEqual(exp, b.to_bin(skip_default=True))
+        self.assertEqual(exp.hex(), b.to_hex(skip_default=True))
+        exp = b'\x80\x02\x81\x00\x80\x01\x81\x00'
+        self.assertEqual(exp, b.to_bin(skip_private=True))
+        self.assertEqual(exp.hex(), b.to_hex(skip_private=True))
+
     def test_to_hex(self) -> None:
         b = self.p.test.StructB(a='plop', b='plip', tab=['plup'])
         exp = '0105706c6f70000205706c6970000305706c757000'

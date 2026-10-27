@@ -110,7 +110,8 @@ apply to `to_dict`); `minimal=True` turns on the lossless reductions at
 once. `to_yaml()` takes its own keyword-only flags: `skip_private`,
 `skip_default`, `skip_empty_arrays`, `skip_empty_structs` and
 `skip_optional_class_names`, all on by default except `skip_private`,
-and `standard=True` to write standard YAML.
+and `standard=True` to write standard YAML. `to_bin()` and `to_hex()`
+take only `skip_default` and `skip_private`.
 
 [source,python]
 ----
