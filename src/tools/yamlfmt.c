@@ -136,7 +136,360 @@ static const iop_struct_t *nullable get_document_type(
     return get_iop_type(iop_env_ctx, type_name, err);
 }
 
-/* Parse a document, and unpack it into its IOP type. */
+static void yaml_data_set_string_fields(
+    const iop_env_ctx_t *nonnull iop_env_ctx, const iop_struct_t *nonnull st,
+    yaml_data_t *nonnull data
+);
+
+/* Get the type of an object of a field of type \p st: a class field can
+ * hold a subclass, which the tag or the "_class" key of the object gives. */
+static const iop_struct_t *nonnull yaml_data_get_struct(
+    const iop_env_ctx_t *nonnull iop_env_ctx,
+    const yaml_data_t *nullable data, const iop_struct_t *nonnull st
+)
+{
+    lstr_t type_name = data ? yaml_data_get_type_name(data) : LSTR_NULL_V;
+
+    if (type_name.s) {
+        st = iop_env_ctx_get_struct(iop_env_ctx, type_name) ?: st;
+    }
+
+    return st;
+}
+
+static const yaml_data_t *nullable
+yaml_data_get_field(const yaml_data_t *nullable data, lstr_t key)
+{
+    if (!data || data->type != YAML_DATA_OBJ) {
+        return NULL;
+    }
+    tab_for_each_ptr(kd, &data->obj->fields) {
+        if (lstr_equal(kd->key, key)) {
+            return &kd->data;
+        }
+    }
+
+    return NULL;
+}
+
+/* Whether \p data is a number or a boolean. After a successful unpack, a
+ * string field never holds a negative integer. */
+static bool yaml_data_is_number_or_bool(const yaml_data_t *nonnull data)
+{
+    if (data->type != YAML_DATA_SCALAR) {
+        return false;
+    }
+    switch (data->scalar.type) {
+    case YAML_SCALAR_DOUBLE:
+    case YAML_SCALAR_UINT:
+    case YAML_SCALAR_BOOL:
+        return true;
+    case YAML_SCALAR_INT:
+    case YAML_SCALAR_STRING:
+    case YAML_SCALAR_NULL:
+    case YAML_SCALAR_BYTES:
+        return false;
+    }
+
+    return false;
+}
+
+static void yaml_data_set_field_strings(
+    const iop_env_ctx_t *nonnull iop_env_ctx,
+    const iop_field_t *nonnull fdesc, yaml_data_t *nonnull data
+)
+{
+    if (fdesc->repeat == IOP_R_REPEATED && data->type == YAML_DATA_SEQ) {
+        tab_for_each_ptr(elem, &data->seq->datas) {
+            yaml_data_set_field_strings(iop_env_ctx, fdesc, elem);
+        }
+        return;
+    }
+
+    switch (fdesc->type) {
+    case IOP_T_STRING:
+        if (yaml_data_is_number_or_bool(data)) {
+            data->scalar.type = YAML_SCALAR_STRING;
+            data->scalar.s = yaml_span_to_lstr(&data->span);
+        }
+        break;
+    case IOP_T_STRUCT:
+    case IOP_T_UNION:
+        yaml_data_set_string_fields(iop_env_ctx, fdesc->u1.st_desc, data);
+        break;
+    default:
+        break;
+    }
+}
+
+/* The overrides and the merge keys keep the values that they replace as IOP
+ * yaml.Data values. The functions below do the same walk on that type. */
+
+static void iop_data_set_string_fields(
+    const iop_env_ctx_t *nonnull iop_env_ctx, const iop_struct_t *nonnull st,
+    yaml__data__t *nonnull data
+);
+
+static lstr_t iop_data_get_type_name(const yaml__data__t *nonnull data)
+{
+    if (data->tag.s || !IOP_UNION_IS(yaml__data_value, &data->value, obj)) {
+        return data->tag;
+    }
+    tab_for_each_ptr(kd, &data->value.obj.fields) {
+        const yaml__data_value__t *value = &kd->data.value;
+
+        if (lstr_equal(kd->key, LSTR("_class")) &&
+            IOP_UNION_IS(yaml__data_value, value, scalar) &&
+            IOP_UNION_IS(yaml__scalar_value, &value->scalar, s))
+        {
+            return value->scalar.s;
+        }
+    }
+
+    return LSTR_NULL_V;
+}
+
+static void iop_data_set_field_strings(
+    const iop_env_ctx_t *nonnull iop_env_ctx,
+    const iop_field_t *nonnull fdesc, yaml__data__t *nonnull data
+)
+{
+    if (fdesc->repeat == IOP_R_REPEATED &&
+        IOP_UNION_IS(yaml__data_value, &data->value, seq))
+    {
+        tab_for_each_ptr(elem, &data->value.seq.datas) {
+            iop_data_set_field_strings(iop_env_ctx, fdesc, elem);
+        }
+        return;
+    }
+
+    switch (fdesc->type) {
+    case IOP_T_STRING:
+        /* only an untagged number or boolean has a text, except a negative
+         * integer */
+        if (data->text.s) {
+            *IOP_UNION_SET(yaml__scalar_value, &data->value.scalar, s) =
+                data->text;
+            data->text = LSTR_NULL_V;
+        }
+        break;
+    case IOP_T_STRUCT:
+    case IOP_T_UNION:
+        iop_data_set_string_fields(iop_env_ctx, fdesc->u1.st_desc, data);
+        break;
+    default:
+        break;
+    }
+}
+
+static void iop_data_set_string_fields(
+    const iop_env_ctx_t *nonnull iop_env_ctx, const iop_struct_t *nonnull st,
+    yaml__data__t *nonnull data
+)
+{
+    lstr_t type_name;
+
+    if (!IOP_UNION_IS(yaml__data_value, &data->value, obj)) {
+        return;
+    }
+    type_name = iop_data_get_type_name(data);
+    if (type_name.s) {
+        st = iop_env_ctx_get_struct(iop_env_ctx, type_name) ?: st;
+    }
+
+    tab_for_each_ptr(kd, &data->value.obj.fields) {
+        const iop_field_t *fdesc;
+
+        if (iop_field_find_by_name(st, kd->key, NULL, &fdesc) >= 0) {
+            iop_data_set_field_strings(iop_env_ctx, fdesc, &kd->data);
+        }
+    }
+}
+
+/* '!', '"', '.', '[' and '\\': the characters of the path syntax. */
+static ctype_desc_t const ctype_path_special_g = {{
+    0x00000000,
+    0x00004006,
+    0x18000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+}};
+
+/* Read a key of a presentation path, after its '.', and find its field in
+ * \p st, and its value in \p data. A key that holds a character of the path
+ * syntax is not an IOP field name: the lookup fails, and the caller gives
+ * up. */
+static int ps_get_yaml_path_field(
+    pstream_t *nonnull path, const iop_struct_t *nonnull st,
+    const yaml_data_t * nullable * nonnull data,
+    const iop_field_t * nullable * nonnull fdesc
+)
+{
+    pstream_t ps_key = ps_get_cspan(path, &ctype_path_special_g);
+    lstr_t key = LSTR_PS_V(&ps_key);
+
+    *data = yaml_data_get_field(*data, key);
+
+    return iop_field_find_by_name(st, key, NULL, fdesc);
+}
+
+/* In the original value of an override node of the object \p data, of type
+ * \p st, make each number or boolean of a string field a string of its
+ * text. An override keeps an original value only for a scalar that it
+ * replaces, so its path, such as ".a.b!", leads to a field. Follow the path
+ * in \p data too: the object of a class field gives its class. Give up on a
+ * path that the types do not follow. */
+static void iop_override_node_set_strings(
+    const iop_env_ctx_t *nonnull iop_env_ctx, const iop_struct_t *nonnull st,
+    const yaml_data_t *nullable data,
+    yaml__presentation_override_node__t *nonnull node
+)
+{
+    pstream_t path = ps_initlstr(&node->path);
+    const iop_field_t *fdesc = NULL;
+
+    if (!node->original_data) {
+        return;
+    }
+    while (ps_skipc(&path, '.') >= 0) {
+        if (fdesc) {
+            if (fdesc->type != IOP_T_STRUCT && fdesc->type != IOP_T_UNION) {
+                return;
+            }
+            st = yaml_data_get_struct(iop_env_ctx, data, fdesc->u1.st_desc);
+        }
+        if (ps_get_yaml_path_field(&path, st, &data, &fdesc) < 0) {
+            return;
+        }
+    }
+    if (!fdesc || ps_skipc(&path, '!') < 0 || !ps_done(&path)) {
+        return;
+    }
+
+    iop_data_set_field_strings(iop_env_ctx, fdesc, node->original_data);
+}
+
+/* Whether a path of the presentation of a merge key leads to the node of
+ * one of its sources: ".<<!" or ".<<[n]!". */
+static bool yaml_path_is_merge_key_source(lstr_t path)
+{
+    pstream_t ps = ps_initlstr(&path);
+
+    if (ps_skipstr(&ps, ".<<") < 0) {
+        return false;
+    }
+    if (ps_skipc(&ps, '[') >= 0) {
+        ps_skip_span(&ps, &ctype_isdigit);
+        if (ps_skipc(&ps, ']') < 0) {
+            return false;
+        }
+    }
+
+    return ps_skipc(&ps, '!') >= 0 && ps_done(&ps);
+}
+
+/* In the original values that the overrides of an include, or the keys of
+ * a merge key, replaced in the object \p data, of type \p st, make each
+ * number or boolean of a string field a string of its text. The packer
+ * writes them back, for example in the included files. */
+static void yaml_pres_node_set_strings(
+    const iop_env_ctx_t *nonnull iop_env_ctx, const iop_struct_t *nonnull st,
+    const yaml_data_t *nonnull data, yaml__presentation_node__t *nonnull pnode
+)
+{
+    if (pnode->included) {
+        if (pnode->included->override) {
+            tab_for_each_ptr(node, &pnode->included->override->nodes) {
+                iop_override_node_set_strings(iop_env_ctx, st, data, node);
+            }
+        }
+        /* The root node of the included file is out of the AST. It can
+         * hold a merge key, or another include with its overrides. */
+        tab_for_each_ptr(
+            mapping, &pnode->included->document_presentation.mappings
+        )
+        {
+            if (lstr_equal(mapping->path, LSTR("!"))) {
+                yaml_pres_node_set_strings(
+                    iop_env_ctx, st, data, &mapping->node
+                );
+            }
+        }
+    }
+    if (pnode->merge_key) {
+        tab_for_each_ptr(elem, &pnode->merge_key->elements) {
+            tab_for_each_ptr(key, &elem->keys) {
+                const iop_field_t *fdesc;
+
+                if (key->original_data &&
+                    iop_field_find_by_name(st, key->key, NULL, &fdesc) >= 0)
+                {
+                    iop_data_set_field_strings(
+                        iop_env_ctx, fdesc, key->original_data
+                    );
+                }
+            }
+        }
+        /* The nodes of the sources are out of the AST too, such as an
+         * include with overrides in a merge sequence:
+         *   <<:
+         *     - !include:a.yml
+         *       k: v
+         */
+        if (pnode->merge_key->presentation) {
+            tab_for_each_ptr(
+                mapping, &pnode->merge_key->presentation->mappings
+            )
+            {
+                if (yaml_path_is_merge_key_source(mapping->path)) {
+                    yaml_pres_node_set_strings(
+                        iop_env_ctx, st, data, &mapping->node
+                    );
+                }
+            }
+        }
+    }
+}
+
+/* In the string fields of an object of type \p st, make each number or
+ * boolean a string of its text. Do the same in the original values of its
+ * overrides and merge keys.
+ *
+ * The IOP unpacker takes the text of such a value for a string field, but
+ * the packer writes a number in its canonical form: the reformat would
+ * change "1.50" into "1.5".
+ */
+static void yaml_data_set_string_fields(
+    const iop_env_ctx_t *nonnull iop_env_ctx, const iop_struct_t *nonnull st,
+    yaml_data_t *nonnull data
+)
+{
+    if (data->type != YAML_DATA_OBJ) {
+        return;
+    }
+    /* the class of the object, or the tag of a struct or a union */
+    st = yaml_data_get_struct(iop_env_ctx, data, st);
+    if (data->presentation) {
+        yaml_pres_node_set_strings(iop_env_ctx, st, data, data->presentation);
+    }
+
+    tab_for_each_ptr(kd, &data->obj->fields) {
+        const iop_field_t *fdesc;
+
+        if (iop_field_find_by_name(st, kd->key, NULL, &fdesc) >= 0) {
+            yaml_data_set_field_strings(iop_env_ctx, fdesc, &kd->data);
+        }
+    }
+}
+
+/* Parse a document, and unpack it into its IOP type.
+ *
+ * Outside raw mode, the numbers and the booleans of the string fields
+ * become strings, see yaml_data_set_string_fields().
+ */
 static int t_parse_yaml(
     yaml_parse_t *env, const iop_env_ctx_t *nonnull iop_env_ctx,
     const iop_dso_t *nullable dso, const iop_struct_t *nullable st,
@@ -166,6 +519,8 @@ static int t_parse_yaml(
             if (!data->tag.s) {
                 data->tag = tag;
             }
+        } else {
+            yaml_data_set_string_fields(iop_env_ctx, st, data);
         }
     }
 
