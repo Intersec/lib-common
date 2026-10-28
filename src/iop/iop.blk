@@ -1924,7 +1924,7 @@ static int __iop_first_diff(
 )
 {
     const iop_field_t *fdesc;
-    int i = 0;
+    int i;
     const iop_field_t *end;
 
     if (st->is_union) {
@@ -1970,7 +1970,9 @@ static int __iop_first_diff(
                     len1 ? "second" : "first"
                 );
             }
-            goto print_field;
+            /* The difference is on the whole field: print no index. */
+            sb_prepend_field(field_path, fdesc, -1);
+            return 0;
         }
 
         if ((1 << fdesc->type) & IOP_STRUCTS_OK) {
@@ -3736,10 +3738,11 @@ __iop_check_constraints_struct(const iop_struct_t *desc, const void *val);
 static int
 __iop_check_constraints_class(const iop_struct_t *desc, const void *val);
 
+/* If j is negative, print no index. */
 __attr_cold__ static void
 sb_prepend_field(sb_t *sb, const iop_field_t *fdesc, int j)
 {
-    if (fdesc->repeat == IOP_R_REPEATED) {
+    if (fdesc->repeat == IOP_R_REPEATED && j >= 0) {
         sb_prependf(sb, ".%s[%d]", fdesc->name.s, j);
     } else {
         sb_prependf(sb, ".%s", fdesc->name.s);

@@ -11723,6 +11723,7 @@ Z_GROUP_EXPORT(iop) {
         );
         d2 = d1;
         d1.tab = (iop_array_i32_t)IOP_ARRAY(tab1, countof(tab1));
+        d1.opt_s = LSTR("toto");
         d2 = d1;
         Z_ASSERT_NEG(
             iop_first_diff_desc(&z_first_diff_st__s, &d1, &d2, &diff_desc),
@@ -11734,7 +11735,7 @@ Z_GROUP_EXPORT(iop) {
             iop_first_diff_desc(&z_first_diff_st__s, &d1, &d2, &diff_desc)
         );
         Z_ASSERT_STREQUAL(
-            diff_desc.data, "field `tab[0]`: array length differs (3 vs 1)"
+            diff_desc.data, "field `tab`: array length differs (3 vs 1)"
         );
 
         d2.tab = (iop_array_i32_t)IOP_ARRAY(tab3, countof(tab3));
