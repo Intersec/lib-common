@@ -36,6 +36,8 @@
 
 #include <lib-common/hash.h>
 
+/* {{{ SHA-512 */
+
 /*
  * 64-bit integer manipulation macros (big endian)
  */
@@ -357,6 +359,9 @@ int sha4_file(const char *path, byte output[64], int is384 )
     return( 0 );
 }
 
+/* }}} */
+/* {{{ SHA-512 HMAC */
+
 /*
  * SHA-512 HMAC context setup
  */
@@ -431,3 +436,242 @@ void sha4_hmac( const void *key, int keylen,
 
     memset( &ctx, 0, sizeof( sha4_ctx ) );
 }
+
+/* }}} */
+/* {{{ SHA-512 Crypt */
+
+/* Based on Ulrich Drepper's Unix crypt with SHA512, version 0.4 2008-4-3,
+ * released by Ulrich Drepper in public domain */
+
+/* Table used for base64 transformation */
+static const char sha4_crypt_base64char_g[] =
+    "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/* r:46-57 r:65-90 r:97-122
+ * ie: ./0-9A-Za-z, the characters of sha4_crypt_base64char_g
+ */
+static ctype_desc_t const sha4_crypt_ctype_g = {{
+    0x00000000,
+    0x03ffc000,
+    0x07fffffe,
+    0x07fffffe,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+}};
+
+void sha4_crypt(const void *input, size_t ilen, const void *salt,
+                size_t slen, uint32_t rounds, sb_t *output)
+{
+    uint32_t i;
+    unsigned char alt_result[64];
+    unsigned char tmp_result[64];
+    sha4_ctx ctx;
+    sha4_ctx alt_ctx;
+    SB_1k(buf);
+    SB_1k(alt_buf);
+
+    slen = MIN(slen, SHA512_CRYPT_SALT_LEN_MAX);
+    rounds = (rounds > 0) ? rounds : SHA512_CRYPT_DEFAULT_ROUNDS;
+    rounds = MAX(rounds, SHA512_CRYPT_MIN_ROUNDS);
+    rounds = MIN(rounds, SHA512_CRYPT_MAX_ROUNDS);
+
+    sha4_starts(&ctx, false);
+
+    /* Add the input string */
+    sha4_update(&ctx, input, ilen);
+
+    /* Add the salt */
+    sha4_update(&ctx, salt, slen);
+
+    /* Alternate hash with INPUT-SALT-INPUT */
+    sha4_starts(&alt_ctx, false);
+    sha4_update(&alt_ctx, input, ilen);
+    sha4_update(&alt_ctx, salt, slen);
+    sha4_update(&alt_ctx, input, ilen);
+    sha4_finish(&alt_ctx, alt_result);
+
+    for (i = ilen; i > 64; i -= 64) {
+        sha4_update(&ctx, alt_result, 64);
+    }
+    sha4_update(&ctx, alt_result, i);
+
+    /* For every 1 in the binary representation of ilen add alt,
+     * for every 0 add the input
+     */
+    for (i = ilen; i > 0; i >>= 1) {
+        if ((i & 1) != 0) {
+            sha4_update(&ctx, alt_result, 64);
+        } else {
+            sha4_update(&ctx, input, ilen);
+        }
+    }
+
+    /* Intermediate result */
+    sha4_finish(&ctx, alt_result);
+
+    /* New alternate hash */
+    sha4_starts(&alt_ctx, false);
+
+    /* For every character in the input add the entire input */
+    for (i = 0; i < ilen; i++) {
+        sha4_update(&alt_ctx, input, ilen);
+    }
+
+    /* Get temp result */
+    sha4_finish(&alt_ctx, tmp_result);
+
+    /* Reserve the full size of buf before we fill it. If buf grows during
+     * the fill, the old buffer keeps a copy of the secret. */
+    sb_grow(&buf, ilen);
+    for (i = ilen; i >= 64; i -= 64) {
+        sb_add(&buf, tmp_result, 64);
+    }
+    sb_add(&buf, tmp_result, i);
+
+    sha4_starts(&alt_ctx, false);
+
+    /* Add the salt 16 + alt_result[0] times */
+    for (i = 0; i < 16U + alt_result[0]; i++) {
+        sha4_update(&alt_ctx, salt, slen);
+    }
+
+    sha4_finish(&alt_ctx, tmp_result);
+
+    for (i = slen; i >= 64; i -= 64) {
+        sb_add(&alt_buf, tmp_result, 64);
+    }
+    sb_add(&alt_buf, tmp_result, i);
+
+    /* The loop */
+    for (i = 0; i < rounds; i++) {
+        sha4_starts(&ctx, false);
+
+        /* Add input or last result */
+        if ((i & 1) != 0) {
+            sha4_update(&ctx, buf.data, buf.len);
+        } else {
+            sha4_update(&ctx, alt_result, 64);
+        }
+
+        /* Add salt for numbers not divisible by 3 */
+        if (i % 3 != 0) {
+            sha4_update(&ctx, alt_buf.data, alt_buf.len);
+        }
+
+        /* Add input for numbers not divisible by 7 */
+        if (i % 7 != 0) {
+            sha4_update(&ctx, buf.data, buf.len);
+        }
+
+        /* Add input or last result */
+        if ((i & 1) != 0) {
+            sha4_update(&ctx, alt_result, 64);
+        } else {
+            sha4_update(&ctx, buf.data, buf.len);
+        }
+
+        /* Create intermediate result */
+        sha4_finish(&ctx, alt_result);
+    }
+
+    /* Construction of the result. Like sha2_crypt(), always write
+     * "rounds=<n>$", even for the default count. */
+    sb_reset(output);
+    sb_addf(output, SHA512_PREFIX "$");
+    sb_addf(output, SHA512_ROUNDS_PREFIX);
+    sb_addf(output, "%u$", rounds);
+    sb_add(output, salt, slen);
+    sb_addf(output, "$");
+
+#define b64_from_24bits(b2_, b1_, b0_, n_)                                  \
+    do {                                                                    \
+        unsigned int w = ((b2_) << 16) | ((b1_) << 8) | (b0_);              \
+        for (int i_ = n_; i_-- > 0; w >>= 6) {                              \
+            sb_add(output, &sha4_crypt_base64char_g[w & 0x3f], 1);          \
+        }                                                                   \
+    } while (0)
+
+    b64_from_24bits(alt_result[0],   alt_result[21],  alt_result[42], 4);
+    b64_from_24bits(alt_result[22],  alt_result[43],  alt_result[1],  4);
+    b64_from_24bits(alt_result[44],  alt_result[2],   alt_result[23], 4);
+    b64_from_24bits(alt_result[3],   alt_result[24],  alt_result[45], 4);
+    b64_from_24bits(alt_result[25],  alt_result[46],  alt_result[4],  4);
+    b64_from_24bits(alt_result[47],  alt_result[5],   alt_result[26], 4);
+    b64_from_24bits(alt_result[6],   alt_result[27],  alt_result[48], 4);
+    b64_from_24bits(alt_result[28],  alt_result[49],  alt_result[7],  4);
+    b64_from_24bits(alt_result[50],  alt_result[8],   alt_result[29], 4);
+    b64_from_24bits(alt_result[9],   alt_result[30],  alt_result[51], 4);
+    b64_from_24bits(alt_result[31],  alt_result[52],  alt_result[10], 4);
+    b64_from_24bits(alt_result[53],  alt_result[11],  alt_result[32], 4);
+    b64_from_24bits(alt_result[12],  alt_result[33],  alt_result[54], 4);
+    b64_from_24bits(alt_result[34],  alt_result[55],  alt_result[13], 4);
+    b64_from_24bits(alt_result[56],  alt_result[14],  alt_result[35], 4);
+    b64_from_24bits(alt_result[15],  alt_result[36],  alt_result[57], 4);
+    b64_from_24bits(alt_result[37],  alt_result[58],  alt_result[16], 4);
+    b64_from_24bits(alt_result[59],  alt_result[17],  alt_result[38], 4);
+    b64_from_24bits(alt_result[18],  alt_result[39],  alt_result[60], 4);
+    b64_from_24bits(alt_result[40],  alt_result[61],  alt_result[19], 4);
+    b64_from_24bits(alt_result[62],  alt_result[20],  alt_result[41], 4);
+    b64_from_24bits(0,               0,               alt_result[63], 2);
+
+#undef b64_from_24bits
+
+    /* These buffers hold data derived from the input, the password.
+     * Common Criteria FDP_RIP.2 (residual information protection)
+     * requires that their content is made unavailable when their memory
+     * is released. */
+    p_clear_secret(buf.data, buf.len);
+    p_clear_secret(alt_buf.data, alt_buf.len);
+    p_clear_secret(&alt_result, 1);
+    p_clear_secret(&tmp_result, 1);
+    p_clear_secret(&ctx, 1);
+    p_clear_secret(&alt_ctx, 1);
+}
+
+int sha4_crypt_parse(lstr_t input, int *out_rounds, pstream_t *out_salt,
+                     pstream_t *out_hash)
+{
+    /* Correct format for SHA512-Crypt is
+     * $6$rounds=2000$salt$hash, or $6$salt$hash for the default count */
+
+    pstream_t ps = ps_initlstr(&input);
+    pstream_t salt;
+    pstream_t hash;
+    int rounds;
+
+    out_salt = out_salt ?: &salt;
+    out_hash = out_hash ?: &hash;
+    out_rounds = out_rounds ?: &rounds;
+
+    /* Check prefix */
+    RETHROW(ps_skipstr(&ps, SHA512_PREFIX "$"));
+
+    /* Check rounds. glibc and libxcrypt omit them for the default count. */
+    if (ps_skipstr(&ps, SHA512_ROUNDS_PREFIX) >= 0) {
+        errno = 0;
+        *out_rounds = ps_geti(&ps);
+        THROW_ERR_IF(errno != 0);
+        THROW_ERR_IF(*out_rounds < SHA512_CRYPT_MIN_ROUNDS);
+        THROW_ERR_IF(*out_rounds > SHA512_CRYPT_MAX_ROUNDS);
+        RETHROW(ps_skipc(&ps, '$'));
+    } else {
+        *out_rounds = SHA512_CRYPT_DEFAULT_ROUNDS;
+    }
+
+    /* Check salt */
+    RETHROW(ps_get_ps_chr_and_skip(&ps, '$', out_salt));
+    THROW_ERR_IF(ps_done(out_salt));
+    THROW_ERR_IF(ps_len(out_salt) > SHA512_CRYPT_SALT_LEN_MAX);
+
+    /* Check hash-part */
+    THROW_ERR_IF(ps_len(&ps) != SHA512_CRYPT_DIGEST_SIZE);
+    *out_hash = ps;
+    ps_skip_span(&ps, &sha4_crypt_ctype_g);
+    THROW_ERR_IF(!ps_done(&ps));
+
+    return 0;
+}
+
+/* }}} */

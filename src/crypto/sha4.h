@@ -120,6 +120,56 @@ void sha4_hmac(const void * nonnull key, int keylen,
                const void * nonnull input, ssize_t ilen,
                byte output[64], int is384) __attr_leaf__;
 
+#define SHA512_PREFIX                "$6"
+#define SHA512_ROUNDS_PREFIX         "rounds="
+#define SHA512_CRYPT_SALT_LEN_MAX    16
+#define SHA512_CRYPT_DEFAULT_ROUNDS  5000
+#define SHA512_CRYPT_MIN_ROUNDS      1000
+#define SHA512_CRYPT_MAX_ROUNDS      999999999
+#define SHA512_CRYPT_DIGEST_SIZE     86
+
+/**
+ * \brief          Implementation of Ulrich Drepper's SHA512-Crypt
+ *
+ * The result always contains "rounds=", even for the default count, where
+ * glibc and libxcrypt omit it. To check a password against a stored hash,
+ * compute it with the salt and the rounds that sha4_crypt_parse() gives,
+ * then compare the hash parts, not the whole strings.
+ *
+ * \param input    buffer holding the data
+ * \param ilen     length of the input data. The cost grows with the
+ *                 square of ilen: a 64 KiB input hashes about 4 GiB.
+ *                 Callers must refuse long inputs, for example 512 bytes
+ *                 or more, as libxcrypt does.
+ * \param salt     buffer holding the salt string. It must not be empty
+ *                 and must not contain '$', because sha4_crypt_parse()
+ *                 refuses such a result. Use the characters ./0-9A-Za-z.
+ * \param slen     length of the salt string. The function uses only the
+ *                 first SHA512_CRYPT_SALT_LEN_MAX bytes.
+ * \param rounds   number of rounds, clamped to [SHA512_CRYPT_MIN_ROUNDS,
+ *                 SHA512_CRYPT_MAX_ROUNDS]. 0 selects
+ *                 SHA512_CRYPT_DEFAULT_ROUNDS.
+ * \param output   reset, then receives the SHA512-Crypt string.
+ */
+void sha4_crypt(const void * nonnull input, size_t ilen,
+                const void * nonnull salt, size_t slen,
+                uint32_t rounds, sb_t * nonnull output);
+
+/**
+ * \brief          Parse a SHA512-Crypt result
+ *
+ * A result without "rounds=", as glibc writes it for the default count,
+ * gives SHA512_CRYPT_DEFAULT_ROUNDS.
+ *
+ * \param input    the input to parse
+ * \param rounds   receives the number of rounds. Can be NULL.
+ * \param salt     receives the salt. Can be NULL.
+ * \param hash     receives the hash part. Can be NULL.
+ * \return         0 if successful, -1 if the hash has a bad format.
+ */
+int sha4_crypt_parse(lstr_t input, int * nullable rounds,
+                     pstream_t * nullable salt, pstream_t * nullable hash);
+
 #ifdef __cplusplus
 }
 #endif

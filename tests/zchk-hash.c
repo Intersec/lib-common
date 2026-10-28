@@ -840,6 +840,177 @@ Z_GROUP_EXPORT(sha4) {
             Z_ASSERT_EQUAL(sha4sum, len, sha4_hmac_test_sum[i], len);
         }
     } Z_TEST_END;
+
+    Z_TEST(crypt) {
+
+        /* These vectors come from Ulrich Drepper's "Unix crypt using
+         * SHA-512" specification, v0.4, 2008-04-03.
+         */
+        static const struct {
+            const char *input;
+            const int rounds;
+            const char *salt;
+            const int expected_rounds;
+            const char *expected_salt;
+            const char *expected_hash;
+        } tests_crypt[] = {
+            {"Hello world!", 5000, "saltstring", 5000, "saltstring",
+             "svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTL"
+             "iBFdcbYEdFCoEOfaS35inz1"},
+            {"Hello world!", 10000, "saltstringsaltstring", 10000,
+             "saltstringsaltst",
+             "OW1/O6BYHV6BcXZu8QVeXbDWra3Oeqh0sbHbbMCVNSnCM/UrjmM0Dp8vOuZeHBy"
+             "/YTBmSK6H9qs/y3RnOaw5v."},
+            {"This is just a test", 5000, "toolongsaltstring", 5000,
+             "toolongsaltstrin",
+             "lQ8jolhgVRVhY4b5pZKaysCLi0QBxGoNeKQzQ3glMhwllF7oGDZxUhx1yxdYcz/"
+             "e1JSbq3y6JMxxl8audkUEm0"},
+            {"a very much longer text to encrypt.  This one even stretche"
+             "s over morethan one line.",
+             1400, "anotherlongsaltstring", 1400, "anotherlongsalts",
+             "POfYwTEok97VWcjxIiSOjiykti.o/pQs.wPvMxQ6Fm7I6IoYN3CmLs66x9t0oSw"
+             "btEW7o7UmJEiDwGqd8p4ur1"},
+            {"we have a short salt string but not a short password", 77777,
+             "short", 77777, "short",
+             "WuQyW2YR.hBNpjjRhpYD/ifIw05xdfeEyQoMxIXbkvr0gge1a1x3yRULJ5CCaUe"
+             "OxFmtlcGZelFl5CxtgfiAc0"},
+            {"a short string", 123456, "asaltof16chars..", 123456,
+             "asaltof16chars..",
+             "BtCwjqMJGx5hrJhZywWvt0RLE8uZ4oPwcelCjmw2kSYu.Ec6ycULevoBK25fs2x"
+             "XgMNrCzIMVcgEJAstJeonj1"},
+            {"the minimum number is still observed", 10, "roundstoolow", 1000,
+             "roundstoolow",
+             "kUMsbe306n21p9R.FRkW3IGn.S9NPN0x50YhH1xhLsPuWGsUSklZt58jaTfF4ZE"
+             "QpyUNGc0dqbpBYYBaHHrsX."},
+        };
+
+        SB_1k(crypt_buf);
+
+        for (int i = 0; i < countof(tests_crypt); ++i) {
+            t_scope;
+            lstr_t expected;
+            int rounds;
+            pstream_t salt;
+            pstream_t hash;
+
+            sha4_crypt(
+                tests_crypt[i].input, strlen(tests_crypt[i].input),
+                tests_crypt[i].salt, strlen(tests_crypt[i].salt),
+                tests_crypt[i].rounds, &crypt_buf
+            );
+
+            expected = t_lstr_fmt(
+                "$6$rounds=%d$%s$%s", tests_crypt[i].expected_rounds,
+                tests_crypt[i].expected_salt, tests_crypt[i].expected_hash
+            );
+            Z_ASSERT_LSTREQUAL(LSTR_SB_V(&crypt_buf), expected);
+
+            Z_ASSERT_N(
+                sha4_crypt_parse(LSTR_SB_V(&crypt_buf), &rounds, &salt, &hash)
+            );
+            Z_ASSERT_EQ(rounds, tests_crypt[i].expected_rounds);
+            Z_ASSERT_LSTREQUAL(
+                LSTR_PS_V(&salt), LSTR(tests_crypt[i].expected_salt)
+            );
+            Z_ASSERT_LSTREQUAL(
+                LSTR_PS_V(&hash), LSTR(tests_crypt[i].expected_hash)
+            );
+        }
+
+        /* libxcrypt hashes for inputs at the 64-byte boundaries of the
+         * input loops. The input is len times 'p', the salt is "saltstring"
+         * and the count is 5000.
+         */
+        {
+            static const struct {
+                int len;
+                const char *hash;
+            } tests_boundary[] = {
+                {64,
+                 "ZmX6nr8Zq.2AgXm2.0XN3Q1BgwxzYMMYCVt1KZnceG4slhT9tXtc1t4dWt4"
+                 "eQ9azhoXoDvOepUeSvsXm1SvQM0"},
+                {128,
+                 "GIHXVk5HX75/Ra26ye7zYaOqnz8imeWU4dyrNsD7IL.zWVkJwM8Ammr256K"
+                 "AjSf5VJjs5Zk.ek1hFBoouUIpX/"},
+            };
+            char input[128];
+
+            memset(input, 'p', sizeof(input));
+            for (int i = 0; i < countof(tests_boundary); i++) {
+                t_scope;
+
+                sha4_crypt(
+                    input, tests_boundary[i].len, "saltstring", 10, 5000,
+                    &crypt_buf
+                );
+                Z_ASSERT_LSTREQUAL(
+                    LSTR_SB_V(&crypt_buf),
+                    t_lstr_fmt(
+                        "$6$rounds=5000$saltstring$%s", tests_boundary[i].hash
+                    )
+                );
+            }
+        }
+
+        /* glibc and libxcrypt omit the rounds for the default count */
+        {
+            int rounds;
+            pstream_t salt;
+            pstream_t hash;
+
+            Z_ASSERT_N(sha4_crypt_parse(
+                LSTR(
+                    "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3"
+                    "uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1"
+                ),
+                &rounds, &salt, &hash
+            ));
+            Z_ASSERT_EQ(rounds, SHA512_CRYPT_DEFAULT_ROUNDS);
+            Z_ASSERT_LSTREQUAL(LSTR_PS_V(&salt), LSTR("saltstring"));
+            Z_ASSERT_EQ(ps_len(&hash), (size_t)SHA512_CRYPT_DIGEST_SIZE);
+        }
+
+        /* Check the parse function on bad cases */
+
+#define HASH                                                                 \
+    "OW1/O6BYHV6BcXZu8QVeXbDWra3Oeqh0sbHbbMCVNSnCM/UrjmM0Dp8vOuZeHBy"        \
+    "/YTBmSK6H9qs/y3RnOaw5v."
+#define CHECK_FAIL(str)                                                      \
+    Z_ASSERT_NEG(sha4_crypt_parse(LSTR(str), NULL, NULL, NULL))
+
+        /* Wrong algorithm code */
+        CHECK_FAIL("$5$rounds=10000$salt$" HASH);
+        /* Wrong rounds format */
+        CHECK_FAIL("$6$rounds=a10000$salt$" HASH);
+        /* Rounds count too low */
+        CHECK_FAIL("$6$rounds=999$salt$" HASH);
+        /* Rounds count too high */
+        CHECK_FAIL("$6$rounds=1000000000$salt$" HASH);
+        /* No separator between salt and hash */
+        CHECK_FAIL("$6$rounds=10000$salt" HASH);
+        /* Empty salt */
+        CHECK_FAIL("$6$rounds=10000$$" HASH);
+        /* Salt string too long */
+        CHECK_FAIL("$6$rounds=10000$toolongsaltstring$" HASH);
+        /* Bad character in hash */
+        CHECK_FAIL(
+            "$6$rounds=10000$salt"
+            "$OW1/=6BYHV6BcXZu8QVeXbDWra3Oeqh0sbHbbMCVNSnCM/UrjmM0Dp8vOuZeHBy"
+            "/YTBmSK6H9qs/y3RnOaw5v."
+        );
+        /* Hash too long */
+        CHECK_FAIL("$6$rounds=10000$salt$" HASH "a");
+        /* Empty salt without rounds */
+        CHECK_FAIL("$6$$" HASH);
+        /* Hash too short (SHA256-Crypt length) */
+        CHECK_FAIL(
+            "$6$rounds=10000$salt"
+            "$3xv.VbSHBb41AL9AvLeujZkZRBAwqFMz2.opqey6IcA"
+        );
+
+#undef CHECK_FAIL
+#undef HASH
+    } Z_TEST_END;
 } Z_GROUP_END;
 
 /* }}} */
