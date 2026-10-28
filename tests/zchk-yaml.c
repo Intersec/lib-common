@@ -3458,6 +3458,20 @@ Z_GROUP_EXPORT(yaml) {
                    "  - !tag2 2";
         Z_HELPER_RUN(z_check_yaml_pack(&data, NULL, expected));
         Z_HELPER_RUN(z_check_yaml_pack(&data, &pres, expected));
+
+        /* Binary data has a tag too. */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, &pres, NULL, 0, "a: [ 1, 2 ]", NULL
+        ));
+        yaml_data_set_bytes(
+            &data.obj->fields.tab[0].data.seq->datas.tab[1], LSTR("blob")
+        );
+
+        expected = "a:\n"
+                   "  - 1\n"
+                   "  - !bin YmxvYg==";
+        Z_HELPER_RUN(z_check_yaml_pack(&data, NULL, expected));
+        Z_HELPER_RUN(z_check_yaml_pack(&data, &pres, expected));
     } Z_TEST_END;
 
     /* }}} */

@@ -4678,7 +4678,8 @@ static bool yaml_data_contains_tags(const yaml_data_t *nonnull data)
 
     switch (data->type) {
     case YAML_DATA_SCALAR:
-        break;
+        /* The packer writes binary data with the "!bin" tag. */
+        return data->scalar.type == YAML_SCALAR_BYTES;
     case YAML_DATA_SEQ:
         tab_for_each_ptr(elem, &data->seq->datas) {
             if (yaml_data_contains_tags(elem)) {
