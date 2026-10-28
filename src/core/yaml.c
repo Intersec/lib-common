@@ -4515,9 +4515,9 @@ static int t_yaml_pack_obj(
 
         t_yaml_build_obj_with_merge_keys(obj, pres->merge_key, &data);
 
-        t_yaml_pack_data_with_doc_pres(
+        res += RETHROW(t_yaml_pack_data_with_doc_pres(
             env, &data, pres->merge_key->presentation
-        );
+        ));
     } else {
         tab_for_each_ptr(pair, &obj->fields) {
             res += RETHROW(t_yaml_pack_key_data(env, pair));

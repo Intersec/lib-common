@@ -210,6 +210,19 @@ z_yaml_test_file_parse_fail(const char *yaml, const char *expected_err)
     Z_HELPER_END;
 }
 
+/* Write the packed data in \p b, but fail on a chunk that holds a 'y'. */
+static int z_yaml_write_fail_on_y(
+    void *nonnull b, const void *nonnull buf, int len, sb_t *nonnull err
+)
+{
+    if (memchr(buf, 'y', len)) {
+        sb_sets(err, "cannot write `y`");
+        return -1;
+    }
+    sb_add(b, buf, len);
+    return len;
+}
+
 static int z_yaml_test_pack(
     const yaml_data_t *nonnull data,
     yaml__document_presentation__t *nullable pres, unsigned flags,
@@ -1766,6 +1779,9 @@ Z_GROUP_EXPORT(yaml) {
         yaml__document_presentation__t empty_pres;
         yaml_data_t data;
         yaml_data_t *f;
+        yaml_pack_env_t *pack_env;
+        SB_1k(pack);
+        SB_1k(err);
 
         /* Allow packing with empty presentation, to get raw AST */
         iop_init(yaml__document_presentation, &empty_pres);
@@ -1874,6 +1890,21 @@ Z_GROUP_EXPORT(yaml) {
             NULL
         ));
         Z_HELPER_RUN(z_yaml_test_pack(&data, &empty_pres, 0, "x: 3"));
+
+        /* an error in the object of a merge key fails the packing */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a:\n"
+            "  <<: { x: 1 }\n"
+            "  y: 2",
+
+            NULL
+        ));
+        pack_env = t_yaml_pack_env_new();
+        Z_ASSERT_NEG(
+            t_yaml_pack(pack_env, &data, &z_yaml_write_fail_on_y, &pack, &err)
+        );
+        Z_ASSERT_STREQUAL(err.data, "cannot write `y`");
     } Z_TEST_END;
 
     /* }}} */
