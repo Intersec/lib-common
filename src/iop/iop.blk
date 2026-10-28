@@ -1928,12 +1928,13 @@ static int __iop_first_diff(
     const iop_field_t *end;
 
     if (st->is_union) {
-        int tag_v1 = RETHROW(iop_union_get_tag(st, v1));
-        int tag_v2 = RETHROW(iop_union_get_tag(st, v2));
+        uint16_t tag_v1 = iop_union_get_tag(st, v1);
+        uint16_t tag_v2 = iop_union_get_tag(st, v2);
+
         if (tag_v1 != tag_v2) {
             sb_setf(
-                diff_desc, "union field differs (`%*pU` vs `%*pU`)",
-                (uint16_t)tag_v1, st, (uint16_t)tag_v2, st
+                diff_desc, "union field differs (`%*pU` vs `%*pU`)", tag_v1,
+                st, tag_v2, st
             );
             return 0;
         }
@@ -2099,8 +2100,8 @@ static bool __iop_equals(
     const iop_field_t *end;
 
     if (st->is_union) {
-        int tag_v1 = RETHROW(iop_union_get_tag(st, v1));
-        int tag_v2 = RETHROW(iop_union_get_tag(st, v2));
+        uint16_t tag_v1 = iop_union_get_tag(st, v1);
+        uint16_t tag_v2 = iop_union_get_tag(st, v2);
 
         if (tag_v1 != tag_v2) {
             return false;
@@ -2255,8 +2256,8 @@ static bool __z_iop_mem_equals(
     const iop_field_t *end;
 
     if (st->is_union) {
-        int tag_v1 = RETHROW(iop_union_get_tag(st, v1));
-        int tag_v2 = RETHROW(iop_union_get_tag(st, v2));
+        uint16_t tag_v1 = iop_union_get_tag(st, v1);
+        uint16_t tag_v2 = iop_union_get_tag(st, v2);
 
         if (tag_v1 != tag_v2) {
             return false;
@@ -3289,8 +3290,8 @@ static int __iop_cmp(const iop_struct_t *st, const void *v1, const void *v2)
     THROW_IF(v1 == v2, 0);
 
     if (st->is_union) {
-        int tag_v1 = RETHROW(iop_union_get_tag(st, v1));
-        int tag_v2 = RETHROW(iop_union_get_tag(st, v2));
+        uint16_t tag_v1 = iop_union_get_tag(st, v1);
+        uint16_t tag_v2 = iop_union_get_tag(st, v2);
 
         fdesc = get_union_field(st, v1);
         if (tag_v1 != tag_v2) {
@@ -4985,13 +4986,12 @@ void iop_union_set_tag(
         *(uint32_t *)st = (uint32_t)value;
         break;
     default:
-        assert(false);
+        e_panic("invalid union description `%pL`", &desc->fullname);
     }
 }
 
-int iop_union_get_tag(
-    const iop_struct_t *nonnull desc, const void *nonnull st
-)
+uint16_t
+iop_union_get_tag(const iop_struct_t *nonnull desc, const void *nonnull st)
 {
     switch (iop_union_get_data_offset(desc)) {
     case 1:
@@ -5001,8 +5001,7 @@ int iop_union_get_tag(
     case 8:
         return *(uint16_t *)st;
     default:
-        assert(false);
-        return -1;
+        e_panic("invalid union description `%pL`", &desc->fullname);
     }
 }
 

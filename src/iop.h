@@ -3083,18 +3083,16 @@ void iop_union_set_tag(
 
 /** Read a union tag from a struct.
  *
- * Read the iop_tag (undetermined size) into an int, based on the offset of
- * the union fields.
+ * Read the iop_tag (undetermined size) into a uint16_t, based on the offset
+ * of the union fields.
  *
  * \param[in] desc The IOP structure definition (__s).
  * \param[in] st   A pointer to the IOP structure (union only) to read.
  *
- * Returns a positive integer (0-uint16_max) on success.
- * Returns -1 if something wrong happened.
+ * Returns the tag.
  */
-int iop_union_get_tag(
-    const iop_struct_t *nonnull desc, const void *nonnull st
-);
+uint16_t
+iop_union_get_tag(const iop_struct_t *nonnull desc, const void *nonnull st);
 
 /* }}} */
 /* {{{ IOP packages registration / manipulation */

@@ -2477,8 +2477,6 @@ cdef UnionBase iop_c_union_to_py_obj(object cls, const iop_struct_t *st,
     cdef UnionBase res
 
     val_tag = iop_union_get_tag(st, iop_val)
-    if val_tag < 0:
-        raise Error('unable to get tag of %s' % lstr_to_py_str(st.fullname))
 
     # XXX: try to get the field from the tag. When the union fields are not
     # tagged, we have field_index == field.tag - 1. This is the most common

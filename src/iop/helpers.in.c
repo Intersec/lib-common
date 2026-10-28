@@ -402,7 +402,7 @@ get_union_field(const iop_struct_t *desc, const void *val)
 
     assert(f->repeat == IOP_R_REQUIRED);
     assert(desc->is_union);
-    utag = RETHROW_NP(iop_union_get_tag(desc, val));
+    utag = iop_union_get_tag(desc, val);
     ifield = iop_ranges_search(desc->ranges, desc->ranges_len, utag);
     assert(ifield >= 0);
 
