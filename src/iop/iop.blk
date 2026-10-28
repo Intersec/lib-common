@@ -2199,7 +2199,7 @@ static bool __iop_equals(
             }
         } else {
             assert(fdesc->size > 0 && "IOPC is probably outdated");
-            if (!iop_scalar_equals(fdesc, r1, r2, n, cfg)) {
+            if (!iop_scalar_equals(fdesc->type, r1, r2, n, cfg)) {
                 return false;
             }
         }
@@ -2347,7 +2347,7 @@ static bool __z_iop_mem_equals(
             if (s1->len != s2->len || s1->data != s2->data) {
                 return false;
             }
-        } else if (!iop_scalar_equals(fdesc, r1, r2, 1, NULL)) {
+        } else if (!iop_scalar_equals(fdesc->type, r1, r2, 1, NULL)) {
             return false;
         }
     }

@@ -11815,6 +11815,26 @@ Z_GROUP_EXPORT(iop) {
         Z_ASSERT_STREQUAL(
             diff_desc.data, "field `d`: value differs (1 vs 1.02)"
         );
+
+        /* iop_first_diff_desc() agrees with iop_equals() on doubles: no
+         * difference on 0.0 vs -0.0, which are within the tolerance, and
+         * on NaN vs NaN, which are bitwise identical. */
+        d2 = d1;
+        d1.d = 0.0;
+        d2.d = -0.0;
+        Z_ASSERT(iop_equals(z_first_diff_st, &d1, &d2));
+        Z_ASSERT_NEG(
+            iop_first_diff_desc(&z_first_diff_st__s, &d1, &d2, &diff_desc),
+            "diff_desc: %*pM", SB_FMT_ARG(&diff_desc)
+        );
+
+        d1.d = NAN;
+        d2.d = NAN;
+        Z_ASSERT_IOPEQUAL(z_first_diff_st, &d1, &d2);
+        Z_ASSERT_NEG(
+            iop_first_diff_desc(&z_first_diff_st__s, &d1, &d2, &diff_desc),
+            "diff_desc: %*pM", SB_FMT_ARG(&diff_desc)
+        );
     } Z_TEST_END;
     /* }}} */
     Z_TEST(iop_equals_strict, "test iop_equals_desc() vs strict") { /* {{{ */

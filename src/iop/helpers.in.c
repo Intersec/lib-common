@@ -184,13 +184,13 @@ static inline bool iop_opt_field_isset(iop_type_t type, const void *v)
 }
 
 static inline bool iop_scalar_equals(
-    const iop_field_t *f, const void *v1, const void *v2, int n,
+    iop_type_t type, const void *v1, const void *v2, int n,
     const iop_equals_cfg_t *cfg
 )
 {
     /* Scalar types (even repeated) could be compared with one big
      * memcmp*/
-    switch (f->type) {
+    switch (type) {
     case IOP_T_I8:
     case IOP_T_U8:
         return (!memcmp(v1, v2, sizeof(uint8_t) * n));
