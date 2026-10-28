@@ -79,6 +79,7 @@ ctx.program(
         'zchk-unix.blk',
         'zchk-xmlpp.c',
         'zchk-xmlr.c',
+        'zchk-yaml.c',
     ],
     use=[
         'iop-snmp',
