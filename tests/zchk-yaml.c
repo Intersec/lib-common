@@ -3429,6 +3429,15 @@ Z_GROUP_EXPORT(yaml) {
         yaml__document_presentation__t pres;
         const char *expected;
 
+        /* A quoted string stays quoted in a flow collection. */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            NULL, NULL, NULL, 0,
+            "a: [ \"true\", \"1\", x ]\n"
+            "b: { k: \"~\", l: [ \"x\" ] }",
+
+            NULL
+        ));
+
         /* Make sure that flow syntax is reverted if a tag is added in the
          * data. */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(

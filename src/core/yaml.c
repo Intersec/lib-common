@@ -4556,11 +4556,14 @@ static int yaml_pack_flow_seq(
     PUTS("[ ");
     tab_for_each_pos(pos, &seq->datas) {
         const yaml_data_t *data = &seq->datas.tab[pos];
+        int path_len;
 
         if (pos > 0) {
             PUTS(", ");
         }
+        path_len = yaml_pack_env_push_path(env, "[%d]", pos);
         res += RETHROW(yaml_pack_flow_data(env, data, true));
+        yaml_pack_env_pop_path(env, path_len);
     }
     PUTS(" ]");
 
@@ -4591,13 +4594,16 @@ static int yaml_pack_flow_obj(
     }
     tab_for_each_pos(pos, &obj->fields) {
         const yaml_key_data_t *kd = &obj->fields.tab[pos];
+        int path_len;
 
         if (pos > 0) {
             PUTS(", ");
         }
         PUTLSTR(kd->key);
         PUTS(": ");
+        path_len = yaml_pack_env_push_path(env, ".%pL", &kd->key);
         res += RETHROW(yaml_pack_flow_data(env, &kd->data, false));
+        yaml_pack_env_pop_path(env, path_len);
     }
     if (!omit_brackets) {
         PUTS(" }");
@@ -4617,10 +4623,20 @@ static int yaml_pack_flow_data(
     assert(!data->tag.s);
 
     switch (data->type) {
-    case YAML_DATA_SCALAR:
+    case YAML_DATA_SCALAR: {
+        const yaml__presentation_node__t *node;
+
+        if (env->pres) {
+            int path_len = yaml_pack_env_push_path(env, "!");
+
+            node = yaml_pack_env_get_pres_node(env);
+            yaml_pack_env_pop_path(env, path_len);
+        } else {
+            node = data->presentation;
+        }
         res +=
-            RETHROW(yaml_pack_scalar(env, &data->scalar, LSTR_NULL_V, NULL));
-        break;
+            RETHROW(yaml_pack_scalar(env, &data->scalar, LSTR_NULL_V, node));
+    } break;
     case YAML_DATA_SEQ:
         res += RETHROW(yaml_pack_flow_seq(env, data->seq));
         break;
@@ -4695,8 +4711,9 @@ static bool yaml_env_data_can_use_flow_mode(
      * mode. This isn't a hard limitation, but not implemented for the moment
      * because:
      *  * the use case seems limited
-     *  * this would complicate the flow packing a lot, as it does not handle
-     *    presentation.
+     *  * this would complicate the flow packing a lot, as it only handles
+     *    the presentation of the scalars (quotes), not the comments or the
+     *    overrides.
      */
     if (yaml_env_path_contains_overrides(env)) {
         return false;
