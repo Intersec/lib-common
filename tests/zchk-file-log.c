@@ -21,10 +21,11 @@
 #include <lib-common/datetime.h>
 #include <lib-common/el.h>
 #include <lib-common/file-log.h>
+#include <lib-common/unix.h>
 #include <lib-common/z.h>
 
 struct {
-    int events[LOG_FILE_DELETE + 1];
+    int events[LOG_FILE_ROTATE + 1];
 } log_files_calls_g;
 #define _G log_files_calls_g
 
@@ -34,6 +35,15 @@ static void on_cb(
 )
 {
     _G.events[event]++;
+}
+
+static int z_create_file(const char *path, size_t size)
+{
+    t_scope;
+
+    Z_ASSERT_N(xwrite_file(path, t_new(char, size), size));
+
+    Z_HELPER_END;
 }
 
 static int z_check_file_permission(const char *prefix, uint32_t mode)
@@ -239,6 +249,106 @@ Z_GROUP_EXPORT(file_log) {
 #undef NB_RECENT_FILES
 #undef RANDOM_DATA_SIZE
 #undef NB_FILES
+
+    Z_TEST(file_log_name_of_compressed_file) {
+        t_scope;
+        lstr_t path = t_lstr_fmt("%*pMtmp_log", LSTR_FMT_ARG(z_tmpdir_g));
+        time_t now = time(NULL);
+        const char *names[10];
+        log_file_t *log_file;
+
+        Z_TEST_FLAGS("redmine_134261");
+
+        /* After a backward clock step, the next seconds can have the
+         * names of compressed files. */
+        for (int i = 0; i < countof(names); i++) {
+            time_t date = now + i;
+            struct tm tm;
+
+            localtime_r(&date, &tm);
+            names[i] = t_fmt(
+                "%s_" LOG_FILE_DATE_FMT ".log", path.s,
+                LOG_FILE_DATE_FMT_ARG(tm)
+            );
+            Z_HELPER_RUN(z_create_file(t_fmt("%s.gz", names[i]), 1 << 10));
+        }
+
+        log_file = log_file_new(path.s, LOG_FILE_COMPRESS);
+        Z_ASSERT_N(log_file_open(log_file, false));
+        Z_ASSERT_N(log_file_close(&log_file));
+
+        /* The new file takes no name of a compressed file. */
+        for (int i = 0; i < countof(names); i++) {
+            Z_ASSERT_NEG(access(names[i], F_OK));
+        }
+    } Z_TEST_END;
+
+    Z_TEST(file_log_rotate_on_name_of_compressed_file) {
+        t_scope;
+        lstr_t path =
+            t_lstr_fmt("%*pMtmp_rotate_log", LSTR_FMT_ARG(z_tmpdir_g));
+        time_t now = time(NULL);
+        log_file_t *log_file;
+
+        Z_TEST_FLAGS("redmine_134261");
+
+        for (int i = 0; i < 10; i++) {
+            time_t date = now + i;
+            struct tm tm;
+
+            localtime_r(&date, &tm);
+            Z_HELPER_RUN(z_create_file(
+                t_fmt(
+                    "%s_" LOG_FILE_DATE_FMT ".log.gz", path.s,
+                    LOG_FILE_DATE_FMT_ARG(tm)
+                ),
+                1 << 10
+            ));
+        }
+
+        _G.events[LOG_FILE_ROTATE] = 0;
+        log_file = log_file_new(path.s, LOG_FILE_COMPRESS);
+        log_file_set_maxsize(log_file, 100);
+        log_file_set_file_cb(log_file, on_cb, NULL);
+        Z_ASSERT_N(log_file_open(log_file, false));
+        Z_ASSERT_EQ(log_file->open_date, now + 10);
+
+        /* Until the open date, a rotation would reopen the same file. */
+        for (int i = 0; i < 1000; i++) {
+            Z_ASSERT_N(log_fprintf(log_file, "line %d\n", i));
+        }
+        Z_ASSERT_ZERO(_G.events[LOG_FILE_ROTATE]);
+        Z_ASSERT_N(log_file_close(&log_file));
+    } Z_TEST_END;
+
+    Z_TEST(file_log_interrupted_compression) {
+        t_scope;
+        lstr_t path = t_lstr_fmt("%*pMtmp_log", LSTR_FMT_ARG(z_tmpdir_g));
+        const char *rotated = t_fmt("%s_19700101_000000.log", path.s);
+        const char *rotated_gz = t_fmt("%s.gz", rotated);
+        log_file_t *log_file;
+
+        Z_TEST_FLAGS("redmine_134261");
+
+        /* A killed gzip leaves an incomplete .gz file next to the rotated
+         * file. */
+        Z_HELPER_RUN(z_create_file(rotated, 1 << 20));
+        Z_HELPER_RUN(z_create_file(rotated_gz, 256 << 10));
+        Z_HELPER_RUN(
+            z_create_file(t_fmt("%s_19700101_000001.log", path.s), 1 << 10)
+        );
+
+        log_file = log_file_new(path.s, LOG_FILE_COMPRESS);
+        Z_ASSERT_N(log_file_open(log_file, false));
+        Z_ASSERT_N(log_file_close(&log_file));
+
+        /* Wait for the end of gzip. */
+        el_loop();
+
+        /* gzip deletes the rotated file only if the compression succeeds. */
+        Z_ASSERT_NEG(access(rotated, F_OK));
+        Z_ASSERT_N(access(rotated_gz, F_OK));
+    } Z_TEST_END;
 
     Z_TEST(file_log_mode) {
         t_scope;

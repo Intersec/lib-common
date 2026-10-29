@@ -165,7 +165,9 @@ static void log_file_bgcompress(log_file_t *log_file, const char *path)
     } else {
         setsid();
         setpriority(PRIO_PROCESS, getpid(), NZERO / 4);
-        execlp("gzip", "gzip", "-9", path, NULL);
+        /* -f replaces the incomplete .gz file that an interrupted
+         * compression leaves. */
+        execlp("gzip", "gzip", "-9", "-f", path, NULL);
         logger_error(&logger_g, "execl failed: %m");
         _exit(0);
     }
@@ -323,6 +325,25 @@ static void log_check_invariants(log_file_t *log_file)
     globfree(&globbuf);
 }
 
+/* Return the first date from `date` whose name has no .gz file.
+ *
+ * After a backward clock step, the name for `date` can be the name of a
+ * compressed file, and gzip -f would replace its .gz file.
+ */
+static time_t log_file_resolve_date(log_file_t *log_file, time_t date)
+{
+    for (;;) {
+        t_scope;
+        const char *gz_path;
+
+        gz_path = t_fmt("%s.gz", t_build_real_path(log_file, date));
+        if (access(gz_path, F_OK) != 0) {
+            return date;
+        }
+        date++;
+    }
+}
+
 static void log_file_open_new(log_file_t *log_file, time_t date)
 {
     t_scope;
@@ -441,7 +462,9 @@ int log_file_open(log_file_t *log_file, bool use_file_bin)
         log_file_find_last_date(log_file);
     }
 
-    log_file_open_new(log_file, log_file->open_date);
+    log_file_open_new(
+        log_file, log_file_resolve_date(log_file, log_file->open_date)
+    );
     if (!log_file->_internal) {
         logger_trace(&logger_g, 1, "could not open first log file");
         return -1;
@@ -508,6 +531,12 @@ void log_file_set_mode(log_file_t *file, uint32_t mode)
 
 static int log_file_rotate_(log_file_t *file, time_t now)
 {
+    if (file->open_date == now) {
+        return 0;
+    }
+    /* If .gz files moved the open date into the future, a rotation
+     * before this date would reopen the same file. */
+    now = log_file_resolve_date(file, now);
     if (file->open_date == now) {
         return 0;
     }
