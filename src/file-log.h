@@ -91,6 +91,7 @@ typedef struct log_file_t {
 
     /* Internal usage. */
     qh_t(u64) files_being_compressed;
+    qh_t(u64) files_failed_compression;
     int refcnt;
 } log_file_t;
 

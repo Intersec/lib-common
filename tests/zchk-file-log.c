@@ -46,6 +46,141 @@ static int z_create_file(const char *path, size_t size)
     Z_HELPER_END;
 }
 
+typedef enum z_compression_failure_t {
+    Z_GZIP_FAILS,
+    Z_GZIP_MISSING,
+} z_compression_failure_t;
+
+/* Make each compression fail. The caller restores PATH. */
+static int z_make_compression_fail(z_compression_failure_t failure)
+{
+    t_scope;
+    const char *bin_dir = t_fmt("%*pMbin", LSTR_FMT_ARG(z_tmpdir_g));
+    lstr_t script = LSTR("#!/bin/sh\nexit 1\n");
+
+    Z_ASSERT_N(mkdir_p(bin_dir, 0755));
+    switch (failure) {
+    case Z_GZIP_FAILS:
+        /* Put a gzip that always fails first in PATH. */
+        Z_ASSERT_N(xwrite_file_extended(
+            t_fmt("%s/gzip", bin_dir), script.s, script.len,
+            O_WRONLY | O_CREAT | O_TRUNC, 0755
+        ));
+        Z_ASSERT_N(
+            setenv("PATH", t_fmt("%s:%s", bin_dir, getenv("PATH")), true)
+        );
+        break;
+
+    case Z_GZIP_MISSING:
+        /* Leave in PATH only a directory with no gzip. */
+        Z_ASSERT_N(setenv("PATH", bin_dir, true));
+        break;
+    }
+
+    Z_HELPER_END;
+}
+
+/* Open a log whose compressions fail, then rotate it. Check that the
+ * limits delete the file whose compression failed. */
+static int z_check_failed_compression_deleted(
+    z_compression_failure_t failure, int max_files, int max_total_size,
+    int deleted_at_open
+)
+{
+    t_scope;
+    lstr_t path = t_lstr_fmt("%*pMtmp_log", LSTR_FMT_ARG(z_tmpdir_g));
+    const char *oldest_gz = t_fmt("%s_19700101_000000.log.gz", path.s);
+    const char *failed = t_fmt("%s_19700101_000001.log", path.s);
+    const char *newer_gz = t_fmt("%s_19700101_000002.log.gz", path.s);
+    const char *env_path = t_strdup(getenv("PATH"));
+    log_file_t *log_file;
+
+    _G.events[LOG_FILE_DELETE] = 0;
+
+    /* With a total size limit of 1 MiB, only the file whose compression
+     * fails goes past it. */
+    Z_HELPER_RUN(z_create_file(oldest_gz, 256 << 10));
+    Z_HELPER_RUN(z_create_file(failed, 2 << 20));
+    Z_HELPER_RUN(z_create_file(newer_gz, 256 << 10));
+    Z_HELPER_RUN(
+        z_create_file(t_fmt("%s_19700101_000003.log", path.s), 1 << 10)
+    );
+
+    log_file = log_file_new(path.s, LOG_FILE_COMPRESS);
+    log_file_set_maxfiles(log_file, max_files);
+    log_file_set_maxtotalsize(log_file, max_total_size);
+    log_file_set_file_cb(log_file, on_cb, NULL);
+
+    Z_HELPER_RUN(z_make_compression_fail(failure));
+    Z_ASSERT_N(log_file_open(log_file, false));
+    Z_ASSERT_EQ(_G.events[LOG_FILE_DELETE], deleted_at_open);
+
+    /* After the compression fails, the next rotation deletes the file. */
+    el_loop();
+    Z_ASSERT_N(log_file_rotate(log_file));
+    el_loop();
+    Z_ASSERT_N(setenv("PATH", env_path, true));
+    Z_ASSERT_N(log_file_close(&log_file));
+
+    Z_ASSERT_EQ(_G.events[LOG_FILE_DELETE], 2);
+    Z_ASSERT_NEG(access(oldest_gz, F_OK));
+    Z_ASSERT_NEG(access(failed, F_OK));
+    Z_ASSERT_N(access(newer_gz, F_OK));
+
+    Z_HELPER_END;
+}
+
+/* Rotate a log twice, so that the second rotation applies the limits
+ * while the retry of a failed compression runs. Check that the limits
+ * keep this file and the newer ones. */
+static int z_check_retry_kept(int max_files, int max_total_size, int deleted)
+{
+    t_scope;
+    lstr_t path = t_lstr_fmt("%*pMtmp_log", LSTR_FMT_ARG(z_tmpdir_g));
+    const char *failed = t_fmt("%s_19700101_000001.log", path.s);
+    const char *newer_gz = t_fmt("%s_19700101_000002.log.gz", path.s);
+    const char *env_path = t_strdup(getenv("PATH"));
+    log_file_t *log_file;
+
+    _G.events[LOG_FILE_DELETE] = 0;
+
+    Z_HELPER_RUN(
+        z_create_file(t_fmt("%s_19700101_000000.log.gz", path.s), 256 << 10)
+    );
+    Z_HELPER_RUN(z_create_file(failed, 2 << 20));
+    Z_HELPER_RUN(z_create_file(newer_gz, 256 << 10));
+    Z_HELPER_RUN(
+        z_create_file(t_fmt("%s_19700101_000003.log", path.s), 1 << 10)
+    );
+
+    log_file = log_file_new(path.s, LOG_FILE_COMPRESS);
+    log_file_set_file_cb(log_file, on_cb, NULL);
+
+    Z_HELPER_RUN(z_make_compression_fail(Z_GZIP_FAILS));
+    Z_ASSERT_N(log_file_open(log_file, false));
+    el_loop();
+
+    /* The first rotation starts the retry, with no limit. */
+    Z_ASSERT_N(log_file_rotate(log_file));
+    log_file_set_maxfiles(log_file, max_files);
+    log_file_set_maxtotalsize(log_file, max_total_size);
+
+    /* A rotation in the same second does nothing. */
+    while (time(NULL) <= log_file->open_date) {
+        usleep(10000);
+    }
+    Z_ASSERT_N(log_file_rotate(log_file));
+    Z_ASSERT_EQ(_G.events[LOG_FILE_DELETE], deleted);
+    Z_ASSERT_N(access(failed, F_OK));
+    Z_ASSERT_N(access(newer_gz, F_OK));
+
+    el_loop();
+    Z_ASSERT_N(setenv("PATH", env_path, true));
+    Z_ASSERT_N(log_file_close(&log_file));
+
+    Z_HELPER_END;
+}
+
 static int z_check_file_permission(const char *prefix, uint32_t mode)
 {
     glob_t globbuf;
@@ -348,6 +483,32 @@ Z_GROUP_EXPORT(file_log) {
         /* gzip deletes the rotated file only if the compression succeeds. */
         Z_ASSERT_NEG(access(rotated, F_OK));
         Z_ASSERT_N(access(rotated_gz, F_OK));
+    } Z_TEST_END;
+
+    Z_TEST(file_log_max_total_size_failed_compression) {
+        Z_TEST_FLAGS("redmine_134261");
+
+        /* The open deletes no file: the limit does not count the
+         * uncompressed file while it waits for its compression. */
+        Z_HELPER_RUN(
+            z_check_failed_compression_deleted(Z_GZIP_FAILS, 0, 1, 0)
+        );
+    } Z_TEST_END;
+
+    Z_TEST(file_log_max_total_size_retry) {
+        Z_TEST_FLAGS("redmine_134261");
+
+        /* The limit does not count the file during its retry. */
+        Z_HELPER_RUN(z_check_retry_kept(0, 1, 0));
+    } Z_TEST_END;
+
+    Z_TEST(file_log_missing_gzip) {
+        Z_TEST_FLAGS("redmine_134261");
+
+        /* If gzip cannot run, the compression fails too. */
+        Z_HELPER_RUN(
+            z_check_failed_compression_deleted(Z_GZIP_MISSING, 0, 1, 0)
+        );
     } Z_TEST_END;
 
     Z_TEST(file_log_mode) {
