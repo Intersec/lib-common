@@ -169,7 +169,7 @@ static void log_file_bgcompress(log_file_t *log_file, const char *path)
          * compression leaves. */
         execlp("gzip", "gzip", "-9", "-f", path, NULL);
         logger_error(&logger_g, "execl failed: %m");
-        _exit(0);
+        _exit(127);
     }
 }
 
