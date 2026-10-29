@@ -535,6 +535,23 @@ Z_GROUP_EXPORT(file_log) {
         );
     } Z_TEST_END;
 
+    Z_TEST(file_log_max_files_failed_compression) {
+        Z_TEST_FLAGS("redmine_134261");
+
+        /* The open deletes only the oldest file, as maxFiles requires. */
+        Z_HELPER_RUN(
+            z_check_failed_compression_deleted(Z_GZIP_FAILS, 3, 0, 1)
+        );
+    } Z_TEST_END;
+
+    Z_TEST(file_log_max_files_retry) {
+        Z_TEST_FLAGS("redmine_134261");
+
+        /* The limit deletes the oldest file, then stops at the file
+         * during its retry. */
+        Z_HELPER_RUN(z_check_retry_kept(3, 0, 1));
+    } Z_TEST_END;
+
     Z_TEST(file_log_mode) {
         t_scope;
         lstr_t path;

@@ -311,15 +311,12 @@ static void log_check_invariants(log_file_t *log_file)
 
     if (log_file->max_files) {
         for (; fc > log_file->max_files; fc--, fv++, sts++) {
-            if (log_file->flags & LOG_FILE_COMPRESS) {
-                if (strequal(path_extnul(fv[0]), ".gz")) {
-                    log_delete_file(log_file, fv[0], sts[0].st_size);
-                } else {
-                    break;
-                }
-            } else {
-                log_delete_file(log_file, fv[0], sts[0].st_size);
+            if (log_file_waits_for_compression(log_file, fv[0])) {
+                /* gzip needs this file. The limit deletes the files in
+                 * date order, so stop here. */
+                break;
             }
+            log_delete_file(log_file, fv[0], sts[0].st_size);
         }
     }
 
