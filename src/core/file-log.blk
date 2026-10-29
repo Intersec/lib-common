@@ -164,6 +164,8 @@ static void log_file_bgcompress(log_file_t *log_file, const char *path)
     pid = ifork();
     if (pid < 0) {
         logger_error(&logger_g, "unable to fork gzip in the background, %m");
+        qh_del_key(u64, &log_file->files_being_compressed, ts);
+        qh_add(u64, &log_file->files_failed_compression, ts);
         bgcompr_ctx_delete(&ctx);
         return;
     }

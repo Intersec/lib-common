@@ -17,6 +17,7 @@
 /***************************************************************************/
 
 #include <glob.h>
+#include <sys/resource.h>
 
 #include <lib-common/datetime.h>
 #include <lib-common/el.h>
@@ -49,14 +50,17 @@ static int z_create_file(const char *path, size_t size)
 typedef enum z_compression_failure_t {
     Z_GZIP_FAILS,
     Z_GZIP_MISSING,
+    Z_FORK_FAILS,
 } z_compression_failure_t;
 
-/* Make each compression fail. The caller restores PATH. */
+/* Make each compression fail. The caller restores PATH and
+ * RLIMIT_NPROC. */
 static int z_make_compression_fail(z_compression_failure_t failure)
 {
     t_scope;
     const char *bin_dir = t_fmt("%*pMbin", LSTR_FMT_ARG(z_tmpdir_g));
     lstr_t script = LSTR("#!/bin/sh\nexit 1\n");
+    struct rlimit nproc;
 
     Z_ASSERT_N(mkdir_p(bin_dir, 0755));
     switch (failure) {
@@ -74,6 +78,12 @@ static int z_make_compression_fail(z_compression_failure_t failure)
     case Z_GZIP_MISSING:
         /* Leave in PATH only a directory with no gzip. */
         Z_ASSERT_N(setenv("PATH", bin_dir, true));
+        break;
+
+    case Z_FORK_FAILS:
+        Z_ASSERT_N(getrlimit(RLIMIT_NPROC, &nproc));
+        nproc.rlim_cur = 0;
+        Z_ASSERT_N(setrlimit(RLIMIT_NPROC, &nproc));
         break;
     }
 
@@ -93,6 +103,7 @@ static int z_check_failed_compression_deleted(
     const char *failed = t_fmt("%s_19700101_000001.log", path.s);
     const char *newer_gz = t_fmt("%s_19700101_000002.log.gz", path.s);
     const char *env_path = t_strdup(getenv("PATH"));
+    struct rlimit nproc;
     log_file_t *log_file;
 
     _G.events[LOG_FILE_DELETE] = 0;
@@ -111,6 +122,7 @@ static int z_check_failed_compression_deleted(
     log_file_set_maxtotalsize(log_file, max_total_size);
     log_file_set_file_cb(log_file, on_cb, NULL);
 
+    Z_ASSERT_N(getrlimit(RLIMIT_NPROC, &nproc));
     Z_HELPER_RUN(z_make_compression_fail(failure));
     Z_ASSERT_N(log_file_open(log_file, false));
     Z_ASSERT_EQ(_G.events[LOG_FILE_DELETE], deleted_at_open);
@@ -120,6 +132,7 @@ static int z_check_failed_compression_deleted(
     Z_ASSERT_N(log_file_rotate(log_file));
     el_loop();
     Z_ASSERT_N(setenv("PATH", env_path, true));
+    Z_ASSERT_N(setrlimit(RLIMIT_NPROC, &nproc));
     Z_ASSERT_N(log_file_close(&log_file));
 
     Z_ASSERT_EQ(_G.events[LOG_FILE_DELETE], 2);
@@ -508,6 +521,17 @@ Z_GROUP_EXPORT(file_log) {
         /* If gzip cannot run, the compression fails too. */
         Z_HELPER_RUN(
             z_check_failed_compression_deleted(Z_GZIP_MISSING, 0, 1, 0)
+        );
+    } Z_TEST_END;
+
+    Z_TEST(file_log_fork_failure) {
+        Z_TEST_FLAGS("redmine_134261");
+
+        if (geteuid() == 0) {
+            Z_SKIP("root ignores RLIMIT_NPROC");
+        }
+        Z_HELPER_RUN(
+            z_check_failed_compression_deleted(Z_FORK_FAILS, 0, 1, 0)
         );
     } Z_TEST_END;
 
