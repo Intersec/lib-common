@@ -56,6 +56,17 @@ struct Data {
 
     /** Optional tag. */
     string? tag;
+
+    /** Text of a number or a boolean read from a document, such as "007"
+     * for the number 7.
+     *
+     * It is unset for a tagged scalar and for a negative integer, because
+     * the IOP unpacker refuses both in a string field. In a string field,
+     * the IOP unpacker takes this text, not the value. So a reader that
+     * knows the IOP type can keep the text. The packer ignores this field
+     * and writes the value.
+     */
+    string? text;
 };
 
 /** Key-Value pair */

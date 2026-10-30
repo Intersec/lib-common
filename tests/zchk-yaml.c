@@ -1526,6 +1526,84 @@ Z_GROUP_EXPORT(yaml) {
         yaml_parse_delete(&env);
     } Z_TEST_END;
 
+    Z_TEST(override_original_text) {
+        t_scope;
+        yaml_data_t data;
+        yaml__document_presentation__t pres;
+        yaml_parse_t *env;
+        const yaml__presentation_override_node__t *node;
+        const yaml__presentation_merge_key__t *merge_key;
+        const yaml__data__t *original;
+
+        /* The value that an override replaces keeps the text of a number,
+         * but the packer writes the value. */
+        Z_HELPER_RUN(z_write_yaml_file("text.yml", "a: 007"));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, &pres, &env, 0,
+            "!include:text.yml\n"
+            "a: b",
+
+            "a: b"
+        ));
+        Z_ASSERT_EQ(data.presentation->included->override->nodes.len, 1);
+        node = &data.presentation->included->override->nodes.tab[0];
+        original = node->original_data;
+        Z_ASSERT_P(original);
+        Z_ASSERT_EQ(original->value.scalar.u, 7U);
+        Z_ASSERT_LSTREQUAL(original->text, LSTR("007"));
+        Z_HELPER_RUN(
+            z_pack_yaml_file("original_text/root.yml", &data, &pres, 0)
+        );
+        Z_HELPER_RUN(z_check_file("original_text/text.yml", "a: 7\n"));
+        yaml_parse_delete(&env);
+
+        /* a negative integer keeps no text */
+        Z_HELPER_RUN(z_write_yaml_file("negative.yml", "a: -7"));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "!include:negative.yml\n"
+            "a: b",
+
+            "a: b"
+        ));
+        node = &data.presentation->included->override->nodes.tab[0];
+        original = node->original_data;
+        Z_ASSERT_P(original);
+        Z_ASSERT_EQ(original->value.scalar.i, -7);
+        Z_ASSERT_NULL(original->text.s);
+
+        /* a tagged number keeps no text: its span starts at the tag */
+        Z_HELPER_RUN(z_write_yaml_file("tagged.yml", "a: !foo 007"));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "!include:tagged.yml\n"
+            "a: b",
+
+            "a: b"
+        ));
+        node = &data.presentation->included->override->nodes.tab[0];
+        original = node->original_data;
+        Z_ASSERT_P(original);
+        Z_ASSERT_EQ(original->value.scalar.u, 7U);
+        Z_ASSERT_NULL(original->text.s);
+
+        /* the same for a key that overrides a merge key */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "<<: { a: True }\n"
+            "a: b",
+
+            "<<: { a: true }\n"
+            "a: b"
+        ));
+        merge_key = data.presentation->merge_key;
+        Z_ASSERT_EQ(merge_key->elements.len, 2);
+        original = merge_key->elements.tab[1].keys.tab[0].original_data;
+        Z_ASSERT_P(original);
+        Z_ASSERT(original->value.scalar.b);
+        Z_ASSERT_LSTREQUAL(original->text, LSTR("True"));
+    } Z_TEST_END;
+
     /* }}} */
     /* {{{ Override errors */
 

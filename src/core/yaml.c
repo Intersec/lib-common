@@ -202,6 +202,25 @@ static void t_yaml_data_to_iop(
             IOP_UNION_SET_V(yaml__scalar_value, scalar, nil);
             break;
         }
+        /* The value of a number or a boolean loses its text: keep it. A
+         * tagged scalar and a negative integer keep none: the unpacker
+         * refuses both in a string field. Also, the span of a tagged
+         * scalar starts at the tag. */
+        if (data->tag.s) {
+            break;
+        }
+        switch (data->scalar.type) {
+        case YAML_SCALAR_DOUBLE:
+        case YAML_SCALAR_UINT:
+        case YAML_SCALAR_BOOL:
+            out->text = t_lstr_dup(yaml_span_to_lstr(&data->span));
+            break;
+        case YAML_SCALAR_INT:
+        case YAML_SCALAR_STRING:
+        case YAML_SCALAR_BYTES:
+        case YAML_SCALAR_NULL:
+            break;
+        }
     } break;
 
     case YAML_DATA_SEQ: {
