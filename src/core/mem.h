@@ -78,6 +78,19 @@ static inline void *nonnull mempcpyz(
 #  define p_clear(p, count)                                                  \
       ({ (typeof(*(p)) *)memset((p), 0, sizeof(*(p)) * (count)); })
 
+/** Clear secret data.
+ *
+ * The compiler may remove the memset() of p_clear() when nothing reads the
+ * buffer after it, for example before a return. explicit_bzero() is never
+ * removed.
+ */
+#  define p_clear_secret(p, count)                                           \
+      ({                                                                     \
+        typeof(*(p)) *__p = (p);                                             \
+        explicit_bzero(__p, sizeof(*__p) * (count));                         \
+        __p;                                                                 \
+      })
+
 #  define p_alloc_nr(x) (((x) + 16) * 3 / 2)
 
 #  ifdef __cplusplus
