@@ -1257,7 +1257,10 @@ static void t_iop_struct_to_yaml_data(
         /* If this assert fails, you are exporting private classes through
          * a public interface... this is BAD!
          */
-        assert(!real_desc->class_attrs->is_private);
+        assert(
+            !real_desc->class_attrs->is_private ||
+            !(flags & IOP_JPACK_SKIP_PRIVATE)
+        );
 
         /* Write type of class */
         if (desc != real_desc ||

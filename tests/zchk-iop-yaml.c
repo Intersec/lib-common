@@ -205,11 +205,13 @@ Z_GROUP_EXPORT(iop_yaml) {
         tstiop__struct_jpack_flags__t st_jpack;
         tstiop__my_class1__t my_class_1;
         tstiop__my_class2__t my_class_2;
+        tstiop__my_class2_priv__t my_class_2_priv;
         unsigned flags = 0;
 
         iop_init(tstiop__struct_jpack_flags, &st_jpack);
         iop_init(tstiop__my_class1, &my_class_1);
         iop_init(tstiop__my_class2, &my_class_2);
+        iop_init(tstiop__my_class2_priv, &my_class_2_priv);
 
 #define TST_FLAGS(_flags, _test_unpack, _must_be_equal, _exp)                \
     Z_HELPER_RUN(iop_yaml_test_pack(                                         \
@@ -295,6 +297,18 @@ Z_GROUP_EXPORT(iop_yaml) {
             "def: 1"
         );
         TST_FLAGS(flags | IOP_JPACK_SKIP_PRIVATE, false, false, "def: 1");
+
+        /* a private class is packed when the private data is kept */
+        st_jpack.my_class = &my_class_2_priv.super.super;
+        TST_FLAGS(
+            flags, false, true,
+            "priv: 12\n"
+            "def: 1\n"
+            "myClass: !tstiop.MyClass2Priv\n"
+            "  int1: 0\n"
+            "  int2: 0"
+        );
+        st_jpack.my_class = NULL;
 
 #undef TST_FLAGS
     } Z_TEST_END;
