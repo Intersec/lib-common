@@ -416,6 +416,12 @@ enum iop_jpack_flags {
                         IOP_JPACK_SKIP_OPTIONAL_CLASS_NAMES,
 };
 
+/** Callback that writes the packed JSON.
+ *
+ * Write the first bytes of \p buf, up to \p len, and return how many were
+ * written. On error, return -1. To be called again with the same data, also
+ * set errno to EINTR or EAGAIN, as write() does.
+ */
 typedef int(iop_jpack_writecb_f)(
     void *nonnull priv, const void *nonnull buf, int len
 );

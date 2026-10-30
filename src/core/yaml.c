@@ -3592,9 +3592,11 @@ static int do_write(yaml_pack_env_t *env, const void *_buf, int len)
     int pos = 0;
 
     while (pos < len) {
-        int res =
-            (*env->write_cb)(env->priv, buf + pos, len - pos, &env->err);
+        int res;
 
+        /* only a callback that sets errno asks to be called again */
+        errno = 0;
+        res = (*env->write_cb)(env->priv, buf + pos, len - pos, &env->err);
         if (res < 0) {
             if (ERR_RW_RETRIABLE(errno)) {
                 continue;
@@ -3612,10 +3614,13 @@ static int do_indent(yaml_pack_env_t *env)
     int todo = env->indent_lvl;
 
     while (todo > 0) {
-        int res = (*env->write_cb)(
+        int res;
+
+        /* only a callback that sets errno asks to be called again */
+        errno = 0;
+        res = (*env->write_cb)(
             env->priv, spaces.s, MIN(spaces.len, todo), &env->err
         );
-
         if (res < 0) {
             if (ERR_RW_RETRIABLE(errno)) {
                 continue;

@@ -2290,8 +2290,11 @@ do_write(iop_jpack_writecb_f *writecb, void *priv, const void *_buf, int len)
     int pos = 0;
 
     while (pos < len) {
-        int res = (*writecb)(priv, buf + pos, len - pos);
+        int res;
 
+        /* only a callback that sets errno asks to be called again */
+        errno = 0;
+        res = (*writecb)(priv, buf + pos, len - pos);
         if (res < 0) {
             if (ERR_RW_RETRIABLE(errno)) {
                 continue;
@@ -2310,8 +2313,11 @@ static int do_indent(iop_jpack_writecb_f *writecb, void *priv, int lvl)
     int todo = total;
 
     while (todo > 0) {
-        int res = (*writecb)(priv, spaces.s, MIN(spaces.len, todo));
+        int res;
 
+        /* only a callback that sets errno asks to be called again */
+        errno = 0;
+        res = (*writecb)(priv, spaces.s, MIN(spaces.len, todo));
         if (res < 0) {
             if (ERR_RW_RETRIABLE(errno)) {
                 continue;
@@ -3341,8 +3347,14 @@ static ssize_t iop_struct_formatter(
 )
 {
     const struct iop_struct_value *sv = _sv;
+    ssize_t res;
 
-    return iop_struct_format(sv->st, sv->val, flags, stream, buf, buf_len);
+    /* Protect errno so that the packer does not change it for the caller:
+     * a change would modify the output of "%m" in formatted strings. */
+    PROTECT_ERRNO(
+        res = iop_struct_format(sv->st, sv->val, flags, stream, buf, buf_len)
+    );
+    return res;
 }
 
 __attribute__((constructor)) static void iop_struct_formatter_register(void)

@@ -417,6 +417,34 @@ static int z_test_pretty_print(
     Z_HELPER_END;
 }
 
+/* Count the calls in \p nb_calls, and fail on the first one without setting
+ * errno. */
+static int z_yaml_write_fail_once(
+    void *nonnull nb_calls, const void *nonnull buf, int len,
+    sb_t *nonnull err
+)
+{
+    if ((*(int *)nb_calls)++ == 0) {
+        sb_sets(err, "cannot write");
+        return -1;
+    }
+    return len;
+}
+
+/* Count the calls in \p nb_calls, and ask for a new call on the first one,
+ * as write() does with EAGAIN. */
+static int z_yaml_write_eagain_once(
+    void *nonnull nb_calls, const void *nonnull buf, int len,
+    sb_t *nonnull err
+)
+{
+    if ((*(int *)nb_calls)++ == 0) {
+        errno = EAGAIN;
+        return -1;
+    }
+    return len;
+}
+
 /* }}} */
 
 Z_GROUP_EXPORT(yaml) {
@@ -3067,6 +3095,30 @@ Z_GROUP_EXPORT(yaml) {
         t_yaml_data_new_seq(&data2, 1);
         yaml_seq_add_data(&data2, data);
         Z_HELPER_RUN(z_check_yaml_pack(&data2, NULL, "- - true"));
+    } Z_TEST_END;
+
+    Z_TEST(pack_write_error) {
+        t_scope;
+        yaml_pack_env_t *env = t_yaml_pack_env_new();
+        yaml_data_t data;
+        int nb_calls = 0;
+        SB_1k(err);
+
+        yaml_data_set_string(&data, LSTR("a"));
+        /* An errno left by an earlier call does not make the packer call the
+         * callback again. */
+        errno = EAGAIN;
+        Z_ASSERT_NEG(
+            t_yaml_pack(env, &data, &z_yaml_write_fail_once, &nb_calls, &err)
+        );
+        Z_ASSERT_EQ(nb_calls, 1);
+
+        /* A callback that sets EAGAIN is called again. */
+        nb_calls = 0;
+        Z_ASSERT_N(t_yaml_pack(
+            env, &data, &z_yaml_write_eagain_once, &nb_calls, &err
+        ));
+        Z_ASSERT_GT(nb_calls, 1);
     } Z_TEST_END;
 
     /* }}} */

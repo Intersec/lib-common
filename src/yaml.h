@@ -269,6 +269,12 @@ void t_yaml_data_get_presentation(
 /* {{{ Packing */
 
 typedef struct yaml_pack_env_t yaml_pack_env_t;
+/** Callback that writes the packed YAML.
+ *
+ * Write the first bytes of \p buf, up to \p len, and return how many were
+ * written. On error, return -1 and set \p err. To be called again with the
+ * same data, also set errno to EINTR or EAGAIN, as write() does.
+ */
 typedef int(yaml_pack_writecb_f)(
     void *nullable priv, const void *nonnull buf, int len, sb_t *nonnull err
 );

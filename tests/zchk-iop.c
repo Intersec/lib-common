@@ -1820,6 +1820,31 @@ static int z_check_static_field_type(
     Z_HELPER_END;
 }
 
+/* Count the calls in \p nb_calls, and fail on the first one without setting
+ * errno. */
+static int z_jpack_write_fail_once(
+    void *nonnull nb_calls, const void *nonnull buf, int len
+)
+{
+    if ((*(int *)nb_calls)++ == 0) {
+        return -1;
+    }
+    return len;
+}
+
+/* Count the calls in \p nb_calls, and ask for a new call on the first one,
+ * as write() does with EAGAIN. */
+static int z_jpack_write_eagain_once(
+    void *nonnull nb_calls, const void *nonnull buf, int len
+)
+{
+    if ((*(int *)nb_calls)++ == 0) {
+        errno = EAGAIN;
+        return -1;
+    }
+    return len;
+}
+
 /* }}} */
 
 /* }}} */
@@ -3487,6 +3512,39 @@ Z_GROUP_EXPORT(iop) {
             iop_jpack(&tstiop__my_struct_n__s, &sn, iop_sb_write, &sb, 0)
         );
         Z_ASSERT_STREQUAL(sb.data, json_sn_strint);
+    } Z_TEST_END;
+    /* }}} */
+    Z_TEST(json_write_error, "test a failing JSON write callback") { /* {{{ */
+        tstiop__my_struct_n__t sn;
+        int nb_calls = 0;
+
+        iop_init(tstiop__my_struct_n, &sn);
+        /* An errno left by an earlier call does not make the packer call the
+         * callback again. */
+        errno = EAGAIN;
+        Z_ASSERT_NEG(iop_jpack(
+            &tstiop__my_struct_n__s, &sn, &z_jpack_write_fail_once, &nb_calls,
+            0
+        ));
+        Z_ASSERT_EQ(nb_calls, 1);
+
+        /* A callback that sets EAGAIN is called again. */
+        nb_calls = 0;
+        Z_ASSERT_N(iop_jpack(
+            &tstiop__my_struct_n__s, &sn, &z_jpack_write_eagain_once,
+            &nb_calls, 0
+        ));
+        Z_ASSERT_GT(nb_calls, 1);
+    } Z_TEST_END;
+    /* }}} */
+    Z_TEST(json_printf_errno, "test that %*pS keeps errno") { /* {{{ */
+        SB_1k(sb);
+        tstiop__my_struct_n__t sn;
+
+        iop_init(tstiop__my_struct_n, &sn);
+        errno = EBADF;
+        sb_addf(&sb, "%*pS", IOP_ST_FMT_ARG(tstiop__my_struct_n, &sn));
+        Z_ASSERT_EQ(errno, EBADF);
     } Z_TEST_END;
     /* }}} */
     Z_TEST(json_big_bytes, "test JSON packing big bytes fields") { /* {{{ */
