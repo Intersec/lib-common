@@ -63,8 +63,9 @@ struct Data {
      * It is unset for a tagged scalar and for a negative integer, because
      * the IOP unpacker refuses both in a string field. In a string field,
      * the IOP unpacker takes this text, not the value. So a reader that
-     * knows the IOP type can keep the text. The packer ignores this field
-     * and writes the value.
+     * knows the IOP type can keep the text, and make the value a string of
+     * it, as yamlfmt does. The packer writes the value, and uses the text
+     * only to take such a string and the number as one variable value.
      */
     string? text;
 };

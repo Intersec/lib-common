@@ -83,6 +83,14 @@ struct yaml_scalar_t {
         bool b;
     };
     yaml_scalar_type_t type;
+
+    /* The text, in the document, of a non-string scalar, such as "007" for
+     * the number 7. The text of a tagged scalar starts at its tag.
+     * LSTR_NULL_V for a string that the parser read as a string, and for a
+     * scalar built with the yaml_data_set_*() helpers. A scalar converted
+     * from yaml.Data takes yaml.Data.text. A string made of a number can
+     * keep the text of the number. */
+    lstr_t text;
 };
 
 typedef enum yaml_data_type_t {

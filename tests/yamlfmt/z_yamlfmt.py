@@ -154,6 +154,15 @@ class YamlfmtTest(z.TestCase):
         self.check_file('out/main.yml', doc)
         self.check_file('out/b.yml', 'j: $(x)\nm: $(x)\n')
 
+        # the same when an override replaces one of the uses: its original
+        # value keeps the text
+        for replaced in ('j: foo\n', 'm: 3\n'):
+            doc = '!include:b.yml\nvariables:\n  x: 1.50\n' + replaced
+            self.write('main.yml', doc)
+            self.yamlfmt('main.yml', '-o', 'out/main.yml')
+            self.check_file('out/main.yml', doc)
+            self.check_file('out/b.yml', 'j: $(x)\nm: $(x)\n')
+
     def test_negative_integer_override(self) -> None:
         # The unpacker refuses a negative integer in a string field: the
         # value that an override replaces stays a number

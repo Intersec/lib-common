@@ -128,9 +128,9 @@ static yunpack_res_t t_yaml_string_to_iop_field(
 }
 
 static void
-t_set_string_from_stream(const yaml_data_t *nonnull data, lstr_t *nonnull out)
+t_set_string_from_text(const yaml_data_t *nonnull data, lstr_t *nonnull out)
 {
-    *out = t_lstr_dup(yaml_span_to_lstr(&data->span));
+    *out = t_lstr_dup(data->scalar.text);
 }
 
 static yunpack_res_t t_yaml_double_to_iop_field(
@@ -143,7 +143,7 @@ static yunpack_res_t t_yaml_double_to_iop_field(
         *(double *)out = d;
         return YUNPACK_OK;
     case IOP_T_STRING:
-        t_set_string_from_stream(data, out);
+        t_set_string_from_text(data, out);
         return YUNPACK_OK;
     default:
         return YUNPACK_TYPE_MISMATCH;
@@ -202,7 +202,7 @@ static int t_yaml_uint_to_iop_field(
         return YUNPACK_OK;
 
     case IOP_T_STRING:
-        t_set_string_from_stream(data, out);
+        t_set_string_from_text(data, out);
         return YUNPACK_OK;
 
     case IOP_T_ENUM:
@@ -294,7 +294,7 @@ static int t_yaml_bool_to_iop_field(
         *(bool *)out = b;
         return YUNPACK_OK;
     case IOP_T_STRING:
-        t_set_string_from_stream(data, out);
+        t_set_string_from_text(data, out);
         return YUNPACK_OK;
     default:
         return YUNPACK_TYPE_MISMATCH;

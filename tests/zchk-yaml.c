@@ -4855,8 +4855,9 @@ Z_GROUP_EXPORT(yaml) {
         ));
         yaml_parse_delete(&env);
 
-        /* The packer quotes the string "-1.5", so the number stays the
-         * value: the double field would read a quoted string. */
+        /* The string of the text of a number is written plain in the
+         * settings of an include, even "-1.5" or ".5": the double field
+         * reads it back. */
         Z_HELPER_RUN(z_write_yaml_file(
             "inner.yml", "- $(var)\n"
                          "- $(var)\n"
@@ -4882,6 +4883,29 @@ Z_GROUP_EXPORT(yaml) {
             "vt_neg/root.yml", "!include:inner.yml\n"
                                "variables:\n"
                                "  var: -1.5\n"
+        ));
+        yaml_parse_delete(&env);
+
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, &pres, &env, 0,
+            "!include:inner.yml\n"
+            "variables:\n"
+            "  var: .5\n",
+
+            "- 0.5\n"
+            "- 0.5\n"
+            "- 0.5"
+        ));
+        elem = &data.seq->datas.tab[1];
+        elem->scalar.type = YAML_SCALAR_STRING;
+        elem->scalar.s = LSTR(".5");
+        Z_HELPER_RUN(
+            _z_pack_yaml_file("vt_dot/root.yml", &data, &pres, 0, false)
+        );
+        Z_HELPER_RUN(z_check_file(
+            "vt_dot/root.yml", "!include:inner.yml\n"
+                               "variables:\n"
+                               "  var: .5\n"
         ));
         yaml_parse_delete(&env);
 
@@ -4916,6 +4940,58 @@ Z_GROUP_EXPORT(yaml) {
                                  "- $(var~1)\n"
         ));
         yaml_parse_delete(&env);
+
+        /* an empty value has an empty text: a templated string that uses
+         * it with another variable keeps its template */
+        Z_HELPER_RUN(z_write_yaml_file("empty_inc.yml", "s: $(v)-$(w)\n"));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, &pres, &env, 0,
+            "a: !include:empty_inc.yml\n"
+            "  variables:\n"
+            "    v:\n"
+            "    w: 1\n"
+            "b: 1",
+
+            "a:\n"
+            "  s: \"-1\"\n"
+            "b: 1"
+        ));
+        Z_HELPER_RUN(
+            _z_pack_yaml_file("vt_empty/root.yml", &data, &pres, 0, false)
+        );
+        Z_HELPER_RUN(z_check_file(
+            "vt_empty/root.yml", "a: !include:empty_inc.yml\n"
+                                 "  variables:\n"
+                                 "    v: \"\"\n"
+                                 "    w: 1\n"
+                                 "b: 1\n"
+        ));
+        Z_HELPER_RUN(
+            z_check_file("vt_empty/empty_inc.yml", "s: $(v)-$(w)\n")
+        );
+        yaml_parse_delete(&env);
+
+        /* the text of a tagged value starts at its tag, as in older
+         * versions */
+        Z_HELPER_RUN(z_write_yaml_file("tag_inc.yml", "s: a-$(v)\n"));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: !include:tag_inc.yml\n"
+            "  variables:\n"
+            "    v: !foo 1\n",
+
+            "a:\n"
+            "  s: a-!foo 1"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: !include:tag_inc.yml\n"
+            "  variables:\n"
+            "    v: !foo\n",
+
+            "a:\n"
+            "  s: a-!foo"
+        ));
     } Z_TEST_END;
 
     /* }}} */

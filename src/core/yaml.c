@@ -207,8 +207,7 @@ static void t_yaml_data_to_iop(
         }
         /* The value of a number or a boolean loses its text: keep it. A
          * tagged scalar and a negative integer keep none: the unpacker
-         * refuses both in a string field. Also, the span of a tagged
-         * scalar starts at the tag. */
+         * refuses both in a string field. */
         if (data->tag.s) {
             break;
         }
@@ -216,7 +215,7 @@ static void t_yaml_data_to_iop(
         case YAML_SCALAR_DOUBLE:
         case YAML_SCALAR_UINT:
         case YAML_SCALAR_BOOL:
-            out->text = t_lstr_dup(yaml_span_to_lstr(&data->span));
+            out->text = t_lstr_dup(data->scalar.text);
             break;
         case YAML_SCALAR_INT:
         case YAML_SCALAR_STRING:
@@ -299,6 +298,9 @@ static void t_iop_data_to_yaml(
                 yaml_data_set_bytes(out, bytes);
             }
         }
+        /* Keep yaml.Data.text: the packer compares it to take a string made
+         * of the text of a number and that number as one variable value. */
+        out->scalar.text = data->text;
         break;
 
     case IOP_UNION_TAG(yaml__data_value, seq): {
@@ -1567,7 +1569,7 @@ static int t_yaml_scalar_replace_variables(
                 if (pair->data.scalar.type == YAML_SCALAR_STRING) {
                     string_value = pair->data.scalar.s;
                 } else {
-                    string_value = yaml_span_to_lstr(&pair->data.span);
+                    string_value = pair->data.scalar.text;
                 }
                 string_values->values[pos] = string_value;
             }
@@ -1771,6 +1773,15 @@ static int t_yaml_env_parse_tag(
 
     if (lstr_equal(out->tag, LSTR("bin"))) {
         RETHROW(t_handle_binary_tag(env, out));
+    }
+    /* The text of a tagged scalar starts at its tag: a template that uses
+     * it as the value of a variable keeps the tag, as older versions did.
+     * The span of an empty value can end on the next line. The IOP
+     * unpacker refuses a tag on a scalar of a field. */
+    if (out->type == YAML_DATA_SCALAR &&
+        out->scalar.type != YAML_SCALAR_STRING)
+    {
+        out->scalar.text = lstr_rtrim(yaml_span_to_lstr(&out->span));
     }
 
     return 0;
@@ -2825,11 +2836,13 @@ t_yaml_env_parse_scalar(yaml_parse_t *env, bool in_flow, yaml_data_t *out)
     if (!lstr_equal(out->tag, LSTR("bin"))) {
         /* special strings */
         if (yaml_parse_special_scalar(line, &out->scalar) >= 0) {
+            out->scalar.text = line;
             return 0;
         }
 
         /* try to parse it as a int/uint or float */
         if (yaml_parse_numeric_scalar(line, &out->scalar) >= 0) {
+            out->scalar.text = line;
             return 0;
         }
     }
@@ -3509,6 +3522,9 @@ static int t_yaml_env_parse_data(
         yaml_env_start_data_with_pos(env, YAML_DATA_SCALAR, pos, false, out);
         yaml_env_end_data_with_pos(env, pos, out);
         out->scalar.type = YAML_SCALAR_NULL;
+        /* An empty value has an empty text, not LSTR_NULL_V: as a variable
+         * value, it gives an empty string in a template. */
+        out->scalar.text = yaml_span_to_lstr(&out->span);
 
         if (env->flags & YAML_PARSE_GEN_PRES_DATA) {
             yaml__presentation_node__t *node;
@@ -4083,6 +4099,10 @@ typedef struct yaml_pack_env_t {
 
     /* Indent level (in number of spaces). */
     int indent_lvl;
+
+    /* Set while the packer writes the variables and the override of an
+     * include, which only the parser reads. */
+    bool in_include_settings;
 
     /* Presentation data, if provided. */
     const yaml_presentation_t *nullable pres;
@@ -4804,6 +4824,16 @@ static int yaml_pack_scalar(
 
     switch (scalar->type) {
     case YAML_SCALAR_STRING:
+        /* The parser reads the text of a number or a boolean back with that
+         * text, so a string made of that text stays plain where only the
+         * parser reads it: a variable that a string field and a number
+         * field share then reads back in both. */
+        if (env->in_include_settings && scalar->text.s &&
+            lstr_equal(scalar->text, scalar->s))
+        {
+            WRITE(scalar->s.s, scalar->s.len);
+            break;
+        }
         res += yaml_pack_string(env, scalar->s, pres, in_flow);
         break;
 
@@ -5626,6 +5656,23 @@ t_gen_default_include_presentation(void)
     return pres;
 }
 
+/* Pack the include tag and its settings: its variables and its
+ * override. */
+static int t_yaml_pack_include_settings(
+    yaml_pack_env_t *nonnull env, const yaml_data_t *nonnull data,
+    const yaml__document_presentation__t *nonnull dpres
+)
+{
+    bool in_include_settings = env->in_include_settings;
+    int res;
+
+    env->in_include_settings = true;
+    res = t_yaml_pack_data_with_doc_pres(env, data, dpres);
+    env->in_include_settings = in_include_settings;
+
+    return res;
+}
+
 /* Pack the "!include(raw)?:<path>" node, with the right presentation. */
 static int t_yaml_pack_include_path(
     yaml_pack_env_t *nonnull env,
@@ -5643,7 +5690,7 @@ static int t_yaml_pack_include_path(
         dpres = t_gen_default_include_presentation();
     }
 
-    return t_yaml_pack_data_with_doc_pres(env, data, dpres);
+    return t_yaml_pack_include_settings(env, data, dpres);
 }
 
 /* write raw contents directly into the given filepath. */
@@ -5985,20 +6032,20 @@ t_find_var(yaml_pack_env_t *nonnull env, lstr_t name)
 }
 
 /* Whether the string \p str is the text of the number or the boolean
- * \p data in the document: the parser reads that text back as \p data. */
+ * \p data, as yaml.Data.text keeps it: the parser reads that text back as
+ * \p data. */
 static bool yaml_data_is_string_of_text(
     const yaml_data_t *nonnull str, const yaml_data_t *nonnull data
 )
 {
-    lstr_t text;
+    lstr_t text = data->scalar.text;
 
     if (str->type != YAML_DATA_SCALAR ||
         str->scalar.type != YAML_SCALAR_STRING ||
-        data->type != YAML_DATA_SCALAR || data->tag.s || !data->span.start.s)
+        data->type != YAML_DATA_SCALAR || data->tag.s || !text.s)
     {
         return false;
     }
-    text = yaml_span_to_lstr(&data->span);
     switch (data->scalar.type) {
     case YAML_SCALAR_DOUBLE:
     case YAML_SCALAR_UINT:
@@ -6014,6 +6061,22 @@ static bool yaml_data_is_string_of_text(
     return false;
 }
 
+/* Get the string \p str with its own text, so that the packer writes it
+ * plain in the settings of an include, see yaml_pack_scalar(). */
+static const yaml_data_t *nonnull
+t_yaml_string_with_text(const yaml_data_t *nonnull str)
+{
+    yaml_data_t *out;
+
+    if (lstr_equal(str->scalar.text, str->scalar.s)) {
+        return str;
+    }
+    out = t_dup(str, 1);
+    out->scalar.text = out->scalar.s;
+
+    return out;
+}
+
 /* Whether \p data is the value of \p var. If \p data is the string of the
  * text of that value, it becomes the value of \p var.
  *
@@ -6021,25 +6084,20 @@ static bool yaml_data_is_string_of_text(
  * into the string of its text, see yaml.Data.text, and a template such as
  * "<$(x)>" gives that text too. A use of the same variable in a field of
  * another type keeps the number: take both as one value. Keep the string,
- * so that the string field reads its text back, unless the packer quotes
- * it: the other field would then read a string.
+ * written plain, so that both fields read the value back.
  */
-static bool yaml_pack_variable_take_value(
+static bool t_yaml_pack_variable_take_value(
     yaml_pack_variable_t *nonnull var, const yaml_data_t *nonnull data
 )
 {
     const yaml_data_t *value = var->deduced_value;
 
     if (!var->weak_match && yaml_data_is_string_of_text(data, value)) {
-        if (!yaml_string_must_be_quoted(data->scalar.s, NULL, false)) {
-            var->deduced_value = data;
-        }
+        var->deduced_value = t_yaml_string_with_text(data);
         return true;
     }
     if (yaml_data_is_string_of_text(value, data)) {
-        if (yaml_string_must_be_quoted(value->scalar.s, NULL, false)) {
-            var->deduced_value = data;
-        }
+        var->deduced_value = t_yaml_string_with_text(value);
         return true;
     }
     if (yaml_data_equals(value, data, false)) {
@@ -6062,7 +6120,7 @@ static void t_resolve_var_conflict(
     /* try to match to existant conflict resolution, or get to the end
      * of the chain */
     while (next_var) {
-        if (yaml_pack_variable_take_value(next_var, data)) {
+        if (t_yaml_pack_variable_take_value(next_var, data)) {
             *new_name = next_var->name;
             return;
         }
@@ -6100,7 +6158,7 @@ static int t_apply_variable_value(
     }
 
     if (var->deduced_value) {
-        if (!yaml_pack_variable_take_value(var, data)) {
+        if (!t_yaml_pack_variable_take_value(var, data)) {
             t_resolve_var_conflict(env, var, data, new_name);
             return 0;
         }

@@ -210,7 +210,7 @@ static void yaml_data_set_field_strings(
     case IOP_T_STRING:
         if (yaml_data_is_number_or_bool(data)) {
             data->scalar.type = YAML_SCALAR_STRING;
-            data->scalar.s = yaml_span_to_lstr(&data->span);
+            data->scalar.s = data->scalar.text;
         }
         break;
     case IOP_T_STRUCT:
@@ -270,7 +270,6 @@ static void iop_data_set_field_strings(
         if (data->text.s) {
             *IOP_UNION_SET(yaml__scalar_value, &data->value.scalar, s) =
                 data->text;
-            data->text = LSTR_NULL_V;
         }
         break;
     case IOP_T_STRUCT:
