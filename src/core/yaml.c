@@ -3401,6 +3401,11 @@ struct yaml_pack_variable_t {
      * used in strings, see PresentationVariableBinding::value */
     lstr_t original_value;
 
+    /* Whether the weak comparison took a value of another type, such as
+     * the string "1.5" for the number 1.5. The value then stays: the
+     * string "1.50" of the text of the number would change that use. */
+    bool weak_match;
+
     /* Chaining to a new variable, created in result of a conflict.
      *
      * If the variable is used in multiple places, but deduced values do
@@ -5372,6 +5377,72 @@ t_find_var(yaml_pack_env_t *nonnull env, lstr_t name)
     return NULL;
 }
 
+/* Whether the string \p str is the text of the number or the boolean
+ * \p data in the document: the parser reads that text back as \p data. */
+static bool yaml_data_is_string_of_text(
+    const yaml_data_t *nonnull str, const yaml_data_t *nonnull data
+)
+{
+    lstr_t text;
+
+    if (str->type != YAML_DATA_SCALAR ||
+        str->scalar.type != YAML_SCALAR_STRING ||
+        data->type != YAML_DATA_SCALAR || data->tag.s || !data->span.start.s)
+    {
+        return false;
+    }
+    text = yaml_span_to_lstr(&data->span);
+    switch (data->scalar.type) {
+    case YAML_SCALAR_DOUBLE:
+    case YAML_SCALAR_UINT:
+    case YAML_SCALAR_BOOL:
+        return lstr_equal(str->scalar.s, text);
+    case YAML_SCALAR_INT:
+    case YAML_SCALAR_STRING:
+    case YAML_SCALAR_BYTES:
+    case YAML_SCALAR_NULL:
+        return false;
+    }
+
+    return false;
+}
+
+/* Whether \p data is the value of \p var. If \p data is the string of the
+ * text of that value, it becomes the value of \p var.
+ *
+ * A reader that knows the IOP types can turn a number in a string field
+ * into the string of its text, see yaml.Data.text, and a template such as
+ * "<$(x)>" gives that text too. A use of the same variable in a field of
+ * another type keeps the number: take both as one value. Keep the string,
+ * so that the string field reads its text back, unless the packer quotes
+ * it: the other field would then read a string.
+ */
+static bool yaml_pack_variable_take_value(
+    yaml_pack_variable_t *nonnull var, const yaml_data_t *nonnull data
+)
+{
+    const yaml_data_t *value = var->deduced_value;
+
+    if (!var->weak_match && yaml_data_is_string_of_text(data, value)) {
+        if (!yaml_string_must_be_quoted(data->scalar.s, NULL)) {
+            var->deduced_value = data;
+        }
+        return true;
+    }
+    if (yaml_data_is_string_of_text(value, data)) {
+        if (yaml_string_must_be_quoted(value->scalar.s, NULL)) {
+            var->deduced_value = data;
+        }
+        return true;
+    }
+    if (yaml_data_equals(value, data, false)) {
+        var->weak_match |= !yaml_data_equals(value, data, true);
+        return true;
+    }
+
+    return false;
+}
+
 static void t_resolve_var_conflict(
     yaml_pack_env_t *nonnull env, yaml_pack_variable_t *nonnull var,
     const yaml_data_t *nonnull data, lstr_t *nonnull new_name
@@ -5384,7 +5455,7 @@ static void t_resolve_var_conflict(
     /* try to match to existant conflict resolution, or get to the end
      * of the chain */
     while (next_var) {
-        if (yaml_data_equals(next_var->deduced_value, data, false)) {
+        if (yaml_pack_variable_take_value(next_var, data)) {
             *new_name = next_var->name;
             return;
         }
@@ -5422,7 +5493,7 @@ static int t_apply_variable_value(
     }
 
     if (var->deduced_value) {
-        if (!yaml_data_equals(var->deduced_value, data, false)) {
+        if (!yaml_pack_variable_take_value(var, data)) {
             t_resolve_var_conflict(env, var, data, new_name);
             return 0;
         }

@@ -3862,8 +3862,9 @@ Z_GROUP_EXPORT(yaml) {
         Z_HELPER_RUN(z_check_file("var_mul_s/inner.yml", inner));
         yaml_parse_delete(&env);
 
-        /* using non canonical representations won't properly match the
-         * variables. */
+        /* A template gives the text of a non-canonical number or boolean,
+         * which is the same value. In a template, a null gives the string
+         * "null": another value. */
         Z_HELPER_RUN(z_write_yaml_file(
             "inner.yml", "nr: $(n)\n"
                          "ns: <$(n)>\n"
@@ -3898,18 +3899,16 @@ Z_GROUP_EXPORT(yaml) {
                                    "  variables:\n"
                                    "    n: ~\n"
                                    "    n~1: \"null\"\n"
-                                   "    b: true\n"
-                                   "    b~1: tRuE\n"
-                                   "    d: 0.01\n"
-                                   "    d~1: 10.0e-3\n"
+                                   "    b: tRuE\n"
+                                   "    d: 10.0e-3\n"
         ));
         Z_HELPER_RUN(z_check_file(
             "var_mul_s2/inner.yml", "nr: $(n)\n"
                                     "ns: <$(n~1)>\n"
                                     "br: $(b)\n"
-                                    "bs: <$(b~1)>\n"
+                                    "bs: <$(b)>\n"
                                     "dr: $(d)\n"
-                                    "ds: <$(d~1)>\n"
+                                    "ds: <$(d)>\n"
         ));
         yaml_parse_delete(&env);
     } Z_TEST_END;
@@ -4318,6 +4317,201 @@ Z_GROUP_EXPORT(yaml) {
                                   "- $(var~1)\n"
                                   "- $(var)\n"
                                   "- $(var~2)\n"
+        ));
+        yaml_parse_delete(&env);
+    } Z_TEST_END;
+
+    Z_TEST(raw_variable_text) {
+        t_scope;
+        yaml_data_t data;
+        yaml__document_presentation__t pres;
+        yaml_parse_t *env;
+        yaml_data_t *elem;
+
+        /* A reader that knows the IOP types can turn a number in a string
+         * field into the string of its text. The other uses of the variable
+         * keep the number: both are one value, written with its text. */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "inner.yml", "- $(var)\n"
+                         "- $(var)\n"
+                         "- $(var)\n"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, &pres, &env, 0,
+            "!include:inner.yml\n"
+            "variables:\n"
+            "  var: 1.50\n",
+
+            "- 1.5\n"
+            "- 1.5\n"
+            "- 1.5"
+        ));
+        elem = &data.seq->datas.tab[1];
+        elem->scalar.type = YAML_SCALAR_STRING;
+        elem->scalar.s = LSTR("1.50");
+
+        /* the reparse reads a number in each element */
+        Z_HELPER_RUN(
+            _z_pack_yaml_file("vt_raw/root.yml", &data, &pres, 0, false)
+        );
+        Z_HELPER_RUN(z_check_file(
+            "vt_raw/root.yml", "!include:inner.yml\n"
+                               "variables:\n"
+                               "  var: 1.50\n"
+        ));
+        Z_HELPER_RUN(z_check_file(
+            "vt_raw/inner.yml", "- $(var)\n"
+                                "- $(var)\n"
+                                "- $(var)\n"
+        ));
+        yaml_parse_delete(&env);
+
+        /* the same when a string also holds the variable */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "inner.yml", "- $(var)\n"
+                         "- $(var)\n"
+                         "- <$(var)>\n"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, &pres, &env, 0,
+            "!include:inner.yml\n"
+            "variables:\n"
+            "  var: 1.50\n",
+
+            "- 1.5\n"
+            "- 1.5\n"
+            "- <1.50>"
+        ));
+        elem = &data.seq->datas.tab[1];
+        elem->scalar.type = YAML_SCALAR_STRING;
+        elem->scalar.s = LSTR("1.50");
+
+        Z_HELPER_RUN(
+            _z_pack_yaml_file("vt_str/root.yml", &data, &pres, 0, false)
+        );
+        Z_HELPER_RUN(z_check_file(
+            "vt_str/root.yml", "!include:inner.yml\n"
+                               "variables:\n"
+                               "  var: 1.50\n"
+        ));
+        Z_HELPER_RUN(z_check_file(
+            "vt_str/inner.yml", "- $(var)\n"
+                                "- $(var)\n"
+                                "- <$(var)>\n"
+        ));
+        yaml_parse_delete(&env);
+
+        /* a template gives the text too, before or after the number */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "inner.yml", "- $(var)\n"
+                         "- <$(var)>\n"
+                         "- $(var)\n"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, &pres, &env, 0,
+            "!include:inner.yml\n"
+            "variables:\n"
+            "  var: 1.50\n",
+
+            "- 1.5\n"
+            "- <1.50>\n"
+            "- 1.5"
+        ));
+        elem = &data.seq->datas.tab[2];
+        elem->scalar.type = YAML_SCALAR_STRING;
+        elem->scalar.s = LSTR("1.50");
+        Z_HELPER_RUN(
+            _z_pack_yaml_file("vt_tpl/root.yml", &data, &pres, 0, false)
+        );
+        Z_HELPER_RUN(z_check_file(
+            "vt_tpl/root.yml", "!include:inner.yml\n"
+                               "variables:\n"
+                               "  var: 1.50\n"
+        ));
+        yaml_parse_delete(&env);
+
+        Z_HELPER_RUN(z_write_yaml_file(
+            "inner.yml", "- <$(var)>\n"
+                         "- $(var)\n"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, &pres, &env, 0,
+            "!include:inner.yml\n"
+            "variables:\n"
+            "  var: 1.50\n",
+
+            "- <1.50>\n"
+            "- 1.5"
+        ));
+        Z_HELPER_RUN(
+            _z_pack_yaml_file("vt_tpl2/root.yml", &data, &pres, 0, false)
+        );
+        Z_HELPER_RUN(z_check_file(
+            "vt_tpl2/root.yml", "!include:inner.yml\n"
+                                "variables:\n"
+                                "  var: 1.50\n"
+        ));
+        yaml_parse_delete(&env);
+
+        /* The packer quotes the string "-1.5", so the number stays the
+         * value: the double field would read a quoted string. */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "inner.yml", "- $(var)\n"
+                         "- $(var)\n"
+                         "- $(var)\n"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, &pres, &env, 0,
+            "!include:inner.yml\n"
+            "variables:\n"
+            "  var: -1.5\n",
+
+            "- -1.5\n"
+            "- -1.5\n"
+            "- -1.5"
+        ));
+        elem = &data.seq->datas.tab[1];
+        elem->scalar.type = YAML_SCALAR_STRING;
+        elem->scalar.s = LSTR("-1.5");
+        Z_HELPER_RUN(
+            _z_pack_yaml_file("vt_neg/root.yml", &data, &pres, 0, false)
+        );
+        Z_HELPER_RUN(z_check_file(
+            "vt_neg/root.yml", "!include:inner.yml\n"
+                               "variables:\n"
+                               "  var: -1.5\n"
+        ));
+        yaml_parse_delete(&env);
+
+        /* Once the weak comparison took the string "1.5" for the number,
+         * the string "1.50" of its text is another value. */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, &pres, &env, 0,
+            "!include:inner.yml\n"
+            "variables:\n"
+            "  var: 1.50\n",
+
+            "- 1.5\n"
+            "- 1.5\n"
+            "- 1.5"
+        ));
+        yaml_data_set_string(&data.seq->datas.tab[1], LSTR("1.5"));
+        elem = &data.seq->datas.tab[2];
+        elem->scalar.type = YAML_SCALAR_STRING;
+        elem->scalar.s = LSTR("1.50");
+        Z_HELPER_RUN(
+            _z_pack_yaml_file("vt_weak/root.yml", &data, &pres, 0, false)
+        );
+        Z_HELPER_RUN(z_check_file(
+            "vt_weak/root.yml", "!include:inner.yml\n"
+                                "variables:\n"
+                                "  var: 1.5\n"
+                                "  var~1: 1.50\n"
+        ));
+        Z_HELPER_RUN(z_check_file(
+            "vt_weak/inner.yml", "- $(var)\n"
+                                 "- $(var)\n"
+                                 "- $(var~1)\n"
         ));
         yaml_parse_delete(&env);
     } Z_TEST_END;
