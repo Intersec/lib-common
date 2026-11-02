@@ -964,8 +964,33 @@ struct httpc_pool_t {
     dlist_t ready_list;
     dlist_t busy_list;
 
+    /** Called each time a connection of the pool becomes ready for a query.
+     *
+     * A connection becomes ready when it connects, then each time it has
+     * room for a new query again.
+     */
     void (*nullable on_ready)(httpc_pool_t *nonnull, httpc_t *nonnull);
+
+    /** Called when a connection of the pool fails to connect.
+     *
+     * It replaces the on_connect_error callback of the connection. After
+     * the call, the connection deletes itself: the pool never calls
+     * \ref on_ready or \ref on_conn_close for it.
+     */
     on_connect_error_f *nullable on_connect_error;
+
+    /** Called when a connection of the pool closes after it was connected.
+     *
+     * The connection closed after at least one \ref on_ready, because of the
+     * peer, an error, a timeout, or after its last query. The pool then has
+     * room for a new connection. This runs in the teardown of the
+     * connection: do not launch a connection from it.
+     *
+     * Not called when the owner deletes the connection or takes it out of
+     * the pool: httpc_pool_close_clients(), httpc_pool_wipe(),
+     * httpc_pool_detach().
+     */
+    void (*nullable on_conn_close)(httpc_pool_t *nonnull, httpc_t *nonnull);
 };
 
 httpc_pool_t *nonnull httpc_pool_init(httpc_pool_t *nonnull);

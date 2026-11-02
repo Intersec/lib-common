@@ -3257,6 +3257,20 @@ void httpc_pool_detach(httpc_t *w, bool full_detach)
     }
 }
 
+/* httpc_pool_detach() also takes open connections out of the pool, in
+ * httpc_pool_wipe() and httpc_pool_attach(): only a closing connection calls
+ * on_conn_close.
+ */
+static void httpc_pool_detach_closing(httpc_t *w)
+{
+    httpc_pool_t *pool = w->pool;
+
+    httpc_pool_detach(w, false);
+    if (pool && w->is_connected && pool->on_conn_close) {
+        (*pool->on_conn_close)(pool, w);
+    }
+}
+
 void httpc_pool_attach(httpc_t *w, httpc_pool_t *pool)
 {
     httpc_pool_detach(w, true);
@@ -3551,7 +3565,7 @@ write:
     return 0;
 
 close:
-    httpc_pool_detach(w, false);
+    httpc_pool_detach_closing(w);
     if (!dlist_is_empty(&w->query_list)) {
         q = dlist_first_entry(&w->query_list, httpc_query_t, query_link);
         if (q->qinfo || st == HTTPC_STATUS_TIMEOUT) {
@@ -8462,6 +8476,7 @@ static void http2c_ctx_wipe(http2c_ctx_t *ctx)
      * which calls http2c_ctx_unregister() from calling http2c_ctx_delete().
      */
     ctx->httpc->http2_ctx = NULL;
+    httpc_pool_detach_closing(ctx->httpc);
     obj_vcall(ctx->httpc, disconnect);
     obj_delete(&ctx->httpc);
 }
@@ -11458,8 +11473,7 @@ Z_GROUP_EXPORT(http2_framing) {
 
     Z_TEST(header_table_size_update,
            "a peer HEADER_TABLE_SIZE below our encoder table size is "
-           "signaled at the start of the next header block (RFC 7541 4.2)")
-    {
+           "signaled at the start of the next header block (RFC 7541 4.2)") {
         /* ":status: 200" is the static table entry 8 */
         static const byte status_200 = 0x88;
         http2_conn_t w;
@@ -11475,17 +11489,20 @@ Z_GROUP_EXPORT(http2_framing) {
 
         /* A reduction is signaled once, before the first header. */
         Z_ASSERT_N(http2_conn_process_peer_settings(
-            &w, HTTP2_ID_HEADER_TABLE_SIZE, 0));
+            &w, HTTP2_ID_HEADER_TABLE_SIZE, 0
+        ));
         Z_PACK_BLOCK();
-        Z_ASSERT_DATAEQUAL(LSTR_SB_V(&blk),
-                           LSTR_DATA_V(((byte[]){0x20, status_200}), 2));
+        Z_ASSERT_DATAEQUAL(
+            LSTR_SB_V(&blk), LSTR_DATA_V(((byte[]){0x20, status_200}), 2)
+        );
         Z_ASSERT_EQ(w.enc.tbl_size_limit, 0U);
         Z_PACK_BLOCK();
         Z_ASSERT_DATAEQUAL(LSTR_SB_V(&blk), LSTR_DATA_V(&status_200, 1));
 
         /* An increase needs no update. */
         Z_ASSERT_N(http2_conn_process_peer_settings(
-            &w, HTTP2_ID_HEADER_TABLE_SIZE, 8192));
+            &w, HTTP2_ID_HEADER_TABLE_SIZE, 8192
+        ));
         Z_PACK_BLOCK();
         Z_ASSERT_DATAEQUAL(LSTR_SB_V(&blk), LSTR_DATA_V(&status_200, 1));
         Z_ASSERT_EQ(w.enc.tbl_size_limit, 0U);
@@ -11497,15 +11514,19 @@ Z_GROUP_EXPORT(http2_framing) {
          * final one (4096 is 0x3f 0xe1 0x1f with a 5-bit prefix). */
         http2_conn_init(&w);
         Z_ASSERT_N(http2_conn_process_peer_settings(
-            &w, HTTP2_ID_HEADER_TABLE_SIZE, 0));
+            &w, HTTP2_ID_HEADER_TABLE_SIZE, 0
+        ));
         Z_ASSERT_N(http2_conn_process_peer_settings(
-            &w, HTTP2_ID_HEADER_TABLE_SIZE, 1024));
+            &w, HTTP2_ID_HEADER_TABLE_SIZE, 1024
+        ));
         Z_ASSERT_N(http2_conn_process_peer_settings(
-            &w, HTTP2_ID_HEADER_TABLE_SIZE, 8192));
+            &w, HTTP2_ID_HEADER_TABLE_SIZE, 8192
+        ));
         Z_PACK_BLOCK();
         Z_ASSERT_DATAEQUAL(
             LSTR_SB_V(&blk),
-            LSTR_DATA_V(((byte[]){0x20, 0x3f, 0xe1, 0x1f, status_200}), 5));
+            LSTR_DATA_V(((byte[]){0x20, 0x3f, 0xe1, 0x1f, status_200}), 5)
+        );
         Z_ASSERT_EQ(w.enc.tbl_size_limit, 4096U);
         http2_conn_close_streams_internal(&w, 0, 0);
         http2_conn_wipe(&w);
@@ -11513,14 +11534,17 @@ Z_GROUP_EXPORT(http2_framing) {
         /* Successive reductions: only the smallest one is signaled. */
         http2_conn_init(&w);
         Z_ASSERT_N(http2_conn_process_peer_settings(
-            &w, HTTP2_ID_HEADER_TABLE_SIZE, 2048));
+            &w, HTTP2_ID_HEADER_TABLE_SIZE, 2048
+        ));
         Z_ASSERT_N(http2_conn_process_peer_settings(
-            &w, HTTP2_ID_HEADER_TABLE_SIZE, 1024));
+            &w, HTTP2_ID_HEADER_TABLE_SIZE, 1024
+        ));
         Z_PACK_BLOCK();
         /* 1024 is 0x3f 0xe1 0x07 with a 5-bit prefix */
         Z_ASSERT_DATAEQUAL(
             LSTR_SB_V(&blk),
-            LSTR_DATA_V(((byte[]){0x3f, 0xe1, 0x07, status_200}), 4));
+            LSTR_DATA_V(((byte[]){0x3f, 0xe1, 0x07, status_200}), 4)
+        );
         Z_ASSERT_EQ(w.enc.tbl_size_limit, 1024U);
         http2_conn_close_streams_internal(&w, 0, 0);
         http2_conn_wipe(&w);

@@ -741,6 +741,9 @@ struct http_iop_channel_t {
 
     uint32_t connection_timeout_msec;
     el_t queries_conn_timeout_el;
+    /* Restarts the waiting queries once a connection closes, see
+     * http_iop_on_connection_close(). */
+    el_t queries_restart_el;
 
     void *priv;
 
@@ -856,6 +859,9 @@ void http_iop_channel_delete(http_iop_channel_t **channel_ptr);
 void http_iop_channel_cancel_messages(http_iop_channel_t *channel);
 
 /** Close all the clients of an HTTP channel.
+ *
+ * The queries that wait for a connection keep waiting: they get one with the
+ * next query, or time out.
  *
  * \param[in] channel The channel.
  */

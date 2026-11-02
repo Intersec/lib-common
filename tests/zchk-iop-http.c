@@ -39,6 +39,8 @@ static struct {
 
     bool query_sent;
     bool query_answered;
+    int queries_answered;
+    int queries_ok;
     int query_conn_error;
     ic_status__t query_status;
     http_code_t query_code;
@@ -196,11 +198,13 @@ static void IOP_HTTP_RPC_CB(tstiop__t, iface, f)
     _G.query_answered = true;
     _G.query_status = status;
     _G.query_code = OPT_DEFVAL(http_code, 0);
+    _G.queries_answered++;
 
     if (status == IC_MSG_OK) {
         const httpc_qinfo_t *qinfo = msg->query.qinfo;
         const http_qhdr_t *qhdr;
 
+        _G.queries_ok++;
         _G.val_answered = res->i;
 
         qhdr = http_qhdr_find_from_key(
@@ -244,8 +248,10 @@ static int z_iop_http_create_server(const iop_env_t *iop_env, sockunion_t *su)
     Z_HELPER_END;
 }
 
-static int
-z_iop_http_create_client(const iop_env_t *iop_env, const sockunion_t *su)
+static int z_iop_http_create_client(
+    const iop_env_t *iop_env, const sockunion_t *su, int max_queries,
+    uint32_t connection_timeout_msec
+)
 {
     t_scope;
     SB_1k(err);
@@ -264,7 +270,7 @@ z_iop_http_create_client(const iop_env_t *iop_env, const sockunion_t *su)
 
     iop_init(core__httpc_cfg, &iop_cfg);
     iop_cfg.use_http2 = _G.http_mode != HTTP_MODE_USE_HTTP1X_ONLY;
-    iop_cfg.max_queries = 10;
+    iop_cfg.max_queries = max_queries;
     iop_cfg.pipeline_depth = 1;
     iop_cfg.noact_delay = HTTP_TEST_NOACT_DELAY;
 
@@ -274,7 +280,7 @@ z_iop_http_create_client(const iop_env_t *iop_env, const sockunion_t *su)
         .iop_cfg = &iop_cfg,
         .iop_env = iop_env,
         .max_connections = OPT(1),
-        .connection_timeout_msec = OPT(HTTP_TEST_NOACT_DELAY),
+        .connection_timeout_msec = OPT(connection_timeout_msec),
         .response_max_size = OPT(2 << 20),
         .on_connection_error_cb = &z_iop_httpc_on_connection_error,
         .on_ready_cb = &z_iop_httpc_on_ready,
@@ -286,7 +292,10 @@ z_iop_http_create_client(const iop_env_t *iop_env, const sockunion_t *su)
     Z_HELPER_END;
 }
 
-static int z_iop_http_create(const iop_env_t *iop_env)
+static int z_iop_http_create(
+    const iop_env_t *iop_env, int max_queries,
+    uint32_t connection_timeout_msec
+)
 {
     sockunion_t su;
 
@@ -300,7 +309,9 @@ static int z_iop_http_create(const iop_env_t *iop_env)
     }
 
     Z_HELPER_RUN(z_iop_http_create_server(iop_env, &su));
-    Z_HELPER_RUN(z_iop_http_create_client(iop_env, &su));
+    Z_HELPER_RUN(z_iop_http_create_client(
+        iop_env, &su, max_queries, connection_timeout_msec
+    ));
 
     Z_HELPER_END;
 }
@@ -343,7 +354,7 @@ static int z_iop_http_do_simple_query(
 {
     _G.query_conn_error = 0;
 
-    Z_HELPER_RUN(z_iop_http_create(iop_env));
+    Z_HELPER_RUN(z_iop_http_create(iop_env, 10, HTTP_TEST_NOACT_DELAY));
 
     if (!delayed) {
         _G.response_time = -1;
@@ -367,6 +378,33 @@ static int z_iop_http_do_simple_query(
         Z_ASSERT(_G.query_http_header);
         Z_ASSERT(_G.resp_http_header);
     }
+
+    Z_HELPER_RUN(z_iop_http_finalize());
+
+    Z_HELPER_END;
+}
+
+/* With one query per connection and one connection, the second query waits
+ * for the connection of the first one to close, and the third one for the
+ * connection of the second one. Both must be sent, not time out.
+ */
+static int z_iop_http_query_waiting_for_closing_conn(const iop_env_t *iop_env)
+{
+    _G.query_conn_error = 0;
+    _G.queries_answered = 0;
+    _G.queries_ok = 0;
+    _G.response_time = -1;
+
+    Z_HELPER_RUN(z_iop_http_create(iop_env, 1, 1000));
+
+    z_iop_http_query(20);
+    z_iop_http_query(21);
+    z_iop_http_query(22);
+    el_wait_until(_G.queries_answered == 3, 500);
+
+    Z_ASSERT_EQ(_G.queries_answered, 3);
+    Z_ASSERT_EQ(_G.queries_ok, 3);
+    Z_ASSERT_EQ(_G.query_conn_error, 0);
 
     Z_HELPER_RUN(z_iop_http_finalize());
 
@@ -517,6 +555,11 @@ static void z_iop_http_tests(http_mode_t http_mode)
         Z_HELPER_RUN(z_iop_http_do_simple_query(iop_env, true, 0, 1));
         /* Repeat the query 10 times in a single run. */
         Z_HELPER_RUN(z_iop_http_do_simple_query(iop_env, true, 0, 10));
+    } Z_TEST_END;
+
+    Z_TEST(query_waiting_for_closing_conn,
+           "queries waiting while the only connection closes, twice") {
+        Z_HELPER_RUN(z_iop_http_query_waiting_for_closing_conn(iop_env));
     } Z_TEST_END;
 
     Z_TEST(soap_query, "SOAP query with a resolved RPC") {

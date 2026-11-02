@@ -105,6 +105,7 @@ static void http_iop_channel_wipe(http_iop_channel_t *channel)
         http_iop_msg_delete
     );
     el_unregister(&channel->queries_conn_timeout_el);
+    el_unregister(&channel->queries_restart_el);
 }
 
 DO_DELETE(http_iop_channel_t, http_iop_channel);
@@ -227,6 +228,49 @@ static void http_iop_on_connect_error(const httpc_t *httpc, int errnum)
          * connections anymore. */
         http_iop_channel_cancel_messages(channel);
     }
+}
+
+static void http_iop_restart_waiting_queries(el_t el, data_t data)
+{
+    http_iop_channel_t *channel = data.ptr;
+    http_iop_channel_remote_t *remote;
+    httpc_t *httpc;
+
+    el_unregister(&channel->queries_restart_el);
+    if (htlist_is_empty(&channel->queries_waiting_conn)) {
+        return;
+    }
+    /* Without a ready connection, this launches one where a pool has room,
+     * and the queries start in http_iop_on_connection_ready(). */
+    if (http_iop_get_ready_remote(channel, true, &remote, &httpc) >= 0) {
+        http_iop_restart_messages(channel);
+    }
+}
+
+/* When a connection of a full pool closes, nothing else launches a
+ * connection for the queries that wait for one: they would wait for the next
+ * query, or time out. This callback runs in the teardown of the connection:
+ * restart the queries from the event loop.
+ *
+ * FIXME #134375: launch that connection from the httpc pool itself, for
+ * all its users, then remove this callback and httpc_pool_t#on_conn_close.
+ */
+static void http_iop_on_connection_close(httpc_pool_t *pool, httpc_t *httpc)
+{
+    http_iop_channel_remote_t *remote;
+    http_iop_channel_t *channel;
+
+    remote = container_of(pool, http_iop_channel_remote_t, pool);
+    channel = remote->channel;
+
+    if (htlist_is_empty(&channel->queries_waiting_conn) ||
+        channel->queries_restart_el)
+    {
+        return;
+    }
+    channel->queries_restart_el = el_unref(
+        el_before_register(&http_iop_restart_waiting_queries, channel)
+    );
 }
 
 static void
@@ -538,6 +582,7 @@ http_iop_channel_create(const http_iop_channel_cfg_t *cfg, sb_t *err)
         remote->pool.max_len = OPT_DEFVAL(cfg->max_connections, 1);
         remote->pool.on_ready = http_iop_on_connection_ready;
         remote->pool.on_connect_error = http_iop_on_connect_error;
+        remote->pool.on_conn_close = http_iop_on_connection_close;
         remote->channel = res;
 
         qv_append(&res->remotes, remote);
@@ -555,6 +600,9 @@ void http_iop_channel_close_clients(http_iop_channel_t *channel)
     tab_for_each_entry(remote, &channel->remotes) {
         httpc_pool_close_clients(&remote->pool);
     }
+    /* A connection that closed earlier may have scheduled a restart. Closing
+     * the clients is no reason to open new ones for the waiting queries. */
+    el_unregister(&channel->queries_restart_el);
 }
 
 void http_iop_channel_cancel_messages(http_iop_channel_t *channel)
