@@ -1132,11 +1132,28 @@ static bool ps_startswith_yaml_seq_prefix(const pstream_t *ps)
 }
 
 /* r:48-57 r:65-90 r:97-122 s:'-_~<'
- * ie: 0-9a-zA-Z-_~
+ * ie: 0-9a-zA-Z-_~<, the characters of a variable name, and of a key in
+ * older versions
+ */
+static ctype_desc_t const ctype_yaml_name_chars = {{
+    0x00000000,
+    0x13ff2000,
+    0x87fffffe,
+    0x47fffffe,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+}};
+
+/* r:48-57 r:65-90 r:97-122 s:'-_~<./$+'
+ * ie: the characters of a name, and '.', '/', '$' and '+', as in
+ * "app.kubernetes.io/name", "$ref" or "application/vnd.api+json". The other
+ * characters that standard YAML allows in a plain key are not supported.
  */
 static ctype_desc_t const ctype_yaml_key_chars = {{
     0x00000000,
-    0x13ff2000,
+    0x13ffe810,
     0x87fffffe,
     0x47fffffe,
     0x00000000,
@@ -1182,6 +1199,8 @@ static int ps_skip_yaml_quoted_string(pstream_t *nonnull ps)
     return -1;
 }
 
+static bool yaml_key_is_valid(const lstr_t key);
+
 static bool ps_startswith_yaml_key(pstream_t ps)
 {
     if (ps_startswith_yaml_quote(ps)) {
@@ -1190,8 +1209,15 @@ static bool ps_startswith_yaml_key(pstream_t ps)
         }
     } else {
         pstream_t ps_key = ps_get_span(&ps, &ctype_yaml_key_chars);
+        pstream_t old_key = ps_key;
 
         if (ps_len(&ps_key) == 0) {
+            return false;
+        }
+        /* Older versions read a key of name characters only, so "1.5: x"
+         * was a string. If a longer key is not valid, keep that reading. */
+        ps_skip_span(&old_key, &ctype_yaml_name_chars);
+        if (!ps_done(&old_key) && !yaml_key_is_valid(LSTR_PS_V(&ps_key))) {
             return false;
         }
     }
@@ -1203,7 +1229,8 @@ static bool ps_startswith_yaml_key(pstream_t ps)
 }
 
 /* Report the key that starts an object if older versions read the key and
- * its value as one plain string: a single-quoted key. A double-quoted key,
+ * its value as one plain string: a single-quoted key, or a plain key that
+ * does not start with name characters followed by ':'. A double-quoted key,
  * a later key of a block object and a key in a flow object were errors.
  *
  * Older versions also refused an object with more keys after this one,
@@ -1215,9 +1242,27 @@ static void yaml_env_report_key_change(yaml_parse_t *nonnull env)
     yaml_pos_t start = yaml_env_get_pos(env);
     yaml_pos_t end;
     yaml_span_t span;
+    const char *msg;
 
-    if (ps_peekc(ps) != '\'' || ps_skip_yaml_quoted_string(&ps) < 0) {
+    if (ps_peekc(ps) == '\'') {
+        if (ps_skip_yaml_quoted_string(&ps) < 0) {
+            return;
+        }
+        msg = "a single-quoted key starts a key-value pair; before, the key "
+              "and its value were one string";
+    } else if (ps_peekc(ps) == '"') {
         return;
+    } else {
+        pstream_t old = ps;
+
+        if (ps_skip_span(&old, &ctype_yaml_name_chars) > 0 &&
+            ps_skipc(&old, ':') >= 0 && (ps_done(&old) || isspace(old.s[0])))
+        {
+            return;
+        }
+        ps_skip_span(&ps, &ctype_yaml_key_chars);
+        msg = "a key with '.', '/', '$' or '+' starts a key-value pair; "
+              "before, the key and its value were one string";
     }
     end = (yaml_pos_t){
         .line_nb = start.line_nb,
@@ -1225,11 +1270,7 @@ static void yaml_env_report_key_change(yaml_parse_t *nonnull env)
         .s = ps.s,
     };
     yaml_span_init(&span, env, start, end);
-    yaml_env_report_change(
-        env, &span,
-        "a single-quoted key starts a key-value pair; before, the key "
-        "and its value were one string"
-    );
+    yaml_env_report_change(env, &span, msg);
 }
 
 /* }}} */
@@ -1257,7 +1298,7 @@ static lstr_t ps_parse_variable_name(pstream_t *nonnull ps)
 {
     pstream_t name;
 
-    name = ps_get_span(ps, &ctype_yaml_key_chars);
+    name = ps_get_span(ps, &ctype_yaml_name_chars);
     if (ps_len(&name) <= 0 || !isalpha(name.s[0])) {
         return LSTR_NULL_V;
     }
@@ -1959,12 +2000,15 @@ static int t_yaml_env_parse_seq(
 /* }}} */
 /* {{{ Obj */
 
-/* A key starts with a letter, except two reserved keys: "<<" is the merge
- * key, and "_class" gives the class of an object, as in IOP JSON. */
+/* A key starts with a letter, '_', '$', '/' or '.', or is the merge key
+ * "<<". A key that starts with a digit stays refused, as in older
+ * versions. */
 static bool yaml_key_is_valid(const lstr_t key)
 {
-    return isalpha(key.s[0]) || lstr_equal(key, LSTR("<<")) ||
-           lstr_equal(key, LSTR("_class"));
+    int c = key.s[0];
+
+    return isalpha(c) || c == '_' || c == '$' || c == '/' || c == '.' ||
+           lstr_equal(key, LSTR("<<"));
 }
 
 static int yaml_parse_quoted_string(
@@ -2029,7 +2073,8 @@ static int t_yaml_env_parse_key(
         } else if (unlikely(!yaml_key_is_valid(*key))) {
             return yaml_env_set_err_at(
                 env, key_span, YAML_ERR_BAD_KEY,
-                "name must start with an alphabetic character"
+                "quote this key: a plain key starts with a letter, '_', "
+                "'$', '/' or '.'"
             );
         }
         *is_merge_key = lstr_equal(*key, LSTR("<<"));
@@ -2991,9 +3036,7 @@ static int t_yaml_env_merge_obj(
      * every key of a huge object, so the tradeoff is fine.
      */
     tab_for_each_ptr(pair, &override->fields) {
-        if (!lstr_startswith(pair->key, LSTR("$"))) {
-            RETHROW(t_yaml_env_merge_key_data(env, pair, pres, obj));
-        }
+        RETHROW(t_yaml_env_merge_key_data(env, pair, pres, obj));
     }
 
     return 0;

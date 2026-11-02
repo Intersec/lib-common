@@ -507,8 +507,8 @@ Z_GROUP_EXPORT(yaml) {
         Z_HELPER_RUN(z_yaml_test_parse_fail(
             0, "5: ~",
 
-            "<string>:1:1: invalid key, "
-            "name must start with an alphabetic character\n"
+            "<string>:1:1: invalid key, quote this key: a plain key starts "
+            "with a letter, '_', '$', '/' or '.'\n"
             "5: ~\n"
             "^"
         ));
@@ -1649,6 +1649,25 @@ Z_GROUP_EXPORT(yaml) {
         Z_ASSERT_P(original);
         Z_ASSERT(original->value.scalar.b);
         Z_ASSERT_LSTREQUAL(original->text, LSTR("True"));
+    } Z_TEST_END;
+
+    Z_TEST(override_dollar_key) {
+        t_scope;
+        yaml_data_t data;
+
+        /* an override can set a key that starts with '$' */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "dollar.yml", "a: 1\n"
+                          "$ref: x"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "!include:dollar.yml\n"
+            "$ref: y",
+
+            "a: 1\n"
+            "$ref: y"
+        ));
     } Z_TEST_END;
 
     /* }}} */
@@ -2806,6 +2825,43 @@ Z_GROUP_EXPORT(yaml) {
             &data, NULL, NULL, 0, "\"$(a)\": 1", "$(a): 1"
         ));
         Z_ASSERT_LSTREQUAL(data.obj->fields.tab[0].key, LSTR("$(a)"));
+
+        /* a plain key can hold '.', '/', '$' and '+', as in standard YAML,
+         * and start with '_', '$', '/' or '.' */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "app.kubernetes.io/name: x\n"
+            "$ref: y\n"
+            "/a/b: 1\n"
+            "_c: 2\n"
+            ".d: 3\n"
+            "e+f: 4\n"
+            "g:\n"
+            "  - h.i: 5",
+            NULL
+        ));
+        Z_ASSERT_EQ(data.obj->fields.len, 7);
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[0].key, LSTR("app.kubernetes.io/name")
+        );
+        Z_ASSERT_LSTREQUAL(data.obj->fields.tab[1].key, LSTR("$ref"));
+
+        /* A key with these characters that is not valid is not a key: the
+         * line is a string, as in older versions. */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "- 1.5: x\n"
+            "- 10.0.0.1: srv\n"
+            "- ~/bin: x\n"
+            "- k: 1.5: x\n"
+            "- [1.5: x]",
+            "- \"1.5: x\"\n"
+            "- \"10.0.0.1: srv\"\n"
+            "- \"~/bin: x\"\n"
+            "- k: \"1.5: x\"\n"
+            "- [ \"1.5: x\" ]"
+        ));
+        Z_ASSERT_LSTREQUAL(data.seq->datas.tab[0].scalar.s, LSTR("1.5: x"));
 
         /* with tag */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
@@ -5456,6 +5512,34 @@ Z_GROUP_EXPORT(yaml) {
                                     "c: { 'd': 3 }"
         ));
         Z_HELPER_RUN(z_yaml_test_changes("later_quoted_key.yml", 0, ""));
+
+        /* The line of a key with '.', '/', '$' or '+' was a plain string,
+         * also in a flow sequence. A later key, or a key that starts with
+         * '_', was an error. "1.5: x" is still a string. */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "plain_key.yml", "- a.b: c\n"
+                             "- $ref: x\n"
+                             "- _d: 1\n"
+                             "- e: 1\n"
+                             "  f/g: 2\n"
+                             "- [a.b: c]\n"
+                             "- 1.5: x"
+        ));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "plain_key.yml", 3,
+            "plain_key.yml:1:3: a key with '.', '/', '$' or '+' starts a "
+            "key-value pair; before, the key and its value were one string\n"
+            "- a.b: c\n"
+            "  ^^^\n"
+            "plain_key.yml:2:3: a key with '.', '/', '$' or '+' starts a "
+            "key-value pair; before, the key and its value were one string\n"
+            "- $ref: x\n"
+            "  ^^^^\n"
+            "plain_key.yml:6:4: a key with '.', '/', '$' or '+' starts a "
+            "key-value pair; before, the key and its value were one string\n"
+            "- [a.b: c]\n"
+            "   ^^^\n"
+        ));
 
         Z_HELPER_RUN(z_write_yaml_file("no_changes.yml", "a: \"b\""));
         Z_HELPER_RUN(z_yaml_test_changes("no_changes.yml", 0, ""));

@@ -183,6 +183,9 @@ typedef enum yaml_parse_flags_t {
      *  * a single-quoted string: the quotes were part of the value.
      *  * a single-quoted key, such as "'a': 1": the key and its value
      *    were one string.
+     *  * a key with '.', '/', '$' or '+' that starts an object, such as
+     *    "app.kubernetes.io/name: x": the key and its value were one
+     *    string.
      *
      * With this flag, the parser records each of these constructs in the
      * document and in its included files. Get them with
