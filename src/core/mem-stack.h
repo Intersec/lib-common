@@ -138,10 +138,10 @@ typedef struct mem_stack_pool_t {
 mem_stack_pool_t *nonnull mem_stack_pool_init(
     mem_stack_pool_t *nonnull, const char *nonnull name, int initialsize,
     unsigned flags
-) __attr_leaf__;
-void mem_stack_pool_reset(mem_stack_pool_t *nonnull) __attr_leaf__;
-void mem_stack_pool_try_reset(mem_stack_pool_t *nonnull) __attr_leaf__;
-void mem_stack_pool_wipe(mem_stack_pool_t *nonnull) __attr_leaf__;
+);
+void mem_stack_pool_reset(mem_stack_pool_t *nonnull);
+void mem_stack_pool_try_reset(mem_stack_pool_t *nonnull);
+void mem_stack_pool_wipe(mem_stack_pool_t *nonnull);
 
 mem_pool_t *nonnull mem_stack_new(const char *nonnull name, int initialsize);
 mem_pool_t *nonnull mem_stack_new_flags(
@@ -183,8 +183,7 @@ mem_stack_pool_is_at_top(const mem_stack_pool_t *nonnull sp)
     return sp->stack == &sp->base;
 }
 
-const void *nonnull
-mem_stack_pool_push(mem_stack_pool_t *nonnull) __attr_leaf__;
+const void *nonnull mem_stack_pool_push(mem_stack_pool_t *nonnull);
 #  ifndef NDEBUG
 const void *nonnull mem_stack_pool_pop_libc(mem_stack_pool_t *nonnull);
 #  endif
