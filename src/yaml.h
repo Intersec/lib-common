@@ -405,7 +405,10 @@ typedef enum yaml_pack_flags_t {
      *    number or a date is quoted ("yes", "on", "n", "0123",
      *    "2024-01-01", ...);
      *  * a string that standard YAML forbids unquoted, but that the parser
-     *    accepts, is quoted ("@/var/run/a.ctl", "%Y", ...).
+     *    accepts, is quoted ("@/var/run/a.ctl", "%Y", ...);
+     *  * the printable non-ASCII characters are written as is, not escaped.
+     *    A surrogate, which is not valid Unicode, is written as U+FFFD:
+     *    libyaml and the Go libraries refuse it, even escaped.
      *
      * The include tags are kept when the packer writes the included files,
      * or with YAML_PACK_NO_SUBFILES. Other readers do not resolve them, and

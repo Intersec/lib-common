@@ -216,7 +216,10 @@ The packer writes the other constructs this way:
   number or a date is quoted: `"yes"`, `"on"`, `"n"`, `"2024-01-01"`,
   `"0123"`;
 * a string that standard YAML forbids unquoted is quoted:
-  `"@/var/run/a.ctl"`, `"%Y"`.
+  `"@/var/run/a.ctl"`, `"%Y"`;
+* the printable non-ASCII characters are written as is. A surrogate,
+  which is not valid Unicode, is written as U+FFFD: libyaml and the Go
+  libraries refuse it, even escaped.
 
 == Includes
 

@@ -7465,6 +7465,7 @@ Z_GROUP_EXPORT(yaml) {
             "e: 1.0\n"
             "f: 1e20\n"
             "g: !bin aGVsbG8=\n"
+            "h: \"caf\\u00e9 \\u0085 \\ud800 \\ufffe \\U0001F600 \\u2028\"\n"
             "j: !pkg.Sub\n"
             "  k: 1\n"
             "l: !pkg.Empty\n"
@@ -7485,6 +7486,8 @@ Z_GROUP_EXPORT(yaml) {
             "e: 1.0\n"
             "f: 1.0e+20\n"
             "g: !bin aGVsbG8=\n"
+            "h: \"caf\\u00e9 \\u0085 \\ud800 \\ufffe \\ud83d\\ude00 "
+            "\\u2028\"\n"
             "j: !pkg.Sub\n"
             "  k: 1\n"
             "l: !pkg.Empty\n"
@@ -7510,6 +7513,8 @@ Z_GROUP_EXPORT(yaml) {
             "e: 1.0\n"
             "f: 1.0e+20\n"
             "g: aGVsbG8=\n"
+            "h: \"caf\xc3\xa9 \\u0085 \xef\xbf\xbd \\ufffe \xf0\x9f\x98\x80 "
+            "\\u2028\"\n"
             "j:\n"
             "  _class: pkg.Sub\n"
             "  k: 1\n"
@@ -7529,6 +7534,21 @@ Z_GROUP_EXPORT(yaml) {
             "s: \"x\\u007f\"\n"
             "t: \"true\"\n"
             "\".nan\": 1"
+        ));
+
+        /* a character in a longer form than UTF-8 allows is encoded again,
+         * so that the output stays valid UTF-8 */
+        yaml_data_set_string(&data, LSTR_IMMED_V("\xe0\x82\xa9"));
+        Z_HELPER_RUN(z_yaml_test_pack(
+            &data, &empty_pres, YAML_PACK_STANDARD, "\"\xc2\xa9\""
+        ));
+
+        /* ps_getuc() decodes these invalid bytes as U+110000: they are
+         * written one by one, as the other invalid UTF-8 */
+        yaml_data_set_string(&data, LSTR_IMMED_V("\xf4\x90\x80\x80"));
+        Z_HELPER_RUN(z_yaml_test_pack(
+            &data, &empty_pres, YAML_PACK_STANDARD,
+            "\"\\u00f4\\u0090\\u0080\\u0080\""
         ));
     } Z_TEST_END;
 

@@ -6171,12 +6171,26 @@ static bool yaml_string_must_be_quoted(
     return false;
 }
 
+/* Whether a non-ASCII code point can be written as is in a quoted string.
+ * The C1 controls, the line and paragraph separators, and the characters
+ * that YAML does not allow in a document are escaped. The caller writes
+ * U+FFFD in place of a surrogate.
+ */
+static bool yaml_non_ascii_char_is_printable(int c)
+{
+    return c >= 0xa0 &&                  /* C1 controls */
+           c != 0x2028 && c != 0x2029 && /* line, paragraph separators */
+           c != 0xfeff &&                /* byte order mark */
+           c != 0xfffe && c != 0xffff;   /* non-characters */
+}
+
 static int yaml_pack_quoted_string(
     yaml_pack_env_t *env, lstr_t val,
     const yaml__presentation_node__t *nullable pres
 )
 {
     int res = 0;
+    bool standard = env->flags & YAML_PACK_STANDARD;
     pstream_t ps;
     qv_t(u8) bitmap;
     qv_t(u8) *var_bitmap = NULL;
@@ -6221,6 +6235,18 @@ static int yaml_pack_quoted_string(
         if (unlikely(c < 0 || c > UNICODE_CODEPOINT_MAX)) {
             ps = uc_start;
             c = ps_getc(&ps);
+        } else if (standard && 0xd800 <= c && c <= 0xdfff) {
+            /* A surrogate is not valid Unicode: libyaml and the Go libraries
+             * refuse it, even escaped. Write U+FFFD in its place. */
+            PUTS("\xef\xbf\xbd");
+            continue;
+        } else if (standard && yaml_non_ascii_char_is_printable(c)) {
+            char utf8[4];
+
+            /* Encode the character again: the input can use a longer form
+             * than UTF-8 allows. */
+            WRITE(utf8, __pstrputuc(utf8, c));
+            continue;
         }
         switch (c) {
         case '$':
