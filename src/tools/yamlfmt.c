@@ -33,12 +33,7 @@ static struct {
     bool help;
 } opts_g;
 
-static int yaml_pack_write_stdout(
-    void *nullable priv, const void *nonnull buf, int len, sb_t *err
-)
-{
-    return printf("%.*s", len, (const char *)buf);
-}
+/* {{{ Helpers */
 
 static const iop_struct_t *nullable get_iop_type(
     const iop_env_ctx_t *nonnull iop_env_ctx, const lstr_t name,
@@ -54,49 +49,6 @@ static const iop_struct_t *nullable get_iop_type(
     }
 
     return st;
-}
-
-static void delete_input_file(const char *filename)
-{
-    if (unlink(filename) < 0) {
-        fprintf(stderr, "warning: cannot delete `%s`: %m\n", filename);
-    } else {
-        fprintf(stdout, "input file `%s` deleted\n", filename);
-    }
-}
-
-static qh_t(lstr) *t_get_repacked_yaml_pres_subfiles(
-    const char *main_file, const yaml__document_presentation__t *pres
-)
-{
-    qv_t(lstr) yaml_subfiles;
-    qh_t(lstr) *res = t_qh_new(lstr, 16);
-
-    t_qv_init(&yaml_subfiles, 16);
-    t_yaml_pres_get_flat_subfiles(pres, &yaml_subfiles);
-
-    res = t_qh_new(lstr, yaml_subfiles.len);
-
-    if (yaml_subfiles.len) {
-        char main_file_dir[PATH_MAX];
-
-        path_dirname(main_file_dir, sizeof(main_file_dir), main_file);
-
-        tab_for_each_entry(subfile, &yaml_subfiles) {
-            char subfile_path[PATH_MAX];
-            lstr_t subfile_lstr;
-
-            path_extend(
-                subfile_path, main_file_dir, "%*pM", LSTR_FMT_ARG(subfile)
-            );
-            path_simplify(subfile_path);
-
-            subfile_lstr = t_lstr_dups(subfile_path, -1);
-            qh_add(lstr, res, &subfile_lstr);
-        }
-    }
-
-    return res;
 }
 
 /* Get the IOP type name of a document, from its tag or from its "_class"
@@ -137,6 +89,92 @@ static const iop_struct_t *nullable get_document_type(
 
     return get_iop_type(iop_env_ctx, type_name, err);
 }
+
+/* }}} */
+/* {{{ Parsing and packing */
+
+/* Parse a document, and unpack it into its IOP type.
+ *
+ * \param[in,out] st     The IOP type of the document. If it is NULL and a
+ *                       DSO is given, it is set from the document.
+ * \param[out]    value  The IOP value, if \p st is set.
+ */
+static int t_parse_yaml(
+    yaml_parse_t *env, const iop_env_ctx_t *nonnull iop_env_ctx,
+    const char *nullable filename, const iop_dso_t *nullable dso,
+    const iop_struct_t * nullable * nonnull st, void *nullable *nonnull value,
+    yaml_data_t *nonnull data, sb_t *nonnull err
+)
+{
+    *value = NULL;
+    RETHROW(t_yaml_parse(env, data, err));
+    if (!*st && dso) {
+        *st = get_document_type(iop_env_ctx, data, err);
+        if (!*st) {
+            if (filename) {
+                sb_prependf(err, "%s: ", filename);
+            }
+            return -1;
+        }
+    }
+
+    if (*st) {
+        RETHROW(
+            t_iop_yunpack_ptr_yaml_data(iop_env_ctx, data, *st, value, 0, err)
+        );
+    }
+
+    return 0;
+}
+
+static int yaml_pack_write_stdout(
+    void *nullable priv, const void *nonnull buf, int len, sb_t *err
+)
+{
+    return printf("%.*s", len, (const char *)buf);
+}
+
+static int pack_yaml(
+    yaml_data_t *nonnull data,
+    const yaml__document_presentation__t *nullable pres, sb_t *nonnull err
+)
+{
+    t_scope;
+    yaml_pack_env_t *pack_env;
+    int res = 0;
+    unsigned flags = YAML_PACK_ALLOW_UNBOUND_VARIABLES;
+
+    if (opts_g.standard) {
+        flags |= YAML_PACK_STANDARD;
+    }
+    pack_env = t_yaml_pack_env_new();
+    if (opts_g.raw_mode) {
+        /* use an empty document presentation to prevent any presentation
+         * data stored in the AST from being used. */
+        yaml__document_presentation__t empty_pres;
+
+        iop_init(yaml__document_presentation, &empty_pres);
+        t_yaml_pack_env_set_presentation(pack_env, &empty_pres);
+    } else if (pres) {
+        t_yaml_pack_env_set_presentation(pack_env, pres);
+    }
+
+    if (opts_g.output_path) {
+        yaml_pack_env_set_flags(pack_env, flags);
+        res = t_yaml_pack_file(pack_env, opts_g.output_path, data, err);
+    } else {
+        flags |= YAML_PACK_NO_SUBFILES;
+        yaml_pack_env_set_flags(pack_env, flags);
+        res = t_yaml_pack(pack_env, data, yaml_pack_write_stdout, NULL, err);
+        printf("\n");
+    }
+
+    return res;
+}
+
+/* }}} */
+/* {{{ Reformatting */
+/* {{{ Numbers and booleans in the string fields */
 
 static void yaml_data_set_string_fields(
     const iop_env_ctx_t *nonnull iop_env_ctx, const iop_struct_t *nonnull st,
@@ -486,6 +524,9 @@ static void yaml_data_set_string_fields(
     }
 }
 
+/* }}} */
+/* {{{ Dropping the struct tags (--standard) */
+
 /* Whether \p tag names a struct or a union, not a class. */
 static bool
 yaml_tag_names_struct(const iop_env_ctx_t *nonnull iop_env_ctx, lstr_t tag)
@@ -606,73 +647,46 @@ static void yaml_data_drop_struct_tags(
     }
 }
 
-/* Parse a document, and unpack it into its IOP type.
- *
- * \param[in,out] st     The IOP type of the document. If it is NULL and a
- *                       DSO is given, it is set from the document.
- * \param[out]    value  The IOP value, if \p st is set.
- */
-static int t_parse_yaml(
-    yaml_parse_t *env, const iop_env_ctx_t *nonnull iop_env_ctx,
-    const char *nullable filename, const iop_dso_t *nullable dso,
-    const iop_struct_t * nullable * nonnull st, void *nullable *nonnull value,
-    yaml_data_t *nonnull data, sb_t *nonnull err
-)
+/* }}} */
+
+static void delete_input_file(const char *filename)
 {
-    *value = NULL;
-    RETHROW(t_yaml_parse(env, data, err));
-    if (!*st && dso) {
-        *st = get_document_type(iop_env_ctx, data, err);
-        if (!*st) {
-            if (filename) {
-                sb_prependf(err, "%s: ", filename);
-            }
-            return -1;
-        }
+    if (unlink(filename) < 0) {
+        fprintf(stderr, "warning: cannot delete `%s`: %m\n", filename);
+    } else {
+        fprintf(stdout, "input file `%s` deleted\n", filename);
     }
-
-    if (*st) {
-        RETHROW(
-            t_iop_yunpack_ptr_yaml_data(iop_env_ctx, data, *st, value, 0, err)
-        );
-    }
-
-    return 0;
 }
 
-static int pack_yaml(
-    yaml_data_t *nonnull data,
-    const yaml__document_presentation__t *nullable pres, sb_t *nonnull err
+static qh_t(lstr) *t_get_repacked_yaml_pres_subfiles(
+    const char *main_file, const yaml__document_presentation__t *pres
 )
 {
-    t_scope;
-    yaml_pack_env_t *pack_env;
-    int res = 0;
-    unsigned flags = YAML_PACK_ALLOW_UNBOUND_VARIABLES;
+    qv_t(lstr) yaml_subfiles;
+    qh_t(lstr) *res = t_qh_new(lstr, 16);
 
-    if (opts_g.standard) {
-        flags |= YAML_PACK_STANDARD;
-    }
-    pack_env = t_yaml_pack_env_new();
-    if (opts_g.raw_mode) {
-        /* use an empty document presentation to prevent any presentation
-         * data stored in the AST from being used. */
-        yaml__document_presentation__t empty_pres;
+    t_qv_init(&yaml_subfiles, 16);
+    t_yaml_pres_get_flat_subfiles(pres, &yaml_subfiles);
 
-        iop_init(yaml__document_presentation, &empty_pres);
-        t_yaml_pack_env_set_presentation(pack_env, &empty_pres);
-    } else if (pres) {
-        t_yaml_pack_env_set_presentation(pack_env, pres);
-    }
+    res = t_qh_new(lstr, yaml_subfiles.len);
 
-    if (opts_g.output_path) {
-        yaml_pack_env_set_flags(pack_env, flags);
-        res = t_yaml_pack_file(pack_env, opts_g.output_path, data, err);
-    } else {
-        flags |= YAML_PACK_NO_SUBFILES;
-        yaml_pack_env_set_flags(pack_env, flags);
-        res = t_yaml_pack(pack_env, data, yaml_pack_write_stdout, NULL, err);
-        printf("\n");
+    if (yaml_subfiles.len) {
+        char main_file_dir[PATH_MAX];
+
+        path_dirname(main_file_dir, sizeof(main_file_dir), main_file);
+
+        tab_for_each_entry(subfile, &yaml_subfiles) {
+            char subfile_path[PATH_MAX];
+            lstr_t subfile_lstr;
+
+            path_extend(
+                subfile_path, main_file_dir, "%*pM", LSTR_FMT_ARG(subfile)
+            );
+            path_simplify(subfile_path);
+
+            subfile_lstr = t_lstr_dups(subfile_path, -1);
+            qh_add(lstr, res, &subfile_lstr);
+        }
     }
 
     return res;
@@ -851,6 +865,9 @@ static int parse_and_repack(
     }
 }
 
+/* }}} */
+/* {{{ Compatibility check */
+
 /* Check that a document and its included files keep their meaning with
  * this version of the parser.
  *
@@ -953,6 +970,9 @@ static int check_compat_files(
 
     return has_errors ? 2 : nb_changes > 0 ? 1 : 0;
 }
+
+/* }}} */
+/* {{{ Main */
 
 static const char *description[] = {
     "Validate & reformat a YAML document.",
@@ -1130,3 +1150,5 @@ end:
     iop_env_delete(&iop_env);
     return ret;
 }
+
+/* }}} */
