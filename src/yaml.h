@@ -206,6 +206,9 @@ typedef enum yaml_parse_flags_t {
      *  * an escape sequence that gives "$(" in a string with a variable,
      *    such as "\x24(a) $(b)": it was a variable too.
      *  * an anchor "&name" or an alias "*name": it was part of a string.
+     *  * a block scalar header "|" with no content line, or with lines
+     *    that all start with '#': it was a string, and these lines were
+     *    comments.
      *
      * With this flag, the parser records each of these constructs in the
      * document and in its included files. Get them with

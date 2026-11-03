@@ -5720,6 +5720,116 @@ Z_GROUP_EXPORT(yaml) {
         t_scope;
         yaml_data_t data;
 
+        /* literal: the line breaks are kept */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: |\n"
+            "  line 1\n"
+            "    indented\n"
+            "  line 3\n"
+            "\n"
+            "b: x",
+
+            "a: \"line 1\\n  indented\\nline 3\\n\"\n"
+            "\n"
+            "b: x"
+        ));
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[0].data.scalar.s,
+            LSTR("line 1\n  indented\nline 3\n")
+        );
+        Z_HELPER_RUN(z_check_yaml_scalar(
+            &data.obj->fields.tab[0].data, YAML_SCALAR_STRING, 1, 4, 4, 9
+        ));
+
+        /* a comment can follow the header, and a header with no content
+         * line gives an empty string */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: | # comment\n"
+            "  x\n"
+            "b: |\n"
+            "c: 1",
+
+            "a: \"x\\n\" # comment\n"
+            "b: \"\"\n"
+            "c: 1"
+        ));
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[0].data.scalar.s, LSTR("x\n")
+        );
+        Z_ASSERT_LSTREQUAL(data.obj->fields.tab[1].data.scalar.s, LSTR(""));
+
+        /* a "$(" is text, not a variable */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: |\n"
+            "  echo $(date)\n",
+
+            "a: \"echo \\$(date)\\n\""
+        ));
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[0].data.scalar.s, LSTR("echo $(date)\n")
+        );
+
+        /* a tab can separate the header from the comment */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0, "a: |\t# comment\n  x\n",
+            "a: \"x\\n\" # comment\n"
+        ));
+
+        /* the empty lines before the first line are kept */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: |\n"
+            "\n"
+            "  x\n",
+
+            "a: \"\\nx\\n\""
+        ));
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[0].data.scalar.s, LSTR("\nx\n")
+        );
+
+        /* the stream can end with the last line */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "- |\n"
+            "  x",
+
+            "- \"x\""
+        ));
+        Z_ASSERT_LSTREQUAL(data.seq->datas.tab[0].scalar.s, LSTR("x"));
+
+        /* the '\r' of CRLF line ends is not content */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: |\r\n"
+            "  x\r\n"
+            "  y\r\n"
+            "b: 1\r\n",
+
+            "a: \"x\\ny\\n\"\n"
+            "b: 1"
+        ));
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[0].data.scalar.s, LSTR("x\ny\n")
+        );
+
+        /* a line of spaces past the indentation keeps its extra spaces */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: |\n"
+            "  x\n"
+            "    \n"
+            "  y\n",
+
+            "a: \"x\\n  \\ny\\n\""
+        ));
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[0].data.scalar.s, LSTR("x\n  \ny\n")
+        );
+
         /* a string that starts with '|' or '>' is quoted on packing, with
          * no presentation data that keeps the quotes */
         yaml_data_set_string(&data, LSTR("|"));
@@ -5728,6 +5838,15 @@ Z_GROUP_EXPORT(yaml) {
         Z_HELPER_RUN(z_check_yaml_pack(&data, NULL, "\">\""));
         yaml_data_set_string(&data, LSTR(">x"));
         Z_HELPER_RUN(z_check_yaml_pack(&data, NULL, "\">x\""));
+
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "a: | x",
+
+            "<string>:1:6: wrong type of data, invalid block scalar header, "
+            "quote the value if it is a string\n"
+            "a: | x\n"
+            "     ^"
+        ));
     } Z_TEST_END;
 
     Z_TEST(anchors) {
@@ -6622,6 +6741,46 @@ Z_GROUP_EXPORT(yaml) {
             "string\n"
             "b: *x\n"
             "   ^^\n"
+        ));
+
+        Z_HELPER_RUN(z_write_yaml_file(
+            "block.yml", "a: |\n"
+                         "b: |\n"
+                         "  c"
+        ));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "block.yml", 1,
+            "block.yml:1:4: '|' starts a block scalar; before, it was a "
+            "string\n"
+            "a: |\n"
+            "   ^\n"
+        ));
+
+        /* lines that all start with '#' were comments */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "block_comments.yml", "a: |\n"
+                                  "  # c\n"
+                                  "b: 1"
+        ));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "block_comments.yml", 1,
+            "block_comments.yml:1:4: '|' starts a block scalar; before, it "
+            "was a string\n"
+            "a: |\n"
+            "   ^ starting here\n"
+        ));
+        /* and a line of blanks was an empty line */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "block_blanks.yml", "a: |\n"
+                                " \t\n"
+                                "b: 1"
+        ));
+        Z_HELPER_RUN(z_yaml_test_changes(
+            "block_blanks.yml", 1,
+            "block_blanks.yml:1:4: '|' starts a block scalar; before, it was "
+            "a string\n"
+            "a: |\n"
+            "   ^ starting here\n"
         ));
 
         Z_HELPER_RUN(z_write_yaml_file("no_changes.yml", "a: \"b\""));

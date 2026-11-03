@@ -673,6 +673,15 @@ static yaml_pos_t yaml_env_get_pos(const yaml_parse_t *env)
     };
 }
 
+/* Move the env to a position of the stream: the inverse of
+ * yaml_env_get_pos(). */
+static void yaml_env_set_pos(yaml_parse_t *env, yaml_pos_t pos)
+{
+    env->ps.s = pos.s;
+    env->line_number = pos.line_nb;
+    env->pos_newline = pos.s - (pos.col_nb - 1);
+}
+
 static inline void yaml_env_skipc(yaml_parse_t *env)
 {
     IGNORE(ps_getc(&env->ps));
@@ -965,18 +974,9 @@ t_yaml_env_pres_get_next_node(yaml_env_presentation_t *nonnull pres)
     return pres->next_node;
 }
 
-static void t_yaml_env_handle_comment_ps(
-    yaml_parse_t *nonnull env, pstream_t comment_ps, bool prefix,
-    qv_t(lstr) *nonnull prefix_comments
-)
+/* Get the text of a comment, from its '#' to the end of \p comment_ps. */
+static lstr_t yaml_comment_ps_get_text(pstream_t comment_ps)
 {
-    lstr_t comment;
-
-    if (!env->pres) {
-        return;
-    }
-
-    comment_ps.s_end = env->ps.s;
     __ps_skipc(&comment_ps, '#');
     if (ps_peekc(comment_ps) == ' ') {
         /* do not save leading space in the comment string. This space is
@@ -993,7 +993,22 @@ static void t_yaml_env_handle_comment_ps(
      * #   - 1
      * #   - 2
      */
-    comment = lstr_rtrim(LSTR_PS_V(&comment_ps));
+    return lstr_rtrim(LSTR_PS_V(&comment_ps));
+}
+
+static void t_yaml_env_handle_comment_ps(
+    yaml_parse_t *nonnull env, pstream_t comment_ps, bool prefix,
+    qv_t(lstr) *nonnull prefix_comments
+)
+{
+    lstr_t comment;
+
+    if (!env->pres) {
+        return;
+    }
+
+    comment_ps.s_end = env->ps.s;
+    comment = yaml_comment_ps_get_text(comment_ps);
 
     if (prefix) {
         if (prefix_comments->len == 0) {
@@ -3041,6 +3056,183 @@ t_yaml_env_parse_scalar(yaml_parse_t *env, bool in_flow, yaml_data_t *out)
     return 0;
 }
 
+/* {{{ Block scalar */
+
+static int yaml_env_parse_block_scalar_header(yaml_parse_t *nonnull env)
+{
+    assert(ps_peekc(env->ps) == '|');
+    __ps_skip(&env->ps, 1);
+
+    /* Only a comment can follow the header on its line. */
+    while (ps_peekc(env->ps) == ' ' || ps_peekc(env->ps) == '\t') {
+        yaml_env_skipc(env);
+    }
+    if (ps_peekc(env->ps) == '#' && isspace(env->ps.s[-1])) {
+        while (!ps_done(&env->ps) && ps_peekc(env->ps) != '\n') {
+            yaml_env_skipc(env);
+        }
+    }
+    if (ps_startswithstr(&env->ps, "\r\n")) {
+        yaml_env_skipc(env);
+    }
+    if (!ps_done(&env->ps) && ps_peekc(env->ps) != '\n') {
+        return yaml_env_set_err(
+            env, YAML_ERR_WRONG_DATA,
+            "invalid block scalar header, quote the value if it is a string"
+        );
+    }
+
+    return 0;
+}
+
+/* Read the lines of a block scalar, after its header, and join them in
+ * \p out: the empty lines, and the lines that are indented enough. A
+ * literal scalar keeps every line break. The env moves to the end of the last
+ * content line: the empty lines after it are left to the next data.
+ *
+ * \param[in] min_spaces  Minimum number of spaces before a content line: a
+ *                        non-empty line with fewer spaces ends the scalar.
+ * \param[in] indent  Indentation of the content, or -1 to detect it from
+ *                    the first non-empty line.
+ * \param[out] only_comments  Whether each content line starts with '#' or
+ *                            holds only blanks.
+ * \return the number of content lines.
+ */
+static int yaml_env_read_block_scalar(
+    yaml_parse_t *nonnull env, int min_spaces, int indent, sb_t *nonnull out,
+    bool *nonnull only_comments
+)
+{
+    uint32_t line_nb = env->line_number;
+    yaml_pos_t end = yaml_env_get_pos(env);
+    int nb_content_lines = 0;
+    int nb_empty_lines = 0;
+    pstream_t ps = env->ps;
+
+    *only_comments = true;
+    while (ps_skipc(&ps, '\n') >= 0) {
+        const char *line_start = ps.s;
+        pstream_t line;
+        pstream_t text;
+        pstream_t rest;
+        int nb_spaces = 0;
+
+        if (ps_get_ps_chr(&ps, '\n', &line) < 0) {
+            line = ps;
+            ps.s = ps.s_end;
+        }
+        if (ps_done(&line) && ps_done(&ps)) {
+            /* end of the stream after a line break: not a line */
+            break;
+        }
+        line_nb++;
+        /* the '\r' of a CRLF line end is not content */
+        IGNORE(ps_shrinkc(&line, '\r'));
+
+        text = line;
+        while (ps_skipc(&text, ' ') >= 0) {
+            nb_spaces++;
+        }
+        /* A line of spaces is empty, unless it goes past the
+         * indentation: the spaces after it are then content. */
+        if (ps_done(&text) && (indent < 0 || nb_spaces <= indent)) {
+            nb_empty_lines++;
+            continue;
+        }
+        if (indent < 0) {
+            indent = nb_spaces;
+        }
+        /* A non-empty line that does not reach the indentation of the
+         * content, or the minimum indentation of the block, starts the next
+         * data: the scalar ends before it. */
+        if (nb_spaces < indent || nb_spaces < min_spaces) {
+            break;
+        }
+        /* Older versions read a line of blanks as an empty line, and a line
+         * that starts with '#' as a comment. */
+        rest = text;
+        while (ps_skipc(&rest, ' ') >= 0 || ps_skipc(&rest, '\t') >= 0) {
+        }
+        if (!ps_done(&rest) && ps_peekc(rest) != '#') {
+            *only_comments = false;
+        }
+
+        __ps_skip(&line, indent);
+        /* The empty lines before the first line only add their breaks. */
+        if (nb_content_lines > 0) {
+            sb_addc(out, '\n');
+        }
+        sb_addnc(out, nb_empty_lines, '\n');
+        sb_add_ps(out, line);
+        nb_empty_lines = 0;
+        nb_content_lines++;
+        end = (yaml_pos_t){
+            .line_nb = line_nb,
+            .col_nb = line.s_end - line_start + 1,
+            .s = line.s_end,
+        };
+    }
+
+    yaml_env_set_pos(env, end);
+
+    return nb_content_lines;
+}
+
+/* Parse a literal block scalar, "|".
+ *
+ * \param[in] min_indent  Column that the content must reach, as for the
+ *                        other data.
+ */
+static int t_yaml_env_parse_block_scalar(
+    yaml_parse_t *nonnull env, const uint32_t min_indent,
+    yaml_data_t *nonnull out
+)
+{
+    /* the content is more indented than its parent node */
+    int min_spaces = MAX((int)min_indent - 1, 0);
+    pstream_t header_line;
+    int nb_content_lines;
+    bool only_comments;
+    SB_1k(buf);
+
+    yaml_env_start_data(env, YAML_DATA_SCALAR, out);
+    header_line = env->ps;
+    RETHROW(yaml_env_parse_block_scalar_header(env));
+    header_line.s_end = env->ps.s;
+
+    nb_content_lines =
+        yaml_env_read_block_scalar(env, min_spaces, -1, &buf, &only_comments);
+    yaml_env_end_data(env, out);
+    /* the last line break, unless the stream ends with the last line */
+    if (nb_content_lines > 0 && !ps_done(&env->ps)) {
+        sb_addc(&buf, '\n');
+    }
+    /* Older versions read the header as a string, the lines that start
+     * with '#' after it as comments, and the lines of blanks as empty
+     * lines. */
+    if (only_comments) {
+        yaml_env_report_change(
+            env, &out->span,
+            "'|' starts a block scalar; before, it was a string"
+        );
+    }
+
+    out->scalar.type = YAML_SCALAR_STRING;
+    out->scalar.s = t_lstr_dup(LSTR_SB_V(&buf));
+    t_yaml_env_pres_set_quoted(env);
+    /* The packer writes the scalar on one line: the comment after the
+     * header, from its '#', goes after the scalar. */
+    if (env->pres && ps_skip_uptochr(&header_line, '#') >= 0) {
+        t_yaml_env_pres_get_current_node(env->pres)->inline_comment =
+            yaml_comment_ps_get_text(header_line);
+    }
+
+    /* A block scalar has no escapes: so that it can hold any text, such as
+     * a shell command, a "$(" in it is text, not a variable. */
+    return 0;
+}
+
+/* }}} */
 /* }}} */
 /* {{{ Flow seq */
 
@@ -4185,6 +4377,8 @@ static int t_yaml_env_parse_data(
         RETHROW(t_yaml_env_parse_anchor(env, min_indent, false, out));
     } else if (ps_peekc(env->ps) == '*') {
         RETHROW(t_yaml_env_parse_alias(env, out));
+    } else if (ps_peekc(env->ps) == '|') {
+        RETHROW(t_yaml_env_parse_block_scalar(env, min_indent, out));
     } else if (ps_peekc(env->ps) == '!') {
         yaml_tag_type_t type = YAML_TAG_TYPE_NONE;
 

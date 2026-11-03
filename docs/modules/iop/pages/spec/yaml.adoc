@@ -67,9 +67,10 @@ compatibility rules] apply).
 | doubles | `-15.23`, scientific notation accepted on input; special
   values `.Inf`, `-.Inf`, `.NaN` (case-insensitive)
 | strings | plain (unquoted, runs to end of line or to a comment),
-  *double-quoted* with escapes, or *single-quoted* with no escape
-  except `''` for a quote. There are no block scalars (`\|`, `>`) and
-  no multi-line plain scalars
+  *double-quoted* with escapes, *single-quoted* with no escape
+  except `''` for a quote, or a literal *block scalar* `\|`. There are
+  no chomping or indentation indicators, no folded block scalars
+  (`>`) and no multi-line plain scalars
 | binary | `!bin "<Base64>"` — the tag is only valid on strings and
   the content must be valid Base64
 |===
@@ -88,7 +89,8 @@ else: empty, equal to `~`/`null`, starting with one of
 with leading/trailing whitespace. Inside a flow collection, a string that
 contains `, [ ] { }` is quoted too. Non-ASCII and invalid UTF-8 are written
 as `\uXXXX` escapes, and the characters above U+FFFF as surrogate
-pairs of `\uXXXX` escapes, as in IOP JSON.
+pairs of `\uXXXX` escapes, as in IOP JSON. A block scalar is written as
+a double-quoted string.
 
 == Sequences and objects
 
@@ -234,6 +236,7 @@ who: !include:sub.yml
   variables of the *including* document, to be bound further out.
 * `\$(` escapes the construct inside double-quoted strings only.
 * Variables are forbidden inside flow collections.
+* A block scalar has no variables: a `$(` in it is text.
 * Unbound variables at the end of the top-level parse are an error
   (`there are unbound variables: …`).
 
@@ -276,6 +279,7 @@ standard YAML. The parser now follows standard YAML for them:
 | `"\N"`, `"\_"`, `"\L"`, `"\P"`, `"\U…"`, `"\ "`, `"\<tab>"` | kept as is | decoded
 | `"\x24(a) $(b)"` | `$(a)` and `$(b)` are variables | `$(a)` is a string
 | `&a value`, `*a` | part of a string | an anchor, an alias
+| `\|` with no content line, or with lines that all start with `#` | the string `\|`, and comments | a block scalar
 |===
 
 To check that a document keeps its meaning, parse it with the flag
