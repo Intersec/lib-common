@@ -1324,6 +1324,14 @@ static int ps_skip_yaml_quoted_string(pstream_t *nonnull ps)
     return -1;
 }
 
+/* Whether a stream starts with the ':' of a value after a key: ':' followed
+ * by a white space, such as a space or a line break, or ':' at the end of
+ * the stream. */
+static bool ps_startswith_yaml_value_indicator(pstream_t ps)
+{
+    return ps_skipc(&ps, ':') >= 0 && (ps_done(&ps) || isspace(ps_peekc(ps)));
+}
+
 static bool yaml_key_is_valid(const lstr_t key);
 
 static bool ps_startswith_yaml_key(pstream_t ps)
@@ -1346,11 +1354,8 @@ static bool ps_startswith_yaml_key(pstream_t ps)
             return false;
         }
     }
-    if (ps_len(&ps) == 0) {
-        return false;
-    }
 
-    return ps.s[0] == ':' && (ps_len(&ps) == 1 || isspace(ps.s[1]));
+    return ps_startswith_yaml_value_indicator(ps);
 }
 
 /* Report the key that starts an object if older versions read the key and
@@ -3182,6 +3187,119 @@ static int yaml_parse_numeric_scalar(lstr_t line, yaml_scalar_t *out)
     return -1;
 }
 
+/* Whether a plain text holds the ':' of a value: a ':' followed by a
+ * blank, or at the end of the text. A plain scalar of standard YAML cannot
+ * hold one: "10.0.0.0/8: x" is a key there, though the parser reads it as
+ * a string. A line that holds one takes no continuation line, and ends the
+ * scalar if it follows one. */
+static bool ps_holds_yaml_value_indicator(pstream_t text)
+{
+    while (ps_skip_afterchr(&text, ':') >= 0) {
+        if (ps_done(&text) || ps_peekc(text) == ' ' || ps_peekc(text) == '\t')
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/* Whether the plain text of the line at the env holds the ':' of a value,
+ * see ps_holds_yaml_value_indicator(). */
+static bool
+yaml_env_line_holds_value_indicator(yaml_parse_t *nonnull env, bool in_flow)
+{
+    pstream_t saved = env->ps;
+    pstream_t text = yaml_env_get_scalar_ps(env, in_flow);
+
+    env->ps = saved;
+    return ps_holds_yaml_value_indicator(text);
+}
+
+/* Skip to the next continuation line of a plain scalar, from the end of a
+ * line: a line that is indented enough, is not a comment, and holds no ':'
+ * of a value, as a key or the value of a complex key does. In a flow
+ * collection, a line that starts with ',', '[', ']', '{' or '}' ends the
+ * scalar too. The empty lines before it are skipped and counted.
+ *
+ * As in standard YAML, a line that starts with "- " continues the scalar:
+ * PyYAML can wrap a long string before a " - ".
+ *
+ * \return true with the env at the start of the content of that line,
+ *         false with the env unchanged if the scalar ends.
+ */
+static bool yaml_env_skip_to_plain_continuation(
+    yaml_parse_t *nonnull env, uint32_t min_indent, bool in_flow,
+    int *nonnull nb_empty_lines
+)
+{
+    yaml_pos_t end = yaml_env_get_pos(env);
+
+    *nb_empty_lines = 0;
+    ps_skip_yaml_blanks(&env->ps);
+    while (ps_startswith_yaml_line_break(env->ps)) {
+        uint32_t indent;
+
+        yaml_env_skip_newline(env);
+        indent = ps_skip_yaml_indent(&env->ps);
+        /* the blanks after the indentation are not content, as in a quoted
+         * string */
+        ps_skip_yaml_blanks(&env->ps);
+
+        /* a line of blanks is empty */
+        if (ps_done(&env->ps) || ps_startswith_yaml_line_break(env->ps)) {
+            (*nb_empty_lines)++;
+            continue;
+        }
+
+        if (indent >= min_indent && ps_peekc(env->ps) != '#' &&
+            !(in_flow && memchr(",[]{}", ps_peekc(env->ps), 5)) &&
+            !yaml_env_line_holds_value_indicator(env, in_flow))
+        {
+            return true;
+        }
+        break;
+    }
+
+    /* a comment, the end of the stream, or another construct */
+    yaml_env_set_pos(env, end);
+    return false;
+}
+
+/* Read the continuation lines of a plain scalar. The lines are folded as
+ * in a quoted string.
+ *
+ * \return true if there are continuation lines, with the whole scalar in
+ *         \p out.
+ */
+static bool t_yaml_env_parse_plain_continuation(
+    yaml_parse_t *nonnull env, const uint32_t min_indent, bool in_flow,
+    const lstr_t first_line, lstr_t *nonnull out
+)
+{
+    int nb_empty_lines;
+    sb_t buf;
+
+    if (!yaml_env_skip_to_plain_continuation(
+            env, min_indent, in_flow, &nb_empty_lines
+        ))
+    {
+        return false;
+    }
+
+    t_sb_init(&buf, 2 * first_line.len);
+    sb_add_lstr(&buf, first_line);
+    do {
+        sb_add_line_fold(&buf, nb_empty_lines);
+        sb_add_ps(&buf, yaml_env_get_scalar_ps(env, in_flow));
+    } while (yaml_env_skip_to_plain_continuation(
+        env, min_indent, in_flow, &nb_empty_lines
+    ));
+
+    *out = LSTR_SB_V(&buf);
+    return true;
+}
+
 static int t_yaml_env_parse_scalar(
     yaml_parse_t *env, const uint32_t min_indent, bool in_flow,
     yaml_data_t *out
@@ -3225,14 +3343,27 @@ static int t_yaml_env_parse_scalar(
     }
 
     line = LSTR_PS_V(&ps_line);
-    yaml_env_end_data(env, out);
     if (env->changes && lstr_contains(line, LSTR("#"))) {
+        yaml_env_end_data(env, out);
         yaml_env_report_change(
             env, &out->span,
             "a '#' after a non-space character is part of the value; before, "
             "it started a comment"
         );
     }
+    if (!ps_holds_yaml_value_indicator(ps_line) &&
+        t_yaml_env_parse_plain_continuation(
+            env, min_indent, in_flow, line, &line
+        ))
+    {
+        /* a multi-line plain scalar is always a string */
+        yaml_env_end_data(env, out);
+        out->scalar.type = YAML_SCALAR_STRING;
+        out->scalar.s = line;
+
+        return t_yaml_env_add_variables(env, out, false, NULL);
+    }
+    yaml_env_end_data(env, out);
 
     /* The Base64 text of a binary tag is a string, even "1234". */
     if (!lstr_equal(out->tag, LSTR("bin"))) {

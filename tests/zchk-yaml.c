@@ -628,9 +628,10 @@ Z_GROUP_EXPORT(yaml) {
             " b: 3\n"
             " ^"
         ));
+        /* after a plain scalar, " - 3" would continue it */
         Z_HELPER_RUN(z_yaml_test_parse_fail(
             0,
-            "- 2\n"
+            "- [ 2 ]\n"
             " - 3",
 
             "<string>:2:2: wrong indentation, "
@@ -6099,6 +6100,10 @@ Z_GROUP_EXPORT(yaml) {
          * break */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
             &data, NULL, NULL, 0,
+            "a: one\n"
+            "  two\n"
+            "\n"
+            "  three\n"
             "b: \"one  \n"
             "   two\n"
             "\n"
@@ -6106,22 +6111,57 @@ Z_GROUP_EXPORT(yaml) {
             "  four\"\n"
             "c: 'it''s\n"
             "  long'\n"
+            "d:\n"
+            "  - 1\n"
+            "    2\n"
+            "  - x # comment\n"
             "e: f",
 
+            "a: \"one two\\nthree\"\n"
             "b: \"one two\\nthree four\"\n"
             "c: \"it's long\"\n"
+            "d:\n"
+            "  - 1 2\n"
+            "  - x # comment\n"
             "e: f"
         ));
         Z_ASSERT_LSTREQUAL(
-            data.obj->fields.tab[0].data.scalar.s, LSTR("one two\nthree four")
+            data.obj->fields.tab[0].data.scalar.s, LSTR("one two\nthree")
+        );
+        Z_HELPER_RUN(z_check_yaml_scalar(
+            &data.obj->fields.tab[0].data, YAML_SCALAR_STRING, 1, 4, 4, 8
+        ));
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[1].data.scalar.s, LSTR("one two\nthree four")
         );
         Z_ASSERT_LSTREQUAL(
-            data.obj->fields.tab[1].data.scalar.s, LSTR("it's long")
+            data.obj->fields.tab[2].data.scalar.s, LSTR("it's long")
         );
+
+        /* a line of blanks is an empty line */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: x\n"
+            "  \t\n"
+            "  y",
+
+            "a: \"x\\ny\""
+        ));
+
+        /* the blanks after the indentation are not content */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: x\n"
+            "  \ty",
+
+            "a: x y"
+        ));
 
         /* idem with "\r\n" line breaks */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
             &data, NULL, NULL, 0,
+            "a: one\r\n"
+            "  two\r\n"
             "b: \"one\r\n"
             "\r\n"
             "  two \\\r\n"
@@ -6129,6 +6169,7 @@ Z_GROUP_EXPORT(yaml) {
             "c: 'one\r\n"
             "  two'\r\n",
 
+            "a: one two\n"
             "b: \"one\\ntwo three\"\n"
             "c: \"one two\""
         ));
@@ -6144,6 +6185,112 @@ Z_GROUP_EXPORT(yaml) {
             "  three\"",
 
             "a: \"one\\ntwo\\n\\nthree\""
+        ));
+
+        /* The value of a "?" complex key ends a plain scalar: the parser
+         * does not support these keys, and rejects the document. */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "? a\n: b",
+
+            "<string>:2:1: extra characters after data, expected end of "
+            "document\n"
+            ": b\n"
+            "^"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, "a: x\n  : y",
+
+            "<string>:2:3: wrong indentation, line not aligned with current "
+            "object\n"
+            "  : y\n"
+            "  ^"
+        ));
+
+        /* a key or a comment ends a plain scalar */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "a: x\n"
+            "  k: v",
+
+            "<string>:2:3: wrong indentation, line not aligned with current "
+            "object\n"
+            "  k: v\n"
+            "  ^"
+        ));
+        /* so does a key that the parser reads as a string: a plain scalar
+         * cannot hold the ':' of a value */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "cidrs:\n"
+            "  10.0.0.0/8: internal\n"
+            "  192.168.0.0/16: lan\n"
+            "b: 1",
+
+            "<string>:3:3: wrong indentation, line not aligned with current "
+            "object\n"
+            "  192.168.0.0/16: lan\n"
+            "  ^"
+        ));
+        /* a first line that holds the ':' of a value takes no continuation
+         * line either */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "cidrs:\n"
+            "  10.0.0.0/8: a long\n"
+            "    description",
+
+            "<string>:3:5: wrong indentation, line not aligned with current "
+            "object\n"
+            "    description\n"
+            "    ^"
+        ));
+        /* a ':' that no blank follows is part of a plain scalar */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: see\n"
+            "  http://h:80/p",
+
+            "a: \"see http://h:80/p\""
+        ));
+
+        /* As in standard YAML, a line that starts with "- " continues a
+         * plain scalar: PyYAML can wrap a long string there. */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: x\n"
+            "  - y\n"
+            "b:\n"
+            "  - 1\n"
+            "    - 2",
+
+            "a: x - y\n"
+            "b:\n"
+            "  - 1 - 2"
+        ));
+
+        /* in a flow collection, a plain scalar can span lines too, until a
+         * flow indicator */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: [ one\n"
+            "  two, three\n"
+            "  ]\n"
+            "b: { k: x\n"
+            "\n"
+            "  - y }",
+
+            "a: [ one two, three ]\n"
+            "b: { k: \"x\\n- y\" }"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "[ a\n"
+            "  b: c ]",
+
+            "<string>:2:3: wrong type of data, expected another element of "
+            "sequence\n"
+            "  b: c ]\n"
+            "  ^"
         ));
 
         /* a quoted key ends on its line: the parser checks it before it

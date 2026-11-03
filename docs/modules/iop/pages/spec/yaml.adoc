@@ -66,13 +66,23 @@ compatibility rules] apply).
   suffixes)
 | doubles | `-15.23`, scientific notation accepted on input; special
   values `.Inf`, `-.Inf`, `.NaN` (case-insensitive)
-| strings | plain (unquoted, runs to end of line or to a comment),
-  *double-quoted* with escapes, *single-quoted* with no escape
-  except `''` for a quote, or a *block scalar*: literal `\|` or folded
-  `>`, with the chomping (`-`, `+`) and indentation indicators of
-  standard YAML. Quoted strings can span several lines, folded as in
-  standard YAML: a line break gives a space, an empty line a line
-  break. There are no multi-line plain scalars
+| strings
+a|
+* *plain*: unquoted. It ends at a comment, at a line that is not
+  indented more than its key or its `-`, at a line that holds the `:`
+  of a value (a key, for example) and, in a flow collection, at a line
+  that starts with a flow indicator. A first line that holds the `:` of
+  a value, such as `10.0.0.0/8: x`, takes no next line. A line that
+  starts with `- ` continues it;
+* *double-quoted*, with escapes;
+* *single-quoted*, with no escape except `''` for a quote;
+* *block scalar*: literal `\|` or folded `>`, with the chomping (`-`,
+  `+`) and indentation indicators of standard YAML.
+
+Plain and quoted strings can span several lines, also in a flow
+collection, folded as in standard YAML: a line break gives a space, an
+empty line a line break. Their next lines are indented more than their
+key or their `-`. A multi-line plain scalar is always a string.
 | binary | `!bin "<Base64>"` — the tag is only valid on strings and
   the content must be valid Base64
 |===
