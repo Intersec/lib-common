@@ -105,13 +105,13 @@ joins the lines: the blanks at the start of the next line are dropped,
 and each empty line after it still gives a line break.
 
 When *writing*, a string is quoted when it could parse as something
-else: empty, equal to `~`/`null`, starting with one of
-`! & * - . [ { ' | >`, containing `:`/`#`/control characters/`$(`, or
-with leading/trailing whitespace. Inside a flow collection, a string that
-contains `, [ ] { }` is quoted too. Non-ASCII and invalid UTF-8 are written
-as `\uXXXX` escapes, and the characters above U+FFFF as surrogate
-pairs of `\uXXXX` escapes, as in IOP JSON. A block scalar is written as
-a double-quoted string.
+else: empty, equal to `~` or to `null` in any letter case, starting with
+one of `! & * - . [ { ' | >`, containing `:`/`#`/control
+characters/`$(`, or with leading/trailing whitespace. Inside a flow
+collection, a string that contains `, [ ] { }` is quoted too. Non-ASCII
+and invalid UTF-8 are written as `\uXXXX` escapes, and the characters
+above U+FFFF as surrogate pairs of `\uXXXX` escapes, as in IOP JSON. A
+block scalar is written as a double-quoted string.
 
 == Sequences and objects
 

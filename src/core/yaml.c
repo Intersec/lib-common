@@ -6146,7 +6146,8 @@ static bool yaml_string_must_be_quoted(
     if (lstr_startswith(s, LSTR(" ")) || lstr_endswith(s, LSTR(" "))) {
         return true;
     }
-    if (lstr_equal(s, LSTR("~")) || lstr_equal(s, LSTR("null"))) {
+    /* the parser reads "null" in any letter case */
+    if (lstr_equal(s, LSTR("~")) || lstr_ascii_iequal(s, LSTR("null"))) {
         return true;
     }
     /* In standard mode, also quote these strings:

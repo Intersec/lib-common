@@ -501,6 +501,19 @@ Z_GROUP_EXPORT(iop_yaml) {
         /* when it would be parsed as something else */
         TST("~", "us: \"~\"", true);
         TST("null", "us: \"null\"", true);
+        TST("NULL", "us: \"NULL\"", true);
+        TST("Null", "us: \"Null\"", true);
+        {
+            /* an enum value named NULL reads back too */
+            tstiop__yaml_keyword_struct__t kw = {
+                .k = YAML_KEYWORD_NULL,
+            };
+
+            Z_HELPER_RUN(iop_yaml_test_pack(
+                iop_env, &tstiop__yaml_keyword_struct__s, &kw, 0, true, true,
+                "k: \"NULL\""
+            ));
+        }
         TST("TruE", "us: TruE", true);
         TST("FalSe", "us: FalSe", true);
 
