@@ -44,6 +44,7 @@
 //! * Higher ownership → Lower ownership: Via `From` (loses safety guarantees)
 
 use std::convert::TryFrom;
+use std::ffi::CStr;
 use std::fmt;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
@@ -57,21 +58,6 @@ use crate::helpers::slice_from_nullable_raw_parts;
 use crate::mem_stack::TScope;
 
 // {{{ Internal helpers
-
-/// Use libc `strlen()` to compute the length of C string.
-///
-/// # Safety
-///
-/// ptr must not be null and must point to a valid C string.
-#[inline]
-unsafe fn libc_strlen(ptr: *const c_char) -> u64 {
-    unsafe extern "C" {
-        /// Provided by libc or `compiler_builtins`.
-        fn strlen(s: *const c_char) -> u64;
-    }
-
-    unsafe { strlen(ptr) }
-}
 
 /// Get the underlying buffer as a reference.
 ///
@@ -923,9 +909,9 @@ pub const unsafe fn from_str_ptr_and_len<'a>(
 ///
 /// `ptr` shall not be `null` and should point to a valid C string.
 pub unsafe fn from_ptr(ptr: *const c_char) -> UnsafeBytesLstr {
-    let len = unsafe { libc_strlen(ptr) };
+    let len = unsafe { CStr::from_ptr(ptr) }.count_bytes();
     UnsafeBytesLstr {
-        lstr: lstr_from_raw_parts(ptr, len as usize),
+        lstr: lstr_from_raw_parts(ptr, len),
     }
 }
 
