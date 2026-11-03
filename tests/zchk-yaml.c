@@ -5721,6 +5721,9 @@ Z_GROUP_EXPORT(yaml) {
         yaml_data_t data;
         const yaml_data_t *base;
         const yaml_data_t *copy;
+        yaml__document_presentation__t pres;
+        yaml_parse_t *env;
+        SB_1k(err);
 
         /* an alias gives a copy of the data of its anchor */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
@@ -5781,6 +5784,35 @@ Z_GROUP_EXPORT(yaml) {
             "e: 2"
         ));
 
+        /* an alias keeps the variables of its anchor */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, &pres, NULL, YAML_PARSE_ALLOW_UNBOUND_VARIABLES,
+            "a: &x $(v)\n"
+            "b: *x\n"
+            "c: &y\n"
+            "  k: str $(v)\n"
+            "d: *y",
+
+            "a: \"\\$(v)\"\n"
+            "b: \"\\$(v)\"\n"
+            "c:\n"
+            "  k: \"str \\$(v)\"\n"
+            "d:\n"
+            "  k: \"str \\$(v)\""
+        ));
+        Z_HELPER_RUN(z_pack_yaml_file(
+            "anchors/root.yml", &data, &pres,
+            YAML_PACK_ALLOW_UNBOUND_VARIABLES
+        ));
+        Z_HELPER_RUN(z_check_file(
+            "anchors/root.yml", "a: $(v)\n"
+                                "b: $(v)\n"
+                                "c:\n"
+                                "  k: str $(v)\n"
+                                "d:\n"
+                                "  k: str $(v)\n"
+        ));
+
         /* a variable in a string, bound to an alias of a number, gets the
          * text of the anchored number */
         Z_HELPER_RUN(z_write_yaml_file("alias_var.yml", "<$(v)>"));
@@ -5794,6 +5826,139 @@ Z_GROUP_EXPORT(yaml) {
             "a: 1\n"
             "b: <01>"
         ));
+
+        /* a variable that an include binds is a value in the alias */
+        Z_HELPER_RUN(z_write_yaml_file("alias_tpl.yml", "\"$(v)\""));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: &x !include:alias_tpl.yml\n"
+            "  variables:\n"
+            "    v: 1\n"
+            "b: *x",
+
+            "a: 1\n"
+            "b: \"1\""
+        ));
+
+        /* the alias and its anchor do not share their variables: an outer
+         * include binds both */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "alias_vars.yml", "a: &x $(v)\n"
+                              "b: *x\n"
+                              "c: &y \"p-$(v)\"\n"
+                              "d: *y"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, &env, 0,
+            "!include:alias_vars.yml\n"
+            "variables:\n"
+            "  v: 1",
+
+            "a: 1\n"
+            "b: 1\n"
+            "c: p-1\n"
+            "d: p-1"
+        ));
+        yaml_parse_delete(&env);
+
+        /* an alias keeps the variables that an include leaves unbound */
+        Z_HELPER_RUN(z_write_yaml_file("alias_partial.yml", "$(a) $(b)"));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, &pres, &env, YAML_PARSE_ALLOW_UNBOUND_VARIABLES,
+            "x: &x !include:alias_partial.yml\n"
+            "  variables:\n"
+            "    a: 1\n"
+            "y: *x",
+
+            "x: \"1 \\$(b)\"\n"
+            "y: \"1 \\$(b)\""
+        ));
+        Z_HELPER_RUN(z_pack_yaml_file(
+            "alias_partial/root.yml", &data, &pres,
+            YAML_PACK_ALLOW_UNBOUND_VARIABLES
+        ));
+        Z_HELPER_RUN(z_check_file(
+            "alias_partial/root.yml", "x: !include:alias_partial.yml\n"
+                                      "  variables:\n"
+                                      "    a: 1\n"
+                                      "y: 1 $(b)\n"
+        ));
+        yaml_parse_delete(&env);
+
+        /* a flow collection cannot have variables, even through an alias */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            YAML_PARSE_ALLOW_UNBOUND_VARIABLES,
+            "a: &x $(v)\n"
+            "b: [ *x ]",
+
+            "<string>:2:6: use of variables is forbidden, cannot use "
+            "variables in this context: the anchored data has variables\n"
+            "b: [ *x ]\n"
+            "     ^^"
+        ));
+
+        /* An include that binds a variable of the copies of an alias adds
+         * its value to the size that the aliases copy. A raw value counts
+         * its nodes, a value in a string its text. Each copy gets its own
+         * copy of a raw value, so an outer include that binds a variable of
+         * that value adds it for each copy too. */
+        for (int pass = 0; pass < 3; pass++) {
+            bool raw = pass != 1;
+            bool nested = pass == 2;
+            const char *value;
+            t_SB_1k(inner);
+            t_SB_1k(root);
+            t_SB_1k(expected);
+
+            /* 11,100 copies of the variable */
+            sb_adds(&inner, "a: &a\n");
+            for (int i = 0; i < 10; i++) {
+                sb_adds(&inner, raw ? "  - $(v)\n" : "  - x$(v)\n");
+            }
+            for (char name = 'b'; name <= 'd'; name++) {
+                sb_addf(&inner, "%c: &%c\n", name, name);
+                for (int i = 0; i < 10; i++) {
+                    sb_addf(&inner, "  - *%c\n", name - 1);
+                }
+            }
+            Z_HELPER_RUN(z_write_yaml_file("alias_size.yml", inner.data));
+            Z_HELPER_RUN(z_write_yaml_file(
+                "alias_mid.yml", "!include:alias_size.yml\n"
+                                 "variables:\n"
+                                 "  v:\n"
+                                 "    k: $(w)\n"
+            ));
+
+            if (raw) {
+                value = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]";
+            } else {
+                t_SB_1k(buf);
+
+                sb_addnc(&buf, 2048, 'y');
+                value = buf.data;
+            }
+            sb_addf(
+                &root,
+                "!include:%s\n"
+                "variables:\n"
+                "  %c: %s",
+                nested ? "alias_mid.yml" : "alias_size.yml",
+                nested ? 'w' : 'v', value
+            );
+            sb_addf(
+                &expected,
+                "input.yml:3:6: invalid alias, the aliases of the document "
+                "copy more than %s\n"
+                "  %c: %s\n"
+                "     ",
+                raw ? "100,000 nodes" : "16 MiB of text", nested ? 'w' : 'v',
+                value
+            );
+            sb_addnc(&expected, strlen(value), '^');
+            Z_HELPER_RUN(
+                z_yaml_test_file_parse_fail(root.data, expected.data)
+            );
+        }
 
         /* a '\r' of a CRLF line end is not part of the name */
         Z_HELPER_RUN(t_z_yaml_test_parse_success(
@@ -5901,6 +6066,19 @@ Z_GROUP_EXPORT(yaml) {
             "a: \"true\"\n"
             "b: \"true\""
         ));
+        /* even without presentation data */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "alias_root.yml", "a: &x !include:alias_str.yml\n"
+                              "b: *x"
+        ));
+        env = t_yaml_parse_new(0);
+        Z_ASSERT_N(t_yaml_parse_attach_file(
+            env, "alias_root.yml", z_tmpdir_g.s, &err
+        ));
+        Z_ASSERT_N(t_yaml_parse(env, &data, &err), "%pL", &err);
+        copy = &data.obj->fields.tab[1].data;
+        Z_ASSERT(copy->scalar.type == YAML_SCALAR_STRING);
+        yaml_parse_delete(&env);
 
         Z_HELPER_RUN(z_yaml_test_parse_fail(
             0, "a: *x",

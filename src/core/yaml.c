@@ -774,6 +774,10 @@ struct yaml_variable_t {
 
     /* Set of variable names used in this data. */
     qh_t(lstr) var_names;
+
+    /* Whether the data is in the copy of an alias. An include that binds
+     * such a variable adds its value to the size that the aliases copy. */
+    bool in_alias;
 };
 
 /* }}} */
@@ -1524,7 +1528,7 @@ static lstr_t t_tpl_set_variable(
     qv_t(u8) *nonnull var_bitmap
 )
 {
-    t_SB_1k(buf);
+    SB_1k(buf);
     pstream_t ps;
     pstream_t sub;
     qv_t(u8) *new_bitmap = NULL;
@@ -1597,7 +1601,9 @@ static lstr_t t_tpl_set_variable(
         *var_bitmap = *new_bitmap;
     }
 
-    return LSTR_SB_V(&buf);
+    /* The copies of an alias can call this function many times: keep only
+     * the result on the t_stack, not a buffer of 1 KiB. */
+    return t_lstr_dup(LSTR_SB_V(&buf));
 }
 
 qvector_t(var_binding, yaml__presentation_variable_binding__t);
@@ -1614,6 +1620,17 @@ static void add_var_binding(
 }
 
 qm_kvec_t(str_value, lstr_t, lstr_t, qhash_lstr_hash, qhash_lstr_equal);
+
+static void yaml_data_add_size(
+    const yaml_data_t *nonnull data, int64_t *nonnull nb_nodes,
+    int64_t *nonnull nb_bytes
+);
+static int t_yaml_env_check_alias_size(
+    yaml_parse_t *nonnull env, const yaml_span_t *nonnull span
+);
+
+static void
+t_yaml_data_dup_ast(const yaml_data_t *nonnull src, yaml_data_t *nonnull dst);
 
 /* Replace the variables of \p data, which \p depth collections hold, with
  * the values of \p vars. \p value_depths has the depth of each value. */
@@ -1670,11 +1687,18 @@ static int t_yaml_scalar_replace_variables(
                 data->scalar.s, pair->key, string_value,
                 &data->variable->var_bitmap
             );
+            if (data->variable->in_alias) {
+                /* each copy of an alias builds its own string */
+                env->nb_alias_bytes += data->scalar.s.len;
+                RETHROW(t_yaml_env_check_alias_size(env, &pair->data.span));
+            }
             if (qh_len(lstr, &data->variable->var_names) == 0) {
                 data->variable = NULL;
                 return 0;
             }
         } else {
+            bool in_alias = data->variable->in_alias;
+
             /* the value nests its collections at the depth of the use */
             if (depth + value_depths[pair - vars->fields.tab] >
                 YAML_MAX_DEPTH)
@@ -1684,7 +1708,18 @@ static int t_yaml_scalar_replace_variables(
                     t_yaml_too_deep_msg()
                 );
             }
-            *data = pair->data;
+            if (in_alias) {
+                /* Each copy of an alias gets its own copy of the value, with
+                 * the variables of the value: the bounds then count the
+                 * values that an outer include binds to them. */
+                t_yaml_data_dup_ast(&pair->data, data);
+                yaml_data_add_size(
+                    &pair->data, &env->nb_alias_nodes, &env->nb_alias_bytes
+                );
+                RETHROW(t_yaml_env_check_alias_size(env, &pair->data.span));
+            } else {
+                *data = pair->data;
+            }
             return 0;
         }
     }
@@ -3695,6 +3730,34 @@ static int yaml_env_parse_anchor_name(
     return 0;
 }
 
+/* Copy the variables of anchored data into the copy of an alias. */
+static void t_yaml_variable_dup(
+    const yaml_variable_t *nonnull src, yaml_variable_t *nonnull dst
+)
+{
+    *dst = *src;
+    dst->in_alias = true;
+    t_qh_init(lstr, &dst->var_names, qh_len(lstr, &src->var_names));
+    qh_for_each_key(lstr, name, &src->var_names) {
+        qh_add(lstr, &dst->var_names, &name);
+    }
+}
+
+/* Copy what gives the meaning of a scalar to another presentation node: its
+ * quotes, without which the packer writes the string "true" as a boolean,
+ * and the templates of its variables, without which it writes a variable
+ * as a literal string. */
+static void yaml_pres_node_copy_meaning(
+    const yaml__presentation_node__t *nonnull src,
+    yaml__presentation_node__t *nonnull dst
+)
+{
+    dst->quoted |= src->quoted;
+    if (src->tpl) {
+        dst->tpl = src->tpl;
+    }
+}
+
 static const yaml__presentation_node__t *nullable yaml_doc_pres_get_root_node(
     const yaml__document_presentation__t *nonnull pres
 )
@@ -3708,9 +3771,10 @@ static const yaml__presentation_node__t *nullable yaml_doc_pres_get_root_node(
     return NULL;
 }
 
-/* Get the presentation node that holds the quotes of a scalar. The node of
- * an included document only holds the include: the quotes are in the root
- * node of the included file. */
+/* Get the presentation node that holds the meaning of a scalar, see
+ * yaml_pres_node_copy_meaning(). The node of an included document only
+ * holds the include: the meaning is in the root node of the included
+ * file. */
 static const yaml__presentation_node__t *nullable
 yaml_data_get_meaning_node(const yaml_data_t *nonnull data)
 {
@@ -3727,8 +3791,9 @@ yaml_data_get_meaning_node(const yaml_data_t *nonnull data)
 
 /* Copy a data, so that an alias can be modified, for example by an
  * override, without modifying its anchor. The presentation data stays with
- * the anchor, except the quotes of a string: without them, the packer
- * writes the string "true" as a boolean. */
+ * the anchor, except what gives the meaning of a scalar, see
+ * yaml_pres_node_copy_meaning().
+ */
 static void
 t_yaml_data_dup_ast(const yaml_data_t *nonnull src, yaml_data_t *nonnull dst)
 {
@@ -3736,9 +3801,27 @@ t_yaml_data_dup_ast(const yaml_data_t *nonnull src, yaml_data_t *nonnull dst)
 
     *dst = *src;
     dst->presentation = NULL;
-    if (pres && pres->quoted) {
+    if (pres && (pres->quoted || pres->tpl)) {
         dst->presentation = t_iop_new(yaml__presentation_node);
-        dst->presentation->quoted = true;
+        yaml_pres_node_copy_meaning(pres, dst->presentation);
+        /* The template of the meaning node also has the variables that an
+         * include bound: in the copy, they are values. Build the template
+         * of the copy from its data, which keeps only the variables that
+         * stay. */
+        dst->presentation->tpl = NULL;
+        if (src->variable) {
+            yaml__presentation_template__t *tpl;
+
+            tpl = t_iop_new(yaml__presentation_template);
+            tpl->original_value = src->scalar.s;
+            tpl->variables_bitmap =
+                IOP_TYPED_ARRAY_TAB(u8, &src->variable->var_bitmap);
+            dst->presentation->tpl = tpl;
+        }
+    }
+    if (src->variable) {
+        dst->variable = t_new(yaml_variable_t, 1);
+        t_yaml_variable_dup(src->variable, dst->variable);
     }
 
     switch (src->type) {
@@ -3803,6 +3886,33 @@ static void yaml_data_add_size(
     }
 }
 
+static bool yaml_data_has_variables(const yaml_data_t *nonnull data)
+{
+    if (data->variable) {
+        return true;
+    }
+    switch (data->type) {
+    case YAML_DATA_SCALAR:
+        break;
+    case YAML_DATA_SEQ:
+        tab_for_each_ptr(elem, &data->seq->datas) {
+            if (yaml_data_has_variables(elem)) {
+                return true;
+            }
+        }
+        break;
+    case YAML_DATA_OBJ:
+        tab_for_each_ptr(kd, &data->obj->fields) {
+            if (yaml_data_has_variables(&kd->data)) {
+                return true;
+            }
+        }
+        break;
+    }
+
+    return false;
+}
+
 /* An anchor can hold aliases, so nested aliases grow exponentially: a
  * document of a few lines could fill the memory ("billion laughs"). Bound
  * the number of nodes that the aliases of a document copy.
@@ -3812,6 +3922,34 @@ static void yaml_data_add_size(
  * long string, number or tag with many aliases does the same. */
 #define YAML_ALIAS_MAX_NODES 100000
 #define YAML_ALIAS_MAX_BYTES (16 << 20)
+
+/* Check the size that the aliases of the document copy, at \p span: an
+ * alias, or the value of a variable that a copy uses. */
+static int t_yaml_env_check_alias_size(
+    yaml_parse_t *nonnull env, const yaml_span_t *nonnull span
+)
+{
+    if (env->nb_alias_nodes > YAML_ALIAS_MAX_NODES) {
+        return yaml_env_set_err_at(
+            env, span, YAML_ERR_INVALID_ALIAS,
+            t_fmt(
+                "the aliases of the document copy more than %'d nodes",
+                YAML_ALIAS_MAX_NODES
+            )
+        );
+    }
+    if (env->nb_alias_bytes > YAML_ALIAS_MAX_BYTES) {
+        return yaml_env_set_err_at(
+            env, span, YAML_ERR_INVALID_ALIAS,
+            t_fmt(
+                "the aliases of the document copy more than %'d MiB of text",
+                YAML_ALIAS_MAX_BYTES >> 20
+            )
+        );
+    }
+
+    return 0;
+}
 
 /* Parse an alias, "*name": it gives a copy of the data of the anchor
  * "&name". */
@@ -3854,6 +3992,17 @@ t_yaml_env_parse_alias(yaml_parse_t *nonnull env, yaml_data_t *nonnull out)
     yaml_env_report_change(
         env, &span, "'*' starts an alias; before, it was part of a string"
     );
+    /* Where the variables are forbidden, such as in a flow collection, an
+     * alias cannot copy some either. */
+    if (env->flags & YAML_PARSE_FORBID_VARIABLES &&
+        yaml_data_has_variables(anchor))
+    {
+        return yaml_env_set_err_at(
+            env, &span, YAML_ERR_FORBIDDEN_VAR,
+            "cannot use variables in this context: the anchored data has "
+            "variables"
+        );
+    }
 
     /* the copy nests the anchored data at the depth of the alias */
     if (env->depth + yaml_data_get_depth(anchor) > YAML_MAX_DEPTH) {
@@ -3862,24 +4011,7 @@ t_yaml_env_parse_alias(yaml_parse_t *nonnull env, yaml_data_t *nonnull out)
         );
     }
     yaml_data_add_size(anchor, &env->nb_alias_nodes, &env->nb_alias_bytes);
-    if (env->nb_alias_nodes > YAML_ALIAS_MAX_NODES) {
-        return yaml_env_set_err_at(
-            env, &span, YAML_ERR_INVALID_ALIAS,
-            t_fmt(
-                "the aliases of the document copy more than %'d nodes",
-                YAML_ALIAS_MAX_NODES
-            )
-        );
-    }
-    if (env->nb_alias_bytes > YAML_ALIAS_MAX_BYTES) {
-        return yaml_env_set_err_at(
-            env, &span, YAML_ERR_INVALID_ALIAS,
-            t_fmt(
-                "the aliases of the document copy more than %'d MiB of text",
-                YAML_ALIAS_MAX_BYTES >> 20
-            )
-        );
-    }
+    RETHROW(t_yaml_env_check_alias_size(env, &span));
 
     t_yaml_data_dup_ast(anchor, &alias);
     yaml_env_end_data(env, out);
@@ -3889,12 +4021,17 @@ t_yaml_env_parse_alias(yaml_parse_t *nonnull env, yaml_data_t *nonnull out)
         alias.tag_span = t_new(yaml_span_t, 1);
         *alias.tag_span = out->span;
     }
+    /* the root node of the copy holds what gives the meaning of a scalar:
+     * apply it to the node of the alias */
+    meaning = alias.presentation;
     alias.presentation = out->presentation;
     *out = alias;
-    /* as in t_yaml_data_dup_ast(), keep the quotes of a string */
-    meaning = yaml_data_get_meaning_node(anchor);
-    if (meaning && meaning->quoted) {
-        t_yaml_env_pres_set_quoted(env);
+    /* Without presentation data, the anchored data of an included file
+     * still has some: the sub-files always generate it. */
+    if (env->pres && meaning) {
+        yaml_pres_node_copy_meaning(
+            meaning, t_yaml_env_pres_get_current_node(env->pres)
+        );
     }
 
     return 0;
