@@ -6029,6 +6029,201 @@ Z_GROUP_EXPORT(yaml) {
         ));
     } Z_TEST_END;
 
+    Z_TEST(depth) {
+        t_scope;
+        yaml_parse_t *env;
+        yaml_data_t data;
+        t_SB_1k(doc);
+        t_SB_1k(inc);
+        t_SB_1k(exp);
+        SB_1k(err);
+
+        /* a document can nest 100 collections, not more: the parser and
+         * the packer recurse once per level */
+        sb_addnc(&doc, 100, '[');
+        sb_addnc(&doc, 100, ']');
+        env = t_yaml_parse_new(0);
+        yaml_parse_attach_ps(env, ps_initsb(&doc));
+        Z_ASSERT_N(t_yaml_parse(env, &data, &err), "%pL", &err);
+        yaml_parse_delete(&env);
+        sb_reset(&doc);
+        sb_addnc(&doc, 101, '[');
+        sb_addnc(&doc, 101, ']');
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, doc.data,
+
+            t_fmt(
+                "<string>:1:101: too deep, the document nests more than 100 "
+                "collections\n"
+                "%s\n"
+                "%*s^",
+                doc.data, 100, ""
+            )
+        ));
+
+        /* the object of one key in a flow sequence counts too */
+        sb_reset(&doc);
+        for (int i = 0; i < 50; i++) {
+            sb_adds(&doc, "[k: ");
+        }
+        sb_addc(&doc, '1');
+        sb_addnc(&doc, 50, ']');
+        env = t_yaml_parse_new(0);
+        yaml_parse_attach_ps(env, ps_initsb(&doc));
+        Z_ASSERT_N(t_yaml_parse(env, &data, &err), "%pL", &err);
+        yaml_parse_delete(&env);
+        sb_reset(&doc);
+        for (int i = 0; i < 51; i++) {
+            sb_adds(&doc, "[k: ");
+        }
+        sb_addc(&doc, '1');
+        sb_addnc(&doc, 51, ']');
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, doc.data,
+
+            t_fmt(
+                "<string>:1:201: too deep, the document nests more than 100 "
+                "collections\n"
+                "%s\n"
+                "%*s^",
+                doc.data, 200, ""
+            )
+        ));
+
+        /* the copy of an alias counts too: it nests the anchored data at
+         * the depth of the alias */
+        sb_reset(&doc);
+        sb_adds(&doc, "- &a ");
+        sb_addnc(&doc, 99, '[');
+        sb_addnc(&doc, 99, ']');
+        sb_adds(&doc, "\n- *a");
+        env = t_yaml_parse_new(0);
+        yaml_parse_attach_ps(env, ps_initsb(&doc));
+        Z_ASSERT_N(t_yaml_parse(env, &data, &err), "%pL", &err);
+        yaml_parse_delete(&env);
+        sb_reset(&doc);
+        sb_adds(&doc, "- &a ");
+        sb_addnc(&doc, 99, '[');
+        sb_addnc(&doc, 99, ']');
+        sb_adds(&doc, "\n- [*a]");
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0, doc.data,
+
+            "<string>:2:4: too deep, the document nests more than 100 "
+            "collections\n"
+            "- [*a]\n"
+            "   ^^"
+        ));
+
+        /* the collections of the including file count: 50 of them hold the
+         * 51 collections of the included file */
+        for (int i = 0; i < 50; i++) {
+            sb_addnc(&inc, 2 * i, ' ');
+            sb_adds(&inc, "-\n");
+        }
+        sb_addnc(&inc, 100, ' ');
+        sb_adds(&inc, "- x");
+        Z_HELPER_RUN(z_write_yaml_file("deep.yml", inc.data));
+        sb_reset(&doc);
+        for (int i = 0; i < 50; i++) {
+            sb_adds(&doc, "- ");
+        }
+        sb_adds(&doc, "!include:deep.yml");
+        Z_HELPER_RUN(z_yaml_test_file_parse_fail(
+            doc.data, t_fmt(
+                          "input.yml:1:101: error in included file\n"
+                          "%s\n"
+                          "%*s^ starting here\n"
+                          "deep.yml:51:101: too deep, the document nests "
+                          "more than 100 collections\n"
+                          "%*s- x\n"
+                          "%*s^",
+                          doc.data, 100, "", 100, "", 100, ""
+                      )
+        ));
+
+        /* the value of a variable nests its collections at the depth of
+         * its use: the 3 sequences of the included file hold the 98
+         * sequences of the value, 101 levels. In the settings, 2 objects
+         * hold them: 100 levels. */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "var_deep.yml", "-\n"
+                            "  -\n"
+                            "    - $(v)\n"
+        ));
+        sb_reset(&doc);
+        sb_adds(&doc, "!include:var_deep.yml\nvariables:\n  v: ");
+        sb_addnc(&doc, 97, '[');
+        sb_addnc(&doc, 97, ']');
+        Z_HELPER_RUN(z_write_yaml_file("input.yml", doc.data));
+        env = t_yaml_parse_new(0);
+        Z_ASSERT_N(
+            t_yaml_parse_attach_file(env, "input.yml", z_tmpdir_g.s, &err),
+            "%pL", &err
+        );
+        Z_ASSERT_N(t_yaml_parse(env, &data, &err), "%pL", &err);
+        yaml_parse_delete(&env);
+        sb_reset(&doc);
+        sb_adds(&doc, "!include:var_deep.yml\nvariables:\n  v: ");
+        sb_addnc(&doc, 98, '[');
+        sb_addnc(&doc, 98, ']');
+        sb_reset(&inc);
+        sb_addnc(&inc, 196, '^');
+        Z_HELPER_RUN(z_yaml_test_file_parse_fail(
+            doc.data, t_fmt(
+                          "input.yml:3:6: too deep, the document nests "
+                          "more than 100 collections\n"
+                          "  v: %*pM\n"
+                          "     %s",
+                          196, doc.data + doc.len - 196, inc.data
+                      )
+        ));
+
+        /* Two uses share the value of a variable. An outer include replaces
+         * a variable of that value once, at the first use, but the deeper
+         * use counts too, in both orders of the uses. */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "var_mid.yml", "!include:var_shared.yml\n"
+                           "variables:\n"
+                           "  v:\n"
+                           "    k: $(w)\n"
+        ));
+        sb_reset(&doc);
+        sb_adds(&doc, "!include:var_mid.yml\nvariables:\n  w: ");
+        sb_addnc(&doc, 60, '[');
+        sb_addc(&doc, '1');
+        sb_addnc(&doc, 60, ']');
+        for (int deep_first = 0; deep_first < 2; deep_first++) {
+            sb_reset(&inc);
+            if (!deep_first) {
+                sb_adds(&inc, "- $(v)\n");
+            }
+            for (int i = 0; i < 49; i++) {
+                sb_addnc(&inc, 2 * i, ' ');
+                sb_adds(&inc, "-\n");
+            }
+            sb_addnc(&inc, 98, ' ');
+            sb_adds(&inc, "- $(v)\n");
+            if (deep_first) {
+                sb_adds(&inc, "- $(v)\n");
+            }
+            Z_HELPER_RUN(z_write_yaml_file("var_shared.yml", inc.data));
+            /* If the deeper use comes first, the check of the use refuses
+             * the whole value. Else the walk refuses the 50th sequence of
+             * the value. */
+            sb_setf(
+                &exp,
+                "input.yml:3:%d: too deep, the document nests more than 100 "
+                "collections\n"
+                "%s\n",
+                deep_first ? 6 : 55, doc.data + doc.len - 121 - 5
+            );
+            sb_addnc(&exp, deep_first ? 5 : 54, ' ');
+            sb_addnc(&exp, deep_first ? 121 : 23, '^');
+            Z_HELPER_RUN(z_yaml_test_file_parse_fail(doc.data, exp.data));
+        }
+    } Z_TEST_END;
+
     Z_TEST(report_changes) {
         t_scope;
 

@@ -645,6 +645,10 @@ typedef struct yaml_parse_t {
      * document copied. */
     int64_t nb_alias_nodes;
     int64_t nb_alias_bytes;
+
+    /* Number of collections that hold the data that the parser reads, in
+     * the including files too. */
+    int depth;
 } yaml_parse_t;
 
 /* }}} */
@@ -827,6 +831,7 @@ typedef enum yaml_error_t {
     YAML_ERR_FORBIDDEN_VAR,
     YAML_ERR_INVALID_ALIAS,
     YAML_ERR_INVALID_ANCHOR,
+    YAML_ERR_TOO_DEEP,
 } yaml_error_t;
 
 static int yaml_env_set_err_at(
@@ -881,6 +886,9 @@ static int yaml_env_set_err_at(
         break;
     case YAML_ERR_INVALID_ANCHOR:
         sb_addf(&err, "invalid anchor, %s", msg);
+        break;
+    case YAML_ERR_TOO_DEEP:
+        sb_addf(&err, "too deep, %s", msg);
         break;
     }
 
@@ -1299,6 +1307,66 @@ static void yaml_env_report_key_change(yaml_parse_t *nonnull env)
 }
 
 /* }}} */
+/* {{{ Depth */
+
+/* The parser and the packer recurse once per level, so a deep document
+ * would overflow their stack. The packer also writes 2 spaces per level for
+ * each node that an alias copies: the bound of the aliases keeps the output
+ * small only with a bounded depth. */
+#define YAML_MAX_DEPTH 100
+
+static const char *nonnull t_yaml_too_deep_msg(void)
+{
+    return t_fmt(
+        "the document nests more than %'d collections", YAML_MAX_DEPTH
+    );
+}
+
+/* Enter a collection: a sequence or an object. The caller decrements the
+ * depth when the collection ends. */
+static int yaml_env_enter_collection(yaml_parse_t *nonnull env)
+{
+    if (env->depth >= YAML_MAX_DEPTH) {
+        t_scope;
+
+        return yaml_env_set_err(
+            env, YAML_ERR_TOO_DEEP, t_yaml_too_deep_msg()
+        );
+    }
+    env->depth++;
+
+    return 0;
+}
+
+/* Get the depth of \p data: the number of collections on its deepest path,
+ * 0 for a scalar. */
+static int yaml_data_get_depth(const yaml_data_t *nonnull data)
+{
+    int depth = 0;
+
+    switch (data->type) {
+    case YAML_DATA_SCALAR:
+        return 0;
+    case YAML_DATA_SEQ:
+        tab_for_each_ptr(elem, &data->seq->datas) {
+            int elem_depth = yaml_data_get_depth(elem);
+
+            depth = MAX(depth, elem_depth);
+        }
+        break;
+    case YAML_DATA_OBJ:
+        tab_for_each_ptr(kd, &data->obj->fields) {
+            int elem_depth = yaml_data_get_depth(&kd->data);
+
+            depth = MAX(depth, elem_depth);
+        }
+        break;
+    }
+
+    return depth + 1;
+}
+
+/* }}} */
 /* {{{ Variables */
 
 static void
@@ -1547,9 +1615,12 @@ static void add_var_binding(
 
 qm_kvec_t(str_value, lstr_t, lstr_t, qhash_lstr_hash, qhash_lstr_equal);
 
+/* Replace the variables of \p data, which \p depth collections hold, with
+ * the values of \p vars. \p value_depths has the depth of each value. */
 static int t_yaml_scalar_replace_variables(
     yaml_parse_t *nonnull env, yaml_data_t *nonnull data,
-    const yaml_obj_t *nonnull vars, qm_t(str_value) *nonnull string_values
+    const yaml_obj_t *nonnull vars, const int *nonnull value_depths,
+    qm_t(str_value) *nonnull string_values, int depth
 )
 {
     if (!data->variable) {
@@ -1604,6 +1675,15 @@ static int t_yaml_scalar_replace_variables(
                 return 0;
             }
         } else {
+            /* the value nests its collections at the depth of the use */
+            if (depth + value_depths[pair - vars->fields.tab] >
+                YAML_MAX_DEPTH)
+            {
+                return yaml_env_set_err_at(
+                    env, &pair->data.span, YAML_ERR_TOO_DEEP,
+                    t_yaml_too_deep_msg()
+                );
+            }
             *data = pair->data;
             return 0;
         }
@@ -1614,26 +1694,37 @@ static int t_yaml_scalar_replace_variables(
 
 static int t_yaml_data_replace_variables(
     yaml_parse_t *nonnull env, yaml_data_t *nonnull data,
-    const yaml_obj_t *nonnull vars, qm_t(str_value) *nonnull string_values
+    const yaml_obj_t *nonnull vars, const int *nonnull value_depths,
+    qm_t(str_value) *nonnull string_values, int depth
 )
 {
+    /* The uses of a variable share its value. An outer include replaces a
+     * variable of that value once, at the use that the walk meets first,
+     * and checks its depth there: check the depth of each collection that
+     * the walk meets, for the deeper uses. */
+    if (data->type != YAML_DATA_SCALAR && depth >= YAML_MAX_DEPTH) {
+        return yaml_env_set_err_at(
+            env, &data->span, YAML_ERR_TOO_DEEP, t_yaml_too_deep_msg()
+        );
+    }
+
     switch (data->type) {
     case YAML_DATA_SCALAR:
-        RETHROW(
-            t_yaml_scalar_replace_variables(env, data, vars, string_values)
-        );
+        RETHROW(t_yaml_scalar_replace_variables(
+            env, data, vars, value_depths, string_values, depth
+        ));
         break;
     case YAML_DATA_SEQ:
         tab_for_each_ptr(elem, &data->seq->datas) {
-            RETHROW(
-                t_yaml_data_replace_variables(env, elem, vars, string_values)
-            );
+            RETHROW(t_yaml_data_replace_variables(
+                env, elem, vars, value_depths, string_values, depth + 1
+            ));
         }
         break;
     case YAML_DATA_OBJ:
         tab_for_each_ptr(kd, &data->obj->fields) {
             RETHROW(t_yaml_data_replace_variables(
-                env, &kd->data, vars, string_values
+                env, &kd->data, vars, value_depths, string_values, depth + 1
             ));
         }
         break;
@@ -1649,6 +1740,7 @@ static int t_yaml_env_replace_variables(
 )
 {
     qm_t(str_value) string_values;
+    int *value_depths = t_new_raw(int, override->fields.len);
 
     tab_for_each_ptr(pair, &override->fields) {
         if (qh_del_key(lstr, vars_set, &pair->key) < 0) {
@@ -1657,12 +1749,15 @@ static int t_yaml_env_replace_variables(
             );
             return -1;
         }
+        value_depths[pair - override->fields.tab] =
+            yaml_data_get_depth(&pair->data);
     }
 
+    /* the included data starts at the depth of the include */
     t_qm_init(str_value, &string_values, override->fields.len);
-    RETHROW(
-        t_yaml_data_replace_variables(env, data, override, &string_values)
-    );
+    RETHROW(t_yaml_data_replace_variables(
+        env, data, override, value_depths, &string_values, env->depth
+    ));
 
     if (bindings) {
         tab_for_each_ptr(pair, &override->fields) {
@@ -1875,8 +1970,9 @@ static int t_yaml_env_do_include(
          */
         data->span = subfile->included->data.span;
     } else {
-        /* the aliases of the included files count in the bound of the
-         * document */
+        /* the aliases and the collections of the included files count in
+         * the bounds of the document */
+        subfile->depth = env->depth;
         subfile->nb_alias_nodes = env->nb_alias_nodes;
         subfile->nb_alias_bytes = env->nb_alias_bytes;
         if (t_yaml_parse(subfile, data, &err) < 0) {
@@ -2944,9 +3040,17 @@ static int t_yaml_env_parse_flow_seq(yaml_parse_t *env, yaml_data_t *out)
         }
 
         if (ps_startswith_yaml_key(env->ps)) {
+            int res;
+
+            /* the element is an object of one key */
             yaml_env_report_key_change(env);
+            RETHROW(yaml_env_enter_collection(env));
+            res = t_yaml_env_parse_flow_key_data(env, &kd);
+            env->depth--;
+            RETHROW(res);
+        } else {
+            RETHROW(t_yaml_env_parse_flow_key_data(env, &kd));
         }
-        RETHROW(t_yaml_env_parse_flow_key_data(env, &kd));
         if (kd.key.s) {
             yaml_data_t obj;
 
@@ -3105,11 +3209,19 @@ static int t_yaml_env_parse_flow_data(
     yaml_parse_t *nonnull env, yaml_data_t *nonnull out
 )
 {
+    int res;
+
     switch (ps_peekc(env->ps)) {
     case '[':
-        return t_yaml_env_parse_flow_seq(env, out);
+        RETHROW(yaml_env_enter_collection(env));
+        res = t_yaml_env_parse_flow_seq(env, out);
+        env->depth--;
+        return res;
     case '{':
-        return t_yaml_env_parse_flow_obj(env, out);
+        RETHROW(yaml_env_enter_collection(env));
+        res = t_yaml_env_parse_flow_obj(env, out);
+        env->depth--;
+        return res;
     case '&':
         return t_yaml_env_parse_anchor(env, 0, true, out);
     case '*':
@@ -3743,6 +3855,12 @@ t_yaml_env_parse_alias(yaml_parse_t *nonnull env, yaml_data_t *nonnull out)
         env, &span, "'*' starts an alias; before, it was part of a string"
     );
 
+    /* the copy nests the anchored data at the depth of the alias */
+    if (env->depth + yaml_data_get_depth(anchor) > YAML_MAX_DEPTH) {
+        return yaml_env_set_err_at(
+            env, &span, YAML_ERR_TOO_DEEP, t_yaml_too_deep_msg()
+        );
+    }
     yaml_data_add_size(anchor, &env->nb_alias_nodes, &env->nb_alias_bytes);
     if (env->nb_alias_nodes > YAML_ALIAS_MAX_NODES) {
         return yaml_env_set_err_at(
@@ -3889,14 +4007,21 @@ static int t_yaml_env_parse_data(
             break;
         }
     } else if (ps_startswith_yaml_seq_prefix(&env->ps)) {
-        RETHROW(t_yaml_env_parse_seq(env, cur_indent, out));
+        int res;
+
+        RETHROW(yaml_env_enter_collection(env));
+        res = t_yaml_env_parse_seq(env, cur_indent, out);
+        env->depth--;
+        RETHROW(res);
     } else if (ps_peekc(env->ps) == '[') {
         unsigned flags = env->flags;
         int res;
 
+        RETHROW(yaml_env_enter_collection(env));
         env->flags |= YAML_PARSE_FORBID_VARIABLES;
         res = t_yaml_env_parse_flow_seq(env, out);
         env->flags = flags;
+        env->depth--;
         RETHROW(res);
         if (out->seq->datas.len > 0) {
             t_yaml_env_pres_set_flow_mode(env);
@@ -3905,16 +4030,23 @@ static int t_yaml_env_parse_data(
         unsigned flags = env->flags;
         int res;
 
+        RETHROW(yaml_env_enter_collection(env));
         env->flags |= YAML_PARSE_FORBID_VARIABLES;
         res = t_yaml_env_parse_flow_obj(env, out);
         env->flags = flags;
+        env->depth--;
         RETHROW(res);
         if (out->obj->fields.len > 0) {
             t_yaml_env_pres_set_flow_mode(env);
         }
     } else if (ps_startswith_yaml_key(env->ps)) {
+        int res;
+
         yaml_env_report_key_change(env);
-        RETHROW(t_yaml_env_parse_obj(env, cur_indent, out));
+        RETHROW(yaml_env_enter_collection(env));
+        res = t_yaml_env_parse_obj(env, cur_indent, out);
+        env->depth--;
+        RETHROW(res);
     } else {
         RETHROW(t_yaml_env_parse_scalar(env, false, out));
     }
