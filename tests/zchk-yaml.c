@@ -517,16 +517,28 @@ Z_GROUP_EXPORT(yaml) {
         Z_HELPER_RUN(z_yaml_test_parse_fail(
             0, "\" unfinished string",
 
-            "<string>:1:20: expected string, missing closing '\"'\n"
+            "<string>:1:1: expected string, missing closing '\"'\n"
             "\" unfinished string\n"
-            "                   ^"
+            "^^^^^^^^^^^^^^^^^^^"
         ));
         Z_HELPER_RUN(z_yaml_test_parse_fail(
             0, "'unfinished string",
 
-            "<string>:1:19: expected string, missing closing \"'\"\n"
+            "<string>:1:1: expected string, missing closing \"'\"\n"
             "'unfinished string\n"
-            "                  ^"
+            "^^^^^^^^^^^^^^^^^^"
+        ));
+        /* a quoted string can span lines: the error shows where it
+         * starts */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "a:\n"
+            "  b: 1\n"
+            "  c: \"x\n",
+
+            "<string>:3:6: expected string, missing closing '\"'\n"
+            "  c: \"x\n"
+            "     ^ starting here"
         ));
         /* a single-quoted string is the whole value */
         Z_HELPER_RUN(z_yaml_test_parse_fail(
@@ -6049,6 +6061,141 @@ Z_GROUP_EXPORT(yaml) {
             "quote the value if it is a string\n"
             "a: | x\n"
             "     ^"
+        ));
+    } Z_TEST_END;
+
+    Z_TEST(multi_line_strings) {
+        t_scope;
+        yaml_data_t data;
+
+        /* a single line break gives a space, an empty line gives a line
+         * break */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "b: \"one  \n"
+            "   two\n"
+            "\n"
+            "  three\"\n"
+            "c: 'it''s\n"
+            "  long'\n"
+            "e: f",
+
+            "b: \"one two\\nthree\"\n"
+            "c: \"it's long\"\n"
+            "e: f"
+        ));
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[0].data.scalar.s, LSTR("one two\nthree")
+        );
+        Z_ASSERT_LSTREQUAL(
+            data.obj->fields.tab[1].data.scalar.s, LSTR("it's long")
+        );
+
+        /* idem with "\r\n" line breaks */
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "b: \"one\r\n"
+            "\r\n"
+            "  two\"\r\n"
+            "c: 'one\r\n"
+            "  two'\r\n",
+
+            "b: \"one\\ntwo\"\n"
+            "c: \"one two\""
+        ));
+
+        /* a quoted key ends on its line: the parser checks it before it
+         * reads the key, so a missing closing quote fails on its line */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "x: 1\n"
+            "\"a\n"
+            " b\": 2",
+
+            "<string>:2:1: invalid key, a quoted key must end on its line\n"
+            "\"a\n"
+            "^"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "x: 1\n"
+            "\"a: 2\n"
+            "b: 3",
+
+            "<string>:2:1: invalid key, a quoted key must end on its line\n"
+            "\"a: 2\n"
+            "^"
+        ));
+        /* the first key of an object is read as a string, until its ':' */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "\"a\n"
+            " b\": 2",
+
+            "<string>:2:4: invalid key, a quoted key must end on its line\n"
+            " b\": 2\n"
+            "   ^"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "k:\n"
+            "  'a\n"
+            "   b': 2",
+
+            "<string>:3:6: invalid key, a quoted key must end on its line\n"
+            "   b': 2\n"
+            "     ^"
+        ));
+
+        /* the next lines of a quoted string are indented more than its
+         * key: a quote that is not closed does not take the next keys */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "a: \"x\n"
+            "b: y\"",
+
+            "<string>:2:1: wrong indentation, close the quoted string before "
+            "this line, or indent the line\n"
+            "b: y\"\n"
+            "^"
+        ));
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "- 'abc\n"
+            "\n"
+            "- def'",
+
+            "<string>:3:1: wrong indentation, close the quoted string before "
+            "this line, or indent the line\n"
+            "- def'\n"
+            "^"
+        ));
+        /* the same in a flow collection: it takes the indentation of its
+         * block data, and a flow collection at the root has none */
+        Z_HELPER_RUN(z_yaml_test_parse_fail(
+            0,
+            "a: [ \"x\n"
+            "b: y\" ]",
+
+            "<string>:2:1: wrong indentation, close the quoted string before "
+            "this line, or indent the line\n"
+            "b: y\" ]\n"
+            "^"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: [ \"x\n"
+            "  y\", { k: 'z\n"
+            "  t', l: 1 } ]",
+
+            "a: [ \"x y\", { k: \"z t\", l: 1 } ]"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "[ \"x\n"
+            "y\" ]",
+
+            "[ \"x y\" ]"
         ));
     } Z_TEST_END;
 

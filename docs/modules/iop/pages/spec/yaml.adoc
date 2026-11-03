@@ -70,7 +70,9 @@ compatibility rules] apply).
   *double-quoted* with escapes, *single-quoted* with no escape
   except `''` for a quote, or a *block scalar*: literal `\|` or folded
   `>`, with the chomping (`-`, `+`) and indentation indicators of
-  standard YAML. There are no multi-line plain scalars
+  standard YAML. Quoted strings can span several lines, folded as in
+  standard YAML: a line break gives a space, an empty line a line
+  break. There are no multi-line plain scalars
 | binary | `!bin "<Base64>"` — the tag is only valid on strings and
   the content must be valid Base64
 |===

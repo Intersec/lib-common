@@ -649,6 +649,11 @@ typedef struct yaml_parse_t {
     /* Number of collections that hold the data that the parser reads, in
      * the including files too. */
     int depth;
+    /* Column that the next lines of a quoted string in a flow collection
+     * must reach: one more than the column of the key or of the '-' of the
+     * collection, as for a quoted string out of a flow collection. 0 at the
+     * root. */
+    uint32_t flow_min_indent;
 } yaml_parse_t;
 
 /* }}} */
@@ -908,6 +913,20 @@ static int yaml_env_set_err_at(
     yaml_parse_pretty_print_err(span, LSTR_SB_V(&err), &env->err);
 
     return -1;
+}
+
+/* Set an error on the span from \p pos_start to the current position: for
+ * a construct that can span several lines, the error shows where it
+ * starts. */
+static int yaml_env_set_err_from(
+    yaml_parse_t *nonnull env, yaml_pos_t pos_start, yaml_error_t type,
+    const char *nonnull msg
+)
+{
+    yaml_span_t span;
+
+    yaml_span_init(&span, env, pos_start, yaml_env_get_pos(env));
+    return yaml_env_set_err_at(env, &span, type, msg);
 }
 
 static int yaml_env_set_err(
@@ -2261,12 +2280,13 @@ static bool yaml_key_is_valid(const lstr_t key)
 }
 
 static int yaml_parse_quoted_string(
-    yaml_parse_t *nonnull env, sb_t *nonnull buf,
+    yaml_parse_t *nonnull env, const uint32_t min_indent, sb_t *nonnull buf,
     qv_t(u8) *nullable var_bitmap, bool *nullable has_escaped_dollars,
     const char *nullable *nonnull change
 );
-static int
-yaml_parse_single_quoted_string(yaml_parse_t *nonnull env, sb_t *nonnull buf);
+static int yaml_parse_single_quoted_string(
+    yaml_parse_t *nonnull env, const uint32_t min_indent, sb_t *nonnull buf
+);
 
 /* Get the value of a quoted string, decoded in \p buf, from its opening
  * quote at \p start to the end of its closing quote at \p end.
@@ -2292,15 +2312,24 @@ t_yaml_env_parse_quoted_key(yaml_parse_t *nonnull env, lstr_t *nonnull key)
 {
     int quote = ps_peekc(env->ps);
     yaml_pos_t pos_start = yaml_env_get_pos(env);
+    pstream_t key_ps = env->ps;
     SB_1k(buf);
 
+    /* As in standard YAML, a quoted key ends on its line. Check it before
+     * reading the key, so that a missing closing quote does not take the
+     * next lines. */
+    if (ps_skip_yaml_quoted_string(&key_ps) < 0) {
+        return yaml_env_set_err(
+            env, YAML_ERR_BAD_KEY, "a quoted key must end on its line"
+        );
+    }
     if (quote == '"') {
         const char *change;
 
         /* a key takes no variables: "$(name)" is its text */
-        RETHROW(yaml_parse_quoted_string(env, &buf, NULL, NULL, &change));
+        RETHROW(yaml_parse_quoted_string(env, 0, &buf, NULL, NULL, &change));
     } else {
-        RETHROW(yaml_parse_single_quoted_string(env, &buf));
+        RETHROW(yaml_parse_single_quoted_string(env, 0, &buf));
     }
     *key = t_yaml_get_quoted_value(&buf, pos_start.s, env->ps.s);
 
@@ -2644,6 +2673,14 @@ static int t_yaml_env_parse_obj(
 /* }}} */
 /* {{{ Scalar */
 
+static void yaml_env_skip_newline(yaml_parse_t *nonnull env)
+{
+    assert(ps_startswith_yaml_line_break(env->ps));
+    IGNORE(ps_skip_yaml_line_break(&env->ps));
+    env->line_number++;
+    env->pos_newline = env->ps.s;
+}
+
 /* Add the fold of the line breaks between two lines of a multi-line
  * string: a space, or a line break for each empty line. */
 static void sb_add_line_fold(sb_t *nonnull buf, int nb_empty_lines)
@@ -2653,6 +2690,71 @@ static void sb_add_line_fold(sb_t *nonnull buf, int nb_empty_lines)
     } else {
         sb_addc(buf, ' ');
     }
+}
+
+/* Skip the line break at the current position, the blanks that start the
+ * next line, and the empty lines that follow.
+ *
+ * As in standard YAML, the next line must reach the column \p min_indent,
+ * so that a quote that is not closed cannot take the next keys.
+ *
+ * \return the number of empty lines.
+ */
+static int yaml_env_skip_line_breaks(
+    yaml_parse_t *nonnull env, const uint32_t min_indent
+)
+{
+    int nb_line_breaks = 0;
+    uint32_t indent;
+
+    do {
+        yaml_env_skip_newline(env);
+        nb_line_breaks++;
+        indent = ps_skip_yaml_indent(&env->ps);
+        ps_skip_yaml_blanks(&env->ps);
+    } while (ps_startswith_yaml_line_break(env->ps));
+    /* At the end of the stream, the caller reports the missing quote. */
+    if (indent < min_indent && !ps_done(&env->ps)) {
+        return yaml_env_set_err(
+            env, YAML_ERR_WRONG_INDENT,
+            "close the quoted string before this line, or indent the line"
+        );
+    }
+
+    /* The first line break ends the line, the next ones end empty lines. */
+    return nb_line_breaks - 1;
+}
+
+/* End a line of a multi-line quoted string.
+ *
+ * Add the chunk of the line that starts at `start`: its trailing blanks,
+ * and the '\r' of a "\r\n" line break, are not part of the string. Then
+ * fold the line breaks that follow, and move `start` to the next line.
+ *
+ * As in standard YAML, a single line break gives a space, and each empty
+ * line gives a line break. The leading blanks of the next line are not
+ * part of the string.
+ */
+static int yaml_env_end_quoted_line(
+    yaml_parse_t *nonnull env, const uint32_t min_indent, sb_t *nonnull buf,
+    pstream_t *nonnull start
+)
+{
+    pstream_t chunk = ps_initptr(start->s, env->ps.s);
+
+    IGNORE(ps_shrinkc(&chunk, '\r'));
+    while (!ps_done(&chunk) &&
+           (chunk.s_end[-1] == ' ' || chunk.s_end[-1] == '\t'))
+    {
+        chunk.s_end--;
+    }
+    sb_add_ps(buf, chunk);
+    sb_add_line_fold(
+        buf, RETHROW(yaml_env_skip_line_breaks(env, min_indent))
+    );
+    *start = env->ps;
+
+    return 0;
 }
 
 static pstream_t
@@ -2822,11 +2924,12 @@ yaml_escape_writes_dollar_paren(const sb_t *nonnull buf, pstream_t ps)
  * NULL. Set \p change to the message of a construct that older versions
  * read differently, or to NULL. */
 static int yaml_parse_quoted_string(
-    yaml_parse_t *nonnull env, sb_t *nonnull buf,
+    yaml_parse_t *nonnull env, const uint32_t min_indent, sb_t *nonnull buf,
     qv_t(u8) *nullable var_bitmap, bool *nullable has_escaped_dollars,
     const char *nullable *nonnull change
 )
 {
+    yaml_pos_t quote_pos = yaml_env_get_pos(env);
     pstream_t start;
     int var_pos = 0;
     /* whether an escape sequence, such as "\x24(", gave a "$(" */
@@ -2840,9 +2943,8 @@ static int yaml_parse_quoted_string(
     while (!ps_done(&env->ps)) {
         switch (ps_peekc(env->ps)) {
         case '\n':
-            return yaml_env_set_err(
-                env, YAML_ERR_BAD_STRING, "missing closing '\"'"
-            );
+            RETHROW(yaml_env_end_quoted_line(env, min_indent, buf, &start));
+            break;
 
         case '"':
             sb_add(buf, start.p, env->ps.s - start.s);
@@ -2901,14 +3003,18 @@ static int yaml_parse_quoted_string(
         }
     }
 
-    return yaml_env_set_err(env, YAML_ERR_BAD_STRING, "missing closing '\"'");
+    return yaml_env_set_err_from(
+        env, quote_pos, YAML_ERR_BAD_STRING, "missing closing '\"'"
+    );
 }
 
 /* Parse a single-quoted string: there is no escape sequence, except "''"
  * for a quote. */
-static int
-yaml_parse_single_quoted_string(yaml_parse_t *nonnull env, sb_t *nonnull buf)
+static int yaml_parse_single_quoted_string(
+    yaml_parse_t *nonnull env, const uint32_t min_indent, sb_t *nonnull buf
+)
 {
+    yaml_pos_t quote_pos = yaml_env_get_pos(env);
     pstream_t start;
 
     assert(ps_peekc(env->ps) == '\'');
@@ -2917,9 +3023,8 @@ yaml_parse_single_quoted_string(yaml_parse_t *nonnull env, sb_t *nonnull buf)
     while (!ps_done(&env->ps)) {
         switch (ps_peekc(env->ps)) {
         case '\n':
-            return yaml_env_set_err(
-                env, YAML_ERR_BAD_STRING, "missing closing \"'\""
-            );
+            RETHROW(yaml_env_end_quoted_line(env, min_indent, buf, &start));
+            break;
 
         case '\'':
             sb_add(buf, start.p, env->ps.s - start.s);
@@ -2939,33 +3044,42 @@ yaml_parse_single_quoted_string(yaml_parse_t *nonnull env, sb_t *nonnull buf)
         }
     }
 
-    return yaml_env_set_err(
-        env, YAML_ERR_BAD_STRING, "missing closing \"'\""
+    return yaml_env_set_err_from(
+        env, quote_pos, YAML_ERR_BAD_STRING, "missing closing \"'\""
     );
 }
 
-/* Parse a quoted string, '"' or '\'', as a string scalar.
+/* Parse a quoted string, '"' or '\'', as a string scalar. Its next lines
+ * must reach the column \p min_indent.
  *
  * \p var_bitmap and \p has_escaped_dollars are only filled for a
  * double-quoted string.
  */
 static int t_yaml_env_parse_quoted_string(
-    yaml_parse_t *env, yaml_data_t *out, qv_t(u8) *nonnull var_bitmap,
-    bool *nonnull has_escaped_dollars
+    yaml_parse_t *env, const uint32_t min_indent, yaml_data_t *out,
+    qv_t(u8) *nonnull var_bitmap, bool *nonnull has_escaped_dollars
 )
 {
     const char *start = env->ps.s;
+    uint32_t start_line_nb = env->line_number;
     const char *change = NULL;
     SB_1k(buf);
 
     if (ps_peekc(env->ps) == '"') {
         RETHROW(yaml_parse_quoted_string(
-            env, &buf, var_bitmap, has_escaped_dollars, &change
+            env, min_indent, &buf, var_bitmap, has_escaped_dollars, &change
         ));
     } else {
-        RETHROW(yaml_parse_single_quoted_string(env, &buf));
+        RETHROW(yaml_parse_single_quoted_string(env, min_indent, &buf));
         change = "single quotes delimit the string; before, they were part "
                  "of its value";
+    }
+    /* A ':' after the string makes it a key, which must end on its line.
+     * The key detection skips such a string. */
+    if (env->line_number != start_line_nb && ps_peekc(env->ps) == ':') {
+        return yaml_env_set_err(
+            env, YAML_ERR_BAD_KEY, "a quoted key must end on its line"
+        );
     }
 
     yaml_env_end_data(env, out);
@@ -3047,8 +3161,10 @@ static int yaml_parse_numeric_scalar(lstr_t line, yaml_scalar_t *out)
     return -1;
 }
 
-static int
-t_yaml_env_parse_scalar(yaml_parse_t *env, bool in_flow, yaml_data_t *out)
+static int t_yaml_env_parse_scalar(
+    yaml_parse_t *env, const uint32_t min_indent, bool in_flow,
+    yaml_data_t *out
+)
 {
     lstr_t line;
     pstream_t ps_line;
@@ -3061,7 +3177,7 @@ t_yaml_env_parse_scalar(yaml_parse_t *env, bool in_flow, yaml_data_t *out)
 
         t_qv_init(&var_bitmap, 0);
         RETHROW(t_yaml_env_parse_quoted_string(
-            env, out, &var_bitmap, &has_escaped_dollars
+            env, min_indent, out, &var_bitmap, &has_escaped_dollars
         ));
 
         t_yaml_env_pres_set_quoted(env);
@@ -3608,7 +3724,7 @@ static int t_yaml_env_parse_flow_data(
     case '*':
         return t_yaml_env_parse_alias(env, out);
     default:
-        return t_yaml_env_parse_scalar(env, true, out);
+        return t_yaml_env_parse_scalar(env, env->flow_min_indent, true, out);
     }
 }
 
@@ -4535,26 +4651,32 @@ static int t_yaml_env_parse_data(
         RETHROW(res);
     } else if (ps_peekc(env->ps) == '[') {
         unsigned flags = env->flags;
+        uint32_t flow_min_indent = env->flow_min_indent;
         int res;
 
         RETHROW(yaml_env_enter_collection(env));
         env->flags |= YAML_PARSE_FORBID_VARIABLES;
+        env->flow_min_indent = min_indent;
         res = t_yaml_env_parse_flow_seq(env, out);
         env->flags = flags;
         env->depth--;
+        env->flow_min_indent = flow_min_indent;
         RETHROW(res);
         if (out->seq->datas.len > 0) {
             t_yaml_env_pres_set_flow_mode(env);
         }
     } else if (ps_peekc(env->ps) == '{') {
         unsigned flags = env->flags;
+        uint32_t flow_min_indent = env->flow_min_indent;
         int res;
 
         RETHROW(yaml_env_enter_collection(env));
         env->flags |= YAML_PARSE_FORBID_VARIABLES;
+        env->flow_min_indent = min_indent;
         res = t_yaml_env_parse_flow_obj(env, out);
         env->flags = flags;
         env->depth--;
+        env->flow_min_indent = flow_min_indent;
         RETHROW(res);
         if (out->obj->fields.len > 0) {
             t_yaml_env_pres_set_flow_mode(env);
@@ -4568,7 +4690,7 @@ static int t_yaml_env_parse_data(
         env->depth--;
         RETHROW(res);
     } else {
-        RETHROW(t_yaml_env_parse_scalar(env, false, out));
+        RETHROW(t_yaml_env_parse_scalar(env, min_indent, false, out));
     }
 
     log_new_data(out);
