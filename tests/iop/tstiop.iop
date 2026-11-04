@@ -1062,6 +1062,8 @@ struct TTComplexStruct {
  * quoted. */
 enum YamlKeyword {
     NULL,
+    TRUE,
+    NAN,
 };
 
 struct YamlKeywordStruct {

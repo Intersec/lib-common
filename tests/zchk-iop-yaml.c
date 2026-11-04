@@ -513,6 +513,19 @@ Z_GROUP_EXPORT(iop_yaml) {
                 iop_env, &tstiop__yaml_keyword_struct__s, &kw, 0, true, true,
                 "k: \"NULL\""
             ));
+
+            /* The parser reads TRUE as a boolean and NAN as a double, but
+             * a field of an enum type takes their text. */
+            kw.k = YAML_KEYWORD_TRUE;
+            Z_HELPER_RUN(iop_yaml_test_pack(
+                iop_env, &tstiop__yaml_keyword_struct__s, &kw, 0, true, true,
+                "k: TRUE"
+            ));
+            kw.k = YAML_KEYWORD_NAN;
+            Z_HELPER_RUN(iop_yaml_test_pack(
+                iop_env, &tstiop__yaml_keyword_struct__s, &kw, 0, true, true,
+                "k: NAN"
+            ));
         }
         TST("TruE", "us: TruE", true);
         TST("FalSe", "us: FalSe", true);

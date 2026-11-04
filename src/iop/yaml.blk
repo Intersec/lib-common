@@ -156,6 +156,25 @@ t_set_string_from_text(const yaml_data_t *nonnull data, lstr_t *nonnull out)
     *out = t_lstr_dup(data->scalar.text);
 }
 
+/* Unpack an enum value named like a YAML keyword, such as TRUE or NAN:
+ * the packer writes the name unquoted, and the parser reads it as a
+ * boolean or a double, with the name as its text. */
+static yunpack_res_t yaml_text_to_iop_enum(
+    const yaml_data_t *nonnull data, const iop_field_t *nonnull fdesc,
+    void *nonnull out
+)
+{
+    bool found;
+    int i;
+
+    i = iop_enum_from_lstr_desc(fdesc->u1.en_desc, data->scalar.text, &found);
+    if (!found) {
+        return YUNPACK_TYPE_MISMATCH;
+    }
+    *(int32_t *)out = i;
+    return YUNPACK_OK;
+}
+
 static yunpack_res_t t_yaml_double_to_iop_field(
     const yaml_data_t *nonnull data, double d,
     const iop_field_t *nonnull fdesc, void *nonnull out
@@ -168,6 +187,8 @@ static yunpack_res_t t_yaml_double_to_iop_field(
     case IOP_T_STRING:
         t_set_string_from_text(data, out);
         return YUNPACK_OK;
+    case IOP_T_ENUM:
+        return yaml_text_to_iop_enum(data, fdesc, out);
     default:
         return YUNPACK_TYPE_MISMATCH;
     }
@@ -319,6 +340,8 @@ static int t_yaml_bool_to_iop_field(
     case IOP_T_STRING:
         t_set_string_from_text(data, out);
         return YUNPACK_OK;
+    case IOP_T_ENUM:
+        return yaml_text_to_iop_enum(data, fdesc, out);
     default:
         return YUNPACK_TYPE_MISMATCH;
     }
