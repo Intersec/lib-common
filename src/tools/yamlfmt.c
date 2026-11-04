@@ -663,7 +663,7 @@ static qh_t(lstr) *t_get_repacked_yaml_pres_subfiles(
 )
 {
     qv_t(lstr) yaml_subfiles;
-    qh_t(lstr) *res = t_qh_new(lstr, 16);
+    qh_t(lstr) *res;
 
     t_qv_init(&yaml_subfiles, 16);
     t_yaml_pres_get_flat_subfiles(pres, &yaml_subfiles);
@@ -988,7 +988,7 @@ static const char *description[] = {
     "The input can be provided in JSON, using the `-j` flag. Both a DSO ",
     "path and an IOP type name are required in that case.",
     "",
-    "When no output is specified, the input stream is reformated and ",
+    "When no output is specified, the input stream is reformatted and ",
     "written on stdout. In that case, included subfiles are not recreated.",
     "If an output file is specified (`-o`), the whole document will be ",
     "written, including subfiles. It is a good idea to thus always output ",
@@ -1117,7 +1117,7 @@ int main(int argc, char **argv)
     if (!opts_g.check_compat && opts_g.json_input &&
         (!opts_g.dso_path || !opts_g.type_name))
     {
-        fprintf(stderr, "both `-d` and `-t`` are required with JSON input\n");
+        fprintf(stderr, "both `-d` and `-t` are required with JSON input\n");
         return EXIT_FAILURE;
     }
 
