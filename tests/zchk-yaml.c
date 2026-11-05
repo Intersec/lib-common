@@ -5254,6 +5254,60 @@ Z_GROUP_EXPORT(yaml) {
             "a:\n"
             "  s: a-!foo"
         ));
+        /* the text of an empty tagged value does not take the comments
+         * that follow it */
+        Z_HELPER_RUN(
+            z_write_yaml_file("tag2_inc.yml", "s: a-$(v)\nt: $(w)\n")
+        );
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: !include:tag2_inc.yml\n"
+            "  variables:\n"
+            "    v: !foo # c\n"
+            "    # other\n"
+            "\n"
+            "    w: 2\n",
+
+            "a:\n"
+            "  s: a-!foo\n"
+            "  t: 2"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: !include:tag2_inc.yml\n"
+            "  variables:\n"
+            "    v: !foo &x # c\n"
+            "    # other\n"
+            "    w: 2\n",
+
+            "a:\n"
+            "  s: a-!foo\n"
+            "  t: 2"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: !include:tag2_inc.yml\n"
+            "  variables:\n"
+            "    v: &x !foo # c\n"
+            "    # other\n"
+            "    w: 2\n",
+
+            "a:\n"
+            "  s: a-!foo\n"
+            "  t: 2"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            &data, NULL, NULL, 0,
+            "a: !include:tag2_inc.yml\n"
+            "  variables:\n"
+            "    v: !foo 1 # c\n"
+            "    # other\n"
+            "    w: 2\n",
+
+            "a:\n"
+            "  s: a-!foo 1\n"
+            "  t: 2"
+        ));
     } Z_TEST_END;
 
     /* }}} */

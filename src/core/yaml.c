@@ -2097,12 +2097,21 @@ t_yaml_env_apply_tag(yaml_parse_t *nonnull env, yaml_data_t *nonnull data)
     }
     /* The text of a tagged scalar starts at its tag: a template that uses
      * it as the value of a variable keeps the tag, as older versions did.
-     * The span of an empty value can end on the next line. The IOP
-     * unpacker refuses a tag on a scalar of a field. */
+     * The IOP unpacker refuses a tag on a scalar of a field.
+     * The span of an empty value ends at the next data, after the comments
+     * and the empty lines that follow it: the text of an empty value is its
+     * tag alone.
+     * If an anchor comes before or after the tag, the parser applies the
+     * tag twice. A text that starts at the tag is already set. */
     if (data->type == YAML_DATA_SCALAR &&
-        data->scalar.type != YAML_SCALAR_STRING)
+        data->scalar.type != YAML_SCALAR_STRING &&
+        data->scalar.text.s != data->tag_span->start.s)
     {
-        data->scalar.text = lstr_rtrim(yaml_span_to_lstr(&data->span));
+        if (data->scalar.type == YAML_SCALAR_NULL && !data->scalar.text.len) {
+            data->scalar.text = yaml_span_to_lstr(data->tag_span);
+        } else {
+            data->scalar.text = lstr_rtrim(yaml_span_to_lstr(&data->span));
+        }
     }
 
     return 0;
