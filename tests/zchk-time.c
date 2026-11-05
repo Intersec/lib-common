@@ -38,6 +38,48 @@ z_create_tm(int year, int month, int day, int hour, int minute, int second)
     return t;
 }
 
+/* Add a delay to the local time of a timestamp. */
+static time_t z_time_add(
+    time_t ts, int years, int months, int days, int hours, int minutes,
+    int seconds
+)
+{
+    struct tm t;
+
+    localtime_r(&ts, &t);
+    t.tm_year += years;
+    t.tm_mon += months;
+    t.tm_mday += days;
+    t.tm_hour += hours;
+    t.tm_min += minutes;
+    t.tm_sec += seconds;
+    t.tm_isdst = -1;
+    return mktime(&t);
+}
+
+/* Parse a relative date, and check that it is the current time plus the
+ * delay. */
+static int z_check_relative_date(
+    const char *s, int years, int months, int days, int hours, int minutes,
+    int seconds
+)
+{
+    time_t before = lp_getsec();
+    time_t after;
+    time_t res;
+
+    Z_ASSERT_N(time_parse_iso8601s(s, &res));
+    after = lp_getsec();
+    Z_ASSERT_LE(
+        z_time_add(before, years, months, days, hours, minutes, seconds), res
+    );
+    Z_ASSERT_GE(
+        z_time_add(after, years, months, days, hours, minutes, seconds), res
+    );
+
+    Z_HELPER_END;
+}
+
 Z_GROUP_EXPORT(time) {
     Z_TEST(curminute) {
         /* date -d "03/06/2007 12:34:13" +"%s" -> 1173180853 */
@@ -266,23 +308,30 @@ Z_GROUP_EXPORT(time) {
         char buf[64];
 
         Z_ASSERT_EQ(
-            format_timestamp("%s", 1173180853, NULL, buf, sizeof(buf)), 10);
+            format_timestamp("%s", 1173180853, NULL, buf, sizeof(buf)), 10
+        );
         Z_ASSERT_STREQUAL(buf, "1173180853");
-        Z_ASSERT_EQ(format_timestamp("%Y-%m-%d %H:%M", 1173180853, NULL, buf,
-                                     sizeof(buf)),
-                    16);
+        Z_ASSERT_EQ(
+            format_timestamp(
+                "%Y-%m-%d %H:%M", 1173180853, NULL, buf, sizeof(buf)
+            ),
+            16
+        );
         Z_ASSERT_STREQUAL(buf, "2007-03-06 12:34");
         Z_ASSERT_EQ(
-            format_timestamp("%A %B", 1173180853, "C", buf, sizeof(buf)), 13);
+            format_timestamp("%A %B", 1173180853, "C", buf, sizeof(buf)), 13
+        );
         Z_ASSERT_STREQUAL(buf, "Tuesday March");
 
         /* An unknown locale, a buffer too small, a date that does not fit
          * in a struct tm. */
-        Z_ASSERT_NEG(format_timestamp("%A", 1173180853, "zz_ZZ.unknown", buf,
-                                      sizeof(buf)));
+        Z_ASSERT_NEG(format_timestamp(
+            "%A", 1173180853, "zz_ZZ.unknown", buf, sizeof(buf)
+        ));
         Z_ASSERT_NEG(format_timestamp("%Y-%m-%d", 1173180853, NULL, buf, 5));
         Z_ASSERT_NEG(
-            format_timestamp("%Y", INT64_MAX, "C", buf, sizeof(buf)));
+            format_timestamp("%Y", INT64_MAX, "C", buf, sizeof(buf))
+        );
     } Z_TEST_END;
 
     Z_TEST(format_timestamp_locale, "the locale is restored") {
@@ -490,6 +539,89 @@ Z_GROUP_EXPORT(time) {
         res = time_parse_iso8601_flags(&ps, &t, 0);
         p_delete(&date);
         Z_ASSERT_NEG(res);
+    } Z_TEST_END;
+
+    Z_TEST(iso8601_relative, "relative ISO-8601 dates") {
+        time_t t;
+
+#define T(s, ...) Z_HELPER_RUN(z_check_relative_date(s, __VA_ARGS__), s)
+
+        T("P", 0, 0, 0, 0, 0, 0);
+        T("P1Y", 1, 0, 0, 0, 0, 0);
+        T("P1Y2M", 1, 2, 0, 0, 0, 0);
+        T("P2M3D", 0, 2, 3, 0, 0, 0);
+        T("P3D", 0, 0, 3, 0, 0, 0);
+        T("P-1D", 0, 0, -1, 0, 0, 0);
+        T("P1Y2M3DT4H5M6S", 1, 2, 3, 4, 5, 6);
+        T("PT4H", 0, 0, 0, 4, 0, 0);
+        T("PT4H5M", 0, 0, 0, 4, 5, 0);
+        T("PT5M6S", 0, 0, 0, 0, 5, 6);
+        T("PT6S", 0, 0, 0, 0, 0, 6);
+#undef T
+
+        Z_ASSERT_NEG(time_parse_iso8601s("P1X", &t));
+        Z_ASSERT_NEG(time_parse_iso8601s("", &t));
+    } Z_TEST_END;
+
+    Z_TEST(iso8601_tz_names_and_errors,
+           "time zone names, and invalid dates and time zones") {
+        const char *errors[] = {
+            "1900-03-06T11:34:13Z",      "2101-03-06T11:34:13Z",
+            "2007-13-06T11:34:13Z",      "2007-03/06T11:34:13Z",
+            "2007-03-06X11:34:13Z",      "2007-03-06 11:34:13Z",
+            "2007-03-06T11X34:13Z",      "2007-03-06T11:34X13Z",
+            "2007-03-06T11:34:13 Z",     "2007-03-06T11:34:13+5",
+            "2007-03-06T11:34:13+050",   "2007-03-06T11:34:13 +05",
+            "2007-03-06T11:34:13+ab",    "2007-03-06T11:34:13+05x00",
+            "2007-03-06T11:34:13+05:ab", "2007-03-06T11:34:13+05:0x",
+            "2007-03-06T11:34:13+05x0",  "2007-03-06T11:34:13+0x",
+        };
+        time_t t;
+
+#define CHECK_DATE(str)                                                      \
+    do {                                                                     \
+        Z_ASSERT_N(time_parse_iso8601s(str, &t), str);                       \
+        Z_ASSERT_EQ(t, 1173180853, str);                                     \
+    } while (0)
+
+        /* The fraction of a second is ignored. */
+        CHECK_DATE("2007-03-06T11:34:13.123Z");
+
+        /* The time zone names and the military time zones. */
+        CHECK_DATE("2007-03-06T11:34:13UT");
+        CHECK_DATE("2007-03-06T07:34:13edt");
+        CHECK_DATE("2007-03-06T06:34:13EST");
+        CHECK_DATE("2007-03-06T06:34:13CDT");
+        CHECK_DATE("2007-03-06T05:34:13CST");
+        CHECK_DATE("2007-03-06T05:34:13MDT");
+        CHECK_DATE("2007-03-06T04:34:13MST");
+        CHECK_DATE("2007-03-06T04:34:13PDT");
+        CHECK_DATE("2007-03-06T03:34:13PST");
+        CHECK_DATE("2007-03-06T10:34:13A");
+        CHECK_DATE("2007-03-05T23:34:13M");
+        CHECK_DATE("2007-03-06T12:34:13N");
+        CHECK_DATE("2007-03-06T23:34:13Y");
+
+        /* The offset can have only hours. */
+        CHECK_DATE("2007-03-06T16:34:13+05");
+        CHECK_DATE("2007-03-06T06:34:13-05");
+#undef CHECK_DATE
+
+        carray_for_each_ptr(error, errors) {
+            Z_ASSERT_NEG(time_parse_iso8601s(*error, &t), "%s", *error);
+        }
+
+        /* The syslog format needs a space before the time zone. */
+        Z_ASSERT_N(time_parse_str("2007-03-06 11:34:13 Z", &t));
+        Z_ASSERT_EQ(t, 1173180853);
+        Z_ASSERT_NEG(time_parse_str("2007-03-06 11:34:13Z", &t));
+
+        /* RFC 822 and timestamps. */
+        Z_ASSERT_NEG(time_parse_str("6 Foo 2007 11:34:13", &t));
+        Z_ASSERT_NEG(time_parse_str("6 Mar 2007 11:34:13 XYZ", &t));
+        Z_ASSERT_NEG(time_parse_str("Tue, 6 Mar 2007", &t));
+        Z_ASSERT_NEG(time_parse_str("1173180853x", &t));
+        Z_ASSERT_NEG(time_parse_str("99999999999999999999", &t));
     } Z_TEST_END;
 
     Z_TEST(parse_tz) {
@@ -832,8 +964,9 @@ Z_GROUP_EXPORT(time) {
 
         /* date -d "03/06/2007 12:34:13" +"%s" -> 1173180853 */
         tv = (struct timeval){.tv_sec = 1173180853, .tv_usec = 42};
-        Z_ASSERT_STREQUAL(timeval_format(tv, false),
-                          "06/03/2007 12:34:13.000042");
+        Z_ASSERT_STREQUAL(
+            timeval_format(tv, false), "06/03/2007 12:34:13.000042"
+        );
     } Z_TEST_END;
 
     Z_TEST(timeval_mul_div) {
@@ -888,7 +1021,8 @@ Z_GROUP_EXPORT(time) {
         Z_ASSERT_EQ(pts.nb, 3U);
         Z_ASSERT(strstart(proctimer_report(&pt, NULL), "real ", NULL));
         Z_ASSERT(
-            strstart(proctimerstat_report(&pts, NULL), "3 samples\n", NULL));
+            strstart(proctimerstat_report(&pts, NULL), "3 samples\n", NULL)
+        );
 
         /* The times are in microseconds. */
         p_clear(&pt, 1);
@@ -897,19 +1031,25 @@ Z_GROUP_EXPORT(time) {
         pt.elapsed_sys = 250;
         pt.elapsed_proc = 2250;
         pt.elapsed_hard = 42;
-        Z_ASSERT_STREQUAL(proctimer_report(&pt, "%r %u %s %p %h 100%%"),
-                          "1.500 2.000 0.250 2.250 42 100%");
+        Z_ASSERT_STREQUAL(
+            proctimer_report(&pt, "%r %u %s %p %h 100%%"),
+            "1.500 2.000 0.250 2.250 42 100%"
+        );
 
         p_clear(&pts, 1);
         proctimerstat_addsample(&pts, &pt);
         pt.elapsed_real = 2500;
         proctimerstat_addsample(&pts, &pt);
-        Z_ASSERT_STREQUAL(proctimerstat_report(&pts, "%n: %r"),
-                          "2: min=1.500ms max=2.500ms mean=2.000ms");
-        Z_ASSERT_STREQUAL(proctimerstat_report(&pts, "%u|%s|%p|%%"),
-                          "min=2.000ms max=2.000ms mean=2.000ms|"
-                          "min=0.250ms max=0.250ms mean=0.250ms|"
-                          "min=2.250ms max=2.250ms mean=2.250ms|%");
+        Z_ASSERT_STREQUAL(
+            proctimerstat_report(&pts, "%n: %r"),
+            "2: min=1.500ms max=2.500ms mean=2.000ms"
+        );
+        Z_ASSERT_STREQUAL(
+            proctimerstat_report(&pts, "%u|%s|%p|%%"),
+            "min=2.000ms max=2.000ms mean=2.000ms|"
+            "min=0.250ms max=0.250ms mean=0.250ms|"
+            "min=2.250ms max=2.250ms mean=2.250ms|%"
+        );
     } Z_TEST_END;
 
     Z_TEST(lp_time) {
@@ -946,8 +1086,9 @@ Z_GROUP_EXPORT(time) {
         Z_ASSERT(lstr_endswith(logs->tab[0].msg, LSTR("sec")));
         Z_ASSERT_EQ(logs->tab[1].ctx.level, LOG_WARNING);
         Z_ASSERT(lstr_startswith(logs->tab[1].msg, LSTR("scope 3 done in ")));
-        Z_ASSERT(lstr_endswith(logs->tab[1].msg,
-                               LSTR(" (threshold = 0.001000sec)")));
+        Z_ASSERT(lstr_endswith(
+            logs->tab[1].msg, LSTR(" (threshold = 0.001000sec)")
+        ));
         logger_wipe(&logger);
     } Z_TEST_END;
 
