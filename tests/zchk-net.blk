@@ -17,6 +17,7 @@
 /***************************************************************************/
 
 #include <netdb.h>
+#include <lib-common/datetime.h>
 #include <lib-common/el.h>
 #include <lib-common/log.h>
 #include <lib-common/net.h>
@@ -855,6 +856,147 @@ static void z_sctp_tools_on_disconnect(sctp_conn_t *conn)
     (*(int *)conn->priv)++;
 }
 
+static struct {
+    sctp_conn_t *srv_conn;
+    int accepted;
+    int connected;
+    int connect_failed;
+    int connect_err;
+    int srv_disconnected;
+    int cli_disconnected;
+    int srv_msgs;
+    int srv_batches;
+    int cli_msgs;
+    sb_t srv_data;
+    sb_t cli_data;
+
+    /* Behavior of the callbacks. */
+    bool echo;
+    int on_connect_res;
+    int srv_on_data_res;
+    int srv_on_batch_res;
+} z_sctp_conn_g;
+#define _G z_sctp_conn_g
+
+static void z_sctp_conn_reset(void)
+{
+    /* The buffers are zeroed before the first reset. */
+    if (_G.srv_data.data) {
+        sb_wipe(&_G.srv_data);
+        sb_wipe(&_G.cli_data);
+    }
+    p_clear(&_G, 1);
+    sb_init(&_G.srv_data);
+    sb_init(&_G.cli_data);
+}
+
+static int z_sctp_on_accept(sctp_conn_t *conn)
+{
+    _G.srv_conn = conn;
+    _G.accepted++;
+    return 0;
+}
+
+static int
+z_sctp_srv_on_data(sctp_conn_t *conn, const sb_t *data, bool no_more_msgs)
+{
+    if (no_more_msgs) {
+        _G.srv_batches++;
+        return _G.srv_on_batch_res;
+    }
+    _G.srv_msgs++;
+    sb_addsb(&_G.srv_data, data);
+    if (_G.echo) {
+        sctp_send_msg(conn, LSTR_SB_V(data), 7);
+    }
+    return _G.srv_on_data_res;
+}
+
+static void z_sctp_srv_on_disconnect(sctp_conn_t *conn)
+{
+    _G.srv_disconnected++;
+    if (conn == _G.srv_conn) {
+        _G.srv_conn = NULL;
+    }
+}
+
+static int z_sctp_on_connect(sctp_conn_t *conn, bool success, int err)
+{
+    if (success) {
+        _G.connected++;
+    } else {
+        _G.connect_failed++;
+        _G.connect_err = err;
+    }
+    return _G.on_connect_res;
+}
+
+static int
+z_sctp_cli_on_data(sctp_conn_t *conn, const sb_t *data, bool no_more_msgs)
+{
+    if (!no_more_msgs) {
+        _G.cli_msgs++;
+        sb_addsb(&_G.cli_data, data);
+    }
+    return 0;
+}
+
+static void z_sctp_cli_on_disconnect(sctp_conn_t *conn)
+{
+    _G.cli_disconnected++;
+}
+
+/* Run the event loop until `cond` is true, for 5 seconds at most. */
+#define Z_SCTP_WAIT(cond)                                                    \
+    do {                                                                     \
+        uint64_t _deadline = lp_getmsec() + 5000;                            \
+                                                                             \
+        while (!(cond) && lp_getmsec() < _deadline) {                        \
+            el_loop_timeout(10);                                             \
+        }                                                                    \
+        Z_ASSERT(cond);                                                      \
+    } while (0)
+
+/* Get a port that no SCTP socket uses. */
+static int z_sctp_free_port(void)
+{
+    int port;
+    int fd = z_sctp_bind(SOCK_STREAM, &port);
+
+    RETHROW(fd);
+    close(fd);
+    return port;
+}
+
+static sctp_conn_t *z_sctp_listen(int port)
+{
+    lstr_t addr = LSTR_IMMED("127.0.0.1");
+    lstr__array_t addrs = IOP_TYPED_ARRAY(lstr, &addr, 1);
+
+    return sctp_listen(
+        &addrs, port, 1 << 16, LSTR("srv"), NULL, &z_sctp_on_accept,
+        &z_sctp_srv_on_data, &z_sctp_srv_on_disconnect
+    );
+}
+
+static sctp_conn_t *z_sctp_connect(lstr_t src, lstr_t dst, int port)
+{
+    t_scope;
+    qv_t(lstr) srcs;
+    qv_t(lstr) dsts;
+
+    t_qv_init(&srcs, 1);
+    t_qv_init(&dsts, 1);
+    if (src.s) {
+        qv_append(&srcs, src);
+    }
+    qv_append(&dsts, dst);
+    return sctp_connect(
+        srcs, dsts, port, 1 << 16, LSTR("cli"), NULL, &z_sctp_on_connect,
+        &z_sctp_cli_on_data, &z_sctp_cli_on_disconnect
+    );
+}
+
 Z_GROUP_EXPORT(sctp_tools) {
     Z_TEST(close_listener, "closing a listener calls on_disconnect_cb") {
         lstr_t addr = LSTR_IMMED("127.0.0.1");
@@ -876,6 +1018,195 @@ Z_GROUP_EXPORT(sctp_tools) {
         Z_ASSERT_NULL(listener);
         Z_ASSERT_EQ(nb_disconnects, 1);
     } Z_TEST_END;
+
+    Z_TEST(exchange, "exchange messages, then close") {
+        SB_1k(big);
+        sctp_conn_t *listener;
+        sctp_conn_t *cli;
+        int port;
+
+        Z_SCTP_REQUIRE();
+        z_sctp_conn_reset();
+        _G.echo = true;
+        port = z_sctp_free_port();
+        Z_ASSERT_N(port);
+
+        listener = z_sctp_listen(port);
+        Z_ASSERT_P(listener);
+        cli = z_sctp_connect(LSTR("127.0.0.1"), LSTR("127.0.0.1"), port);
+        Z_ASSERT_P(cli);
+        Z_SCTP_WAIT(_G.connected == 1 && _G.accepted == 1);
+        Z_ASSERT_P(_G.srv_conn);
+        Z_ASSERT_LSTREQUAL(_G.srv_conn->host, LSTR("127.0.0.1"));
+        Z_ASSERT_LSTREQUAL(_G.srv_conn->entity_id, LSTR("srv"));
+        Z_ASSERT_LSTREQUAL(cli->entity_id, LSTR("cli"));
+
+        /* A message larger than the receive chunk of the library. */
+        for (int i = 0; i < 4 * BUFSIZ; i++) {
+            sb_addc(&big, 'a' + i % 26);
+        }
+        sctp_send_msg(cli, LSTR("hello"), 1);
+        sctp_send_msg(cli, LSTR_SB_V(&big), 2);
+        Z_SCTP_WAIT(_G.cli_msgs == 2);
+        Z_ASSERT_EQ(_G.srv_msgs, 2);
+        Z_ASSERT_GE(_G.srv_batches, 1);
+        sb_prepends(&big, "hello");
+        Z_ASSERT_LSTREQUAL(LSTR_SB_V(&_G.srv_data), LSTR_SB_V(&big));
+        Z_ASSERT_LSTREQUAL(LSTR_SB_V(&_G.cli_data), LSTR_SB_V(&big));
+
+        /* The server sees the client go. */
+        sctp_conn_close(&cli);
+        Z_ASSERT_NULL(cli);
+        Z_ASSERT_EQ(_G.cli_disconnected, 1);
+        Z_SCTP_WAIT(_G.srv_disconnected == 1);
+        Z_ASSERT_NULL(_G.srv_conn);
+
+        sctp_conn_close(&listener);
+    } Z_TEST_END;
+
+    Z_TEST(close_with_queue, "close a client with a queued message") {
+        sctp_conn_t *listener;
+        sctp_conn_t *cli;
+        int port;
+
+        Z_SCTP_REQUIRE();
+        z_sctp_conn_reset();
+        port = z_sctp_free_port();
+        Z_ASSERT_N(port);
+
+        listener = z_sctp_listen(port);
+        Z_ASSERT_P(listener);
+        cli = z_sctp_connect(LSTR("127.0.0.1"), LSTR("127.0.0.1"), port);
+        Z_ASSERT_P(cli);
+        Z_SCTP_WAIT(_G.connected == 1 && _G.accepted == 1);
+
+        /* Close with a message that is still in the queue. */
+        sctp_send_msg(cli, LSTR("never sent"), 1);
+        sctp_conn_close(&cli);
+        Z_SCTP_WAIT(_G.srv_disconnected == 1);
+        sctp_conn_close(&listener);
+    } Z_TEST_END;
+
+    Z_TEST(connect_refused, "connect to a port with no listener") {
+        int port;
+
+        Z_SCTP_REQUIRE();
+        z_sctp_conn_reset();
+        port = z_sctp_free_port();
+        Z_ASSERT_N(port);
+
+        /* No source address, to cover this case: the client then uses
+         * every address of the host, but the refusal does not depend on
+         * them. */
+        Z_ASSERT_P(z_sctp_connect(LSTR_NULL_V, LSTR("127.0.0.1"), port));
+        Z_SCTP_WAIT(_G.connect_failed == 1);
+        Z_ASSERT_EQ(_G.connect_err, ECONNREFUSED);
+        Z_ASSERT_EQ(_G.connected, 0);
+        Z_ASSERT_EQ(_G.cli_disconnected, 1);
+    } Z_TEST_END;
+
+    Z_TEST(on_connect_error, "the connection callback fails") {
+        int srv;
+        int port;
+
+        Z_SCTP_REQUIRE();
+        z_sctp_conn_reset();
+        _G.on_connect_res = -1;
+
+        /* A raw listening socket: the kernel completes the association,
+         * and no sctp-tools server accepts it. */
+        srv = z_sctp_bind(SOCK_STREAM, &port);
+        Z_ASSERT_N(srv);
+        Z_ASSERT_N(listen(srv, 1));
+
+        Z_ASSERT_P(
+            z_sctp_connect(LSTR("127.0.0.1"), LSTR("127.0.0.1"), port)
+        );
+        Z_SCTP_WAIT(_G.cli_disconnected == 1);
+        Z_ASSERT_EQ(_G.connected, 1);
+
+        p_close(&srv);
+    } Z_TEST_END;
+
+    Z_TEST(on_data_error, "the data callback of the server fails") {
+        Z_SCTP_REQUIRE();
+
+        for (int i = 0; i < 2; i++) {
+            sctp_conn_t *listener;
+            sctp_conn_t *cli;
+            int port;
+
+            z_sctp_conn_reset();
+            /* Fail on the message, then at the end of the batch. */
+            if (i == 0) {
+                _G.srv_on_data_res = -1;
+            } else {
+                _G.srv_on_batch_res = -1;
+            }
+            port = z_sctp_free_port();
+            Z_ASSERT_N(port);
+
+            listener = z_sctp_listen(port);
+            Z_ASSERT_P(listener);
+            cli = z_sctp_connect(LSTR("127.0.0.1"), LSTR("127.0.0.1"), port);
+            Z_ASSERT_P(cli);
+            Z_SCTP_WAIT(_G.connected == 1 && _G.accepted == 1);
+
+            sctp_send_msg(cli, LSTR("hello"), 1);
+            Z_SCTP_WAIT(_G.srv_disconnected == 1);
+            Z_ASSERT_EQ(_G.srv_msgs, 1);
+            Z_ASSERT_EQ(_G.srv_batches, i);
+            Z_SCTP_WAIT(_G.cli_disconnected == 1);
+
+            sctp_conn_close(&listener);
+        }
+    } Z_TEST_END;
+
+    Z_TEST(errors, "invalid addresses and arguments") {
+        t_scope;
+        sctp_conn_t *listener;
+        sctp_conn_t *conn = NULL;
+        const qv_t(log_buffer) *logs;
+        int port;
+
+        Z_SCTP_REQUIRE();
+        z_sctp_conn_reset();
+        port = z_sctp_free_port();
+        Z_ASSERT_N(port);
+        listener = z_sctp_listen(port);
+        Z_ASSERT_P(listener);
+
+        log_start_buffering(false);
+
+        /* The port is in use. */
+        Z_ASSERT_NULL(z_sctp_listen(port));
+
+        /* The addresses are invalid, or bind() refuses the source address
+         * because the listener uses it. */
+        Z_ASSERT_NULL(
+            z_sctp_connect(LSTR("::bad::"), LSTR("127.0.0.1"), port)
+        );
+        Z_ASSERT_NULL(z_sctp_connect(
+            t_lstr_fmt("127.0.0.1:%d", port), LSTR("127.0.0.1"), port
+        ));
+        Z_ASSERT_NULL(z_sctp_connect(LSTR_NULL_V, LSTR("::bad::"), port));
+
+        sctp_conn_close(NULL);
+        sctp_conn_close(&conn);
+
+        logs = log_stop_buffering();
+        Z_ASSERT_P(logs);
+        Z_ASSERT_GE(logs->len, 6);
+
+        sctp_conn_close(&listener);
+        Z_ASSERT_EQ(_G.accepted, 0);
+    } Z_TEST_END;
+
+    z_sctp_conn_reset();
+    sb_wipe(&_G.srv_data);
+    sb_wipe(&_G.cli_data);
 } Z_GROUP_END;
+
+#undef _G
 
 /* }}} */
