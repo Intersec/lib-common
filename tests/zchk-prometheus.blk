@@ -18,6 +18,10 @@
 
 /* LCOV_EXCL_START */
 
+#include <lib-common/iop.h>
+#include <lib-common/datetime.h>
+#include <lib-common/el.h>
+#include <lib-common/net.h>
 #include <lib-common/thr.h>
 #include <lib-common/prometheus-client.h>
 #include <lib-common/z.h>
@@ -199,6 +203,133 @@ static int z_histogram_value_thread_safety(void)
     Z_ASSERT_EQ(histogram->bucket_counts[1], 2 * nb_loops);
     Z_ASSERT_EQ(histogram->bucket_counts[2], (2 + 1) * nb_loops);
     Z_ASSERT_EQ(histogram->bucket_counts[3], (2 + 1) * nb_loops);
+
+    MODULE_RELEASE(prometheus_client);
+
+    Z_HELPER_END;
+}
+
+/* }}} */
+
+/* {{{ http_server */
+
+/* Send \p query to the local port \p port, and run the event loop until
+ * the peer closes the connection. */
+static int z_prom_http_query(in_port_t port, lstr_t query, sb_t *answer)
+{
+    uint64_t end = lp_getmsec() + 5000;
+    sockunion_t su;
+    int fd;
+
+    Z_ASSERT_N(addr_resolve("test", LSTR("127.0.0.1:1"), &su));
+    sockunion_setport(&su, port);
+    fd = connectx(-1, &su, 1, SOCK_STREAM, IPPROTO_TCP, 0);
+    Z_ASSERT_N(fd);
+    Z_ASSERT_N(xwrite(fd, query.s, query.len));
+    Z_ASSERT_N(fd_set_features(fd, O_NONBLOCK));
+
+    for (;;) {
+        int res;
+
+        el_loop_timeout(10);
+        res = sb_read(answer, fd, 0);
+        if (res == 0) {
+            break;
+        }
+        Z_ASSERT(res > 0 || ERR_RW_RETRIABLE(errno), "read error: %m");
+        Z_ASSERT(lp_getmsec() < end, "the server did not answer");
+    }
+    close(fd);
+
+    Z_HELPER_END;
+}
+
+static int z_prom_http_server(void)
+{
+    core__httpd_cfg__t cfg;
+    lstr_t host;
+    in_port_t port;
+    int server_fd;
+    int fd;
+    lstr_t metrics = LSTR(
+        "\r\n\r\n"
+        "# HELP zchk_scraped A scraped gauge\n"
+        "# TYPE zchk_scraped gauge\n"
+        "zchk_scraped 0"
+    );
+    SB_1k(err);
+    SB_1k(answer);
+
+    MODULE_REQUIRE(prometheus_client);
+
+    iop_init(core__httpd_cfg, &cfg);
+    cfg.bind_addr = LSTR("127.0.0.1:0");
+    Z_ASSERT_N(prom_http_start_server(&cfg, &err), "%*pM", SB_FMT_ARG(&err));
+    prom_http_get_infos(&host, &port, &server_fd);
+    Z_ASSERT_LSTREQUAL(host, LSTR("127.0.0.1"));
+    Z_ASSERT_EQ(port, getsockport(server_fd, AF_INET));
+
+    /* Only one server runs at a time. */
+    Z_ASSERT_NEG(prom_http_start_server(&cfg, &err));
+    Z_ASSERT_STREQUAL(err.data, "server is already running");
+    Z_ASSERT_NEG(prom_http_start_server(&cfg, NULL));
+    prom_http_get_infos(NULL, NULL, &fd);
+    Z_ASSERT_EQ(fd, server_fd);
+
+    /* Scrape the metrics. */
+    prom_gauge_new("zchk_scraped", "A scraped gauge");
+    Z_HELPER_RUN(z_prom_http_query(
+        port,
+        LSTR(
+            "GET /metrics HTTP/1.1\r\n"
+            "Host: 127.0.0.1\r\n"
+            "Connection: close\r\n"
+            "\r\n"
+        ),
+        &answer
+    ));
+    Z_ASSERT(
+        lstr_startswith(LSTR_SB_V(&answer), LSTR("HTTP/1.1 200 OK\r\n"))
+    );
+    Z_ASSERT(lstr_endswith(LSTR_SB_V(&answer), metrics));
+
+    MODULE_RELEASE(prometheus_client);
+
+    Z_HELPER_END;
+}
+
+static int z_prom_http_server_errors(void)
+{
+    t_scope;
+    core__httpd_cfg__t cfg;
+    sockunion_t su;
+    int busy_fd;
+    SB_1k(err);
+
+    MODULE_REQUIRE(prometheus_client);
+    iop_init(core__httpd_cfg, &cfg);
+
+    cfg.bind_addr = LSTR("127.0.0.1:port");
+    Z_ASSERT_NEG(prom_http_start_server(&cfg, &err));
+    Z_ASSERT(err.len);
+
+    /* A port that another socket listens to. */
+    Z_ASSERT_N(addr_resolve("test", LSTR("127.0.0.1:1"), &su));
+    sockunion_setport(&su, 0);
+    busy_fd = listenx(-1, &su, 1, SOCK_STREAM, IPPROTO_TCP, 0);
+    Z_ASSERT_N(busy_fd);
+    cfg.bind_addr = t_lstr_fmt("127.0.0.1:%d", getsockport(busy_fd, AF_INET));
+    sb_reset(&err);
+    Z_ASSERT_NEG(prom_http_start_server(&cfg, &err));
+    Z_ASSERT(lstr_startswith(
+        LSTR_SB_V(&err), LSTR("cannot bind HTTP server on 127.0.0.1:")
+    ));
+    Z_ASSERT_NEG(prom_http_start_server(&cfg, NULL));
+    close(busy_fd);
+
+    /* The failures left no server behind. */
+    cfg.bind_addr = LSTR("127.0.0.1:0");
+    Z_ASSERT_N(prom_http_start_server(&cfg, &err), "%*pM", SB_FMT_ARG(&err));
 
     MODULE_RELEASE(prometheus_client);
 
@@ -558,6 +689,14 @@ Z_GROUP_EXPORT(prometheus_client) {
         lstr_wipe(&expected);
 
         MODULE_RELEASE(prometheus_client);
+    } Z_TEST_END;
+
+    Z_TEST(http_server, "serve the metrics over HTTP") {
+        Z_HELPER_RUN(z_prom_http_server());
+    } Z_TEST_END;
+
+    Z_TEST(http_server_errors, "fail to start the HTTP server") {
+        Z_HELPER_RUN(z_prom_http_server_errors());
     } Z_TEST_END;
 
     MODULE_RELEASE(thr);

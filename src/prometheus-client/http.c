@@ -74,8 +74,8 @@ int prom_http_start_server(const core__httpd_cfg__t *cfg, sb_t *nullable err)
     if (_G.httpd) {
         if (err) {
             sb_addf(err, "server is already running");
-            return -1;
         }
+        return -1;
     }
 
     /* Resolve address */
@@ -92,8 +92,8 @@ int prom_http_start_server(const core__httpd_cfg__t *cfg, sb_t *nullable err)
             sb_addf(
                 err, "cannot bind HTTP server on %*pM", LSTR_FMT_ARG(addr)
             );
-            return -1;
         }
+        return -1;
     }
 
     if (_G.listen_port == 0) {
