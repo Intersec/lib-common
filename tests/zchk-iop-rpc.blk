@@ -41,17 +41,6 @@ static struct {
     ichannel_t *ic_aux;
     ichannel_t *ic_spawned;
     int mode;
-
-    /* Raw peer */
-    ichannel_t *raw_ic;
-    int raw_fd;
-    sb_t raw_rbuf;
-    bool raw_disconnected;
-    lstr_t last_hdr_host;
-    ic_status_t echo_status;
-    int echo_res;
-    lstr_t echo_status_err;
-    lstr_t echo_err;
     ic_status__t status;
     core__log_level__t level;
     ctx_t ctx;
@@ -62,6 +51,23 @@ static struct {
     bool sub_query_called_synchronously;
     bool reply_status_is_abort;
     uint32_t last_user_version;
+
+    /* Raw peer */
+    ichannel_t *raw_ic;
+    int raw_fd;
+    sb_t raw_rbuf;
+    bool raw_disconnected;
+    lstr_t last_hdr_host;
+    ic_status__t echo_status;
+    int echo_res;
+    lstr_t echo_status_err;
+    lstr_t echo_err;
+
+    /* UNIX socket channels */
+    int fd_byte;
+    bool cb_fd_received;
+    const qm_t(ic_cbs) *spawn_impl;
+
 } z_iop_rpc_g;
 #define _G z_iop_rpc_g
 
@@ -224,6 +230,11 @@ static void IOP_RPC_IMPL(tstiop_rpc__rpc, test, echo)
     _G.echo_rpc_answered++;
 }
 
+/* Values of the argument of echo_or_throw that change its behavior: a
+ * negative value throws. */
+#define Z_ECHO_TAKE_FD 1  /* Read a byte from the received fd. */
+#define Z_ECHO_REPLY_FD 2 /* Reply with a fd. */
+
 static void IOP_RPC_IMPL(tstiop_rpc__rpc, test, echo_or_throw)
 {
     lstr_wipe(&_G.last_hdr_host);
@@ -237,11 +248,33 @@ static void IOP_RPC_IMPL(tstiop_rpc__rpc, test, echo_or_throw)
         );
         return;
     }
+    if (arg->i == Z_ECHO_TAKE_FD) {
+        int fd = ic_get_fd(ic);
+        char c = 0;
+
+        if (fd >= 0 && read(fd, &c, 1) == 1) {
+            _G.fd_byte = c;
+        }
+        p_close(&fd);
+    }
+    if (arg->i == Z_ECHO_REPLY_FD) {
+        ic_reply_fd(
+            ic, slot, open("/dev/null", O_RDONLY), tstiop_rpc__rpc, test,
+            echo_or_throw, .i = arg->i
+        );
+        return;
+    }
     ic_reply(ic, slot, tstiop_rpc__rpc, test, echo_or_throw, .i = arg->i);
 }
 
 static void IOP_RPC_CB(tstiop_rpc__rpc, test, echo_or_throw)
 {
+    int fd = ic_get_fd(ic);
+
+    if (fd >= 0) {
+        _G.cb_fd_received = true;
+        p_close(&fd);
+    }
     _G.echo_status = status;
     _G.echo_res = res ? res->i : INT32_MIN;
     lstr_wipe(&_G.echo_err);
@@ -280,7 +313,7 @@ static int z_ic_on_accept(el_t ev, int fd)
     _G.ic_spawned = ic_new();
     _G.ic_spawned->iop_env = _G.iop_env;
     _G.ic_spawned->on_event = &dummy_on_event;
-    _G.ic_spawned->impl = &ic_no_impl;
+    _G.ic_spawned->impl = _G.spawn_impl ?: &ic_no_impl;
     _G.ic_spawned->do_el_unref = true;
     _G.ic_spawned->no_autodel = true;
     _G.ic_spawned->auto_reconn = false;
@@ -746,6 +779,122 @@ static int z_raw_tcp_spawn(ichannel_t *ic)
     ic->on_event = &z_raw_on_event;
     ic->no_autodel = true;
     ic_spawn(ic, fd, NULL);
+
+    Z_HELPER_END;
+}
+
+/* }}} */
+/* {{{ UNIX socket channels */
+
+static int z_wait_echo(ic_status__t status)
+{
+    for (int i = 0; i < 200 && _G.echo_status == (ic_status__t)-1; i++) {
+        el_loop_timeout(10);
+    }
+    Z_ASSERT_EQ(_G.echo_status, status);
+
+    Z_HELPER_END;
+}
+
+static void z_echo_query(ichannel_t *ic, ic_msg_t *msg, int i)
+{
+    _G.echo_status = -1;
+    ic_query2(ic, msg, tstiop_rpc__rpc, test, echo_or_throw, .i = i);
+}
+
+/* Connect a client to a server on a UNIX socket. */
+static int
+z_unix_connect(ichannel_t *ic, el_t *server_ev, const qm_t(ic_cbs) *impl)
+{
+    sockunion_t su = {.sunix = {.sun_family = AF_UNIX}};
+
+    snprintf(
+        su.sunix.sun_path + 1, sizeof(su.sunix.sun_path) - 1,
+        "zchk-iop-rpc-%d", getpid()
+    );
+    _G.spawn_impl = impl;
+    *server_ev = ic_listento(&su, SOCK_SEQPACKET, 0, &z_ic_on_accept);
+    Z_ASSERT_P(*server_ev);
+
+    Z_HELPER_RUN(z_connect_ics_and_wait(ic, &su));
+    Z_ASSERT(ic_is_ready(ic));
+    Z_ASSERT(ic->is_unix);
+
+    Z_HELPER_END;
+}
+
+static void z_unix_disconnect(ichannel_t *ic, el_t *server_ev)
+{
+    ic_wipe(ic);
+    ic_delete(&_G.ic_spawned);
+    el_unregister(server_ev);
+    _G.spawn_impl = NULL;
+}
+
+/* Exchange queries on a UNIX socket channel. */
+static int z_unix_exchange(void)
+{
+    t_scope;
+    qm_t(ic_cbs) impl = QM_INIT(ic_cbs, impl);
+    lstr_t big = t_lstr_fmt("%*s", 200 << 10, "x");
+    ichannel_t ic;
+    el_t server_ev;
+    int pipe_fds[2];
+    struct pollfd pfd;
+
+    ic_register(&impl, tstiop_rpc__rpc, test, echo_or_throw);
+    ic_register(&impl, core__core, log, reset_logger_level);
+    Z_HELPER_RUN(z_unix_connect(&ic, &server_ev, &impl));
+
+    /* A query with a file descriptor. */
+    Z_ASSERT_N(pipe(pipe_fds));
+    Z_ASSERT_EQ(write(pipe_fds[1], "x", 1), 1);
+    p_close(&pipe_fds[1]);
+    _G.fd_byte = 0;
+    z_echo_query(&ic, ic_msg_new_fd(pipe_fds[0], 0), Z_ECHO_TAKE_FD);
+    Z_HELPER_RUN(z_wait_echo(IC_MSG_OK));
+    Z_ASSERT_EQ(_G.fd_byte, 'x');
+
+    /* A file descriptor that the server does not take: the server closes
+     * it, so the write end of the pipe has no reader left.
+     */
+    Z_ASSERT_N(pipe(pipe_fds));
+    z_echo_query(&ic, ic_msg_new_fd(pipe_fds[0], 0), 3);
+    Z_HELPER_RUN(z_wait_echo(IC_MSG_OK));
+    Z_ASSERT_EQ(_G.echo_res, 3);
+    pfd = (struct pollfd){.fd = pipe_fds[1], .events = POLLOUT};
+    Z_ASSERT_EQ(poll(&pfd, 1, 0), 1);
+    Z_ASSERT(pfd.revents & POLLERR);
+    p_close(&pipe_fds[1]);
+
+    /* A reply with a file descriptor. */
+    _G.cb_fd_received = false;
+    z_echo_query(&ic, ic_msg_new(0), Z_ECHO_REPLY_FD);
+    Z_HELPER_RUN(z_wait_echo(IC_MSG_OK));
+    Z_ASSERT(_G.cb_fd_received);
+
+    /* A query bigger than a packet. */
+    _G.sub_query_called = false;
+    ic_query2(
+        &ic, ic_msg_new(0), core__core, log, reset_logger_level,
+        .full_name = big
+    );
+    for (int i = 0; i < 200 && !_G.sub_query_called; i++) {
+        el_loop_timeout(10);
+    }
+    Z_ASSERT(_G.sub_query_called);
+
+    /* The client says bye and closes its end: the server closes too. */
+    ic_bye(&ic);
+    Z_ASSERT(ic.is_closing);
+    for (int i = 0; i < 200 && (ic.elh || _G.ic_spawned->is_connected); i++) {
+        el_loop_timeout(10);
+    }
+    Z_ASSERT_NULL(ic.elh);
+    Z_ASSERT(!_G.ic_spawned->is_connected);
+
+    z_unix_disconnect(&ic, &server_ev);
+    qm_wipe(ic_cbs, &impl);
 
     Z_HELPER_END;
 }
@@ -2083,6 +2232,10 @@ Z_GROUP_EXPORT(iop_rpc) {
         z_raw_tcp_wipe(&ic);
 
         ic_set_tls_disabled(tls_disabled);
+    } Z_TEST_END;
+
+    Z_TEST(ic_unix, "iop-rpc: UNIX socket channels") {
+        Z_HELPER_RUN(z_unix_exchange());
     } Z_TEST_END;
 
     MODULE_RELEASE(ic);
