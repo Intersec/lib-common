@@ -57,7 +57,7 @@ static const iop_enum_value_attrs_t tstdox__my_enum_a__e_desc_values_attrs[] = {
 };
 static const iop_help_t tstdox__my_enum_a__e_help = {
     .brief = LSTR_IMMED("comment for MyEnumA"),
-    .details = LSTR_IMMED("details for MyEnumA \134word not a recognized keyword"),
+    .details = LSTR_IMMED("details for MyEnumA \134word [a, b] not a recognized keyword"),
     .warning = LSTR_IMMED("warn for MyEnumA"),
 };
 static const iop_enum_attr_t tstdox__my_enum_a__e_attrs[] = {

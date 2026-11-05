@@ -4,7 +4,7 @@ package tstdox;
  *
  *  details for MyEnumA
  *
- *  \word not a recognized keyword
+ *  \word[a, b] not a recognized keyword
  *
  *  @warning warn for MyEnumA
  */

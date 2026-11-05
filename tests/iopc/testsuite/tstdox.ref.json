@@ -8,7 +8,7 @@
 			"type": "enum",
 			"help": {
 				"brief": "comment for MyEnumA",
-				"details": "details for MyEnumA \\word not a recognized keyword",
+				"details": "details for MyEnumA \\word [a, b] not a recognized keyword",
 				"warning": "warn for MyEnumA"
 			},
 			"values": {

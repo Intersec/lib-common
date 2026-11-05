@@ -1488,11 +1488,20 @@ static void dox_chunk_params_merge(dox_chunk_t *chunk)
     chunk->paragraph0_args_len = 0;
 }
 
+/* Write the keyword and its arguments back into the first paragraph,
+ * as "\keyword [arg1, arg2] text". Each merge prepends its text, so
+ * the arguments go first.
+ */
+static void dox_chunk_keyword_params_merge(dox_chunk_t *chunk)
+{
+    dox_chunk_params_merge(chunk);
+    dox_chunk_keyword_merge(chunk);
+}
+
 static void dox_chunk_merge(dox_chunk_t *eating, dox_chunk_t *eaten)
 {
     if (eaten->keyword.len > 0) {
-        dox_chunk_keyword_merge(eaten);
-        dox_chunk_params_merge(eaten);
+        dox_chunk_keyword_params_merge(eaten);
     } else {
         tab_for_each_entry(param, &eaten->params) {
             qv_append(&eating->params, param);
@@ -1802,8 +1811,7 @@ static int build_dox_(
         }
 
         if (type == -1) {
-            dox_chunk_params_merge(chunk);
-            dox_chunk_keyword_merge(chunk);
+            dox_chunk_keyword_params_merge(chunk);
         }
 
         if (iopc_dox_check_paragraphs(comments, &chunk->paragraphs) < 0) {
