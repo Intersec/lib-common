@@ -660,6 +660,96 @@ static int z_raw_send_query(uint32_t *slot)
     Z_HELPER_END;
 }
 
+static lstr_t t_z_version(uint16_t version, uint16_t flags)
+{
+    char *buf = t_new(char, 4);
+
+    put_unaligned_le16(buf, version);
+    put_unaligned_le16(buf + 2, flags);
+    return LSTR_INIT_V(buf, 4);
+}
+
+/* Listen on a free TCP port of the loopback, and set this address in su.
+ * Return the listening fd, or a negative value on error. */
+static int z_listen_loopback(sockunion_t *su)
+{
+    int lfd;
+
+    p_clear(su, 1);
+    su->sin.sin_family = AF_INET;
+    su->sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    lfd = RETHROW(listenx(-1, su, 1, SOCK_STREAM, IPPROTO_TCP, 0));
+    sockunion_setport(su, getsockport(lfd, AF_INET));
+    return lfd;
+}
+
+/* Connect an ichannel to a raw TCP peer, and read the version that the
+ * ichannel sends first. */
+static int z_raw_tcp_connect(ichannel_t *ic)
+{
+    t_scope;
+    sockunion_t su;
+    int lfd;
+    uint32_t slot;
+    int32_t cmd;
+
+    lfd = z_listen_loopback(&su);
+    Z_ASSERT_N(lfd);
+
+    _G.raw_disconnected = false;
+    ic_init(ic);
+    ic->iop_env = _G.iop_env;
+    ic->on_event = &z_raw_on_event;
+    ic->auto_reconn = false;
+    ic->su = su;
+    Z_ASSERT_N(ic_connect(ic));
+
+    _G.raw_fd = acceptx(lfd, O_NONBLOCK);
+    p_close(&lfd);
+    Z_ASSERT_N(_G.raw_fd);
+    sb_init(&_G.raw_rbuf);
+
+    Z_HELPER_RUN(t_z_raw_read(&slot, &cmd, NULL));
+    Z_ASSERT_EQ(cmd, Z_SC_CMD);
+    Z_ASSERT_EQ(slot, (uint32_t)Z_SC_VERSION);
+    Z_ASSERT(!ic->is_connected);
+
+    Z_HELPER_END;
+}
+
+static void z_raw_tcp_wipe(ichannel_t *ic)
+{
+    ic_wipe(ic);
+    p_close(&_G.raw_fd);
+    sb_wipe(&_G.raw_rbuf);
+}
+
+/* Spawn an ichannel on a TCP socket, with a raw peer. */
+static int z_raw_tcp_spawn(ichannel_t *ic)
+{
+    sockunion_t su;
+    int lfd;
+    int fd;
+
+    lfd = z_listen_loopback(&su);
+    Z_ASSERT_N(lfd);
+    _G.raw_fd = connectx(-1, &su, 1, SOCK_STREAM, IPPROTO_TCP, 0);
+    Z_ASSERT_N(_G.raw_fd);
+    fd = acceptx(lfd, O_NONBLOCK);
+    p_close(&lfd);
+    Z_ASSERT_N(fd);
+    sb_init(&_G.raw_rbuf);
+
+    _G.raw_disconnected = false;
+    ic_init(ic);
+    ic->iop_env = _G.iop_env;
+    ic->on_event = &z_raw_on_event;
+    ic->no_autodel = true;
+    ic_spawn(ic, fd, NULL);
+
+    Z_HELPER_END;
+}
+
 /* }}} */
 /* {{{ Block callback abort */
 
@@ -1861,6 +1951,138 @@ Z_GROUP_EXPORT(iop_rpc) {
         Z_HELPER_RUN(z_raw_write(99, Z_SC_CMD, data, 13));
         Z_ASSERT(_G.raw_disconnected);
         z_raw_peer_wipe();
+    } Z_TEST_END;
+
+    Z_TEST(ic_version_client, "iop-rpc: version of the server") {
+        t_scope;
+        ichannel_t ic;
+        const qv_t(log_buffer) *logs;
+        lstr_t nop = t_z_frame(Z_SC_NOP, Z_SC_CMD, LSTR_EMPTY_V);
+        lstr_t version;
+        bool tls_disabled = ic_set_tls_disabled(true);
+
+        /* The version comes in several parts. */
+        version = t_z_version(1, 0);
+        Z_HELPER_RUN(z_raw_tcp_connect(&ic));
+        Z_HELPER_RUN(z_raw_write(Z_SC_VERSION, Z_SC_CMD, version, 8));
+        Z_ASSERT(!ic.is_connected);
+        Z_ASSERT(!_G.raw_disconnected);
+        Z_HELPER_RUN(z_raw_write_data(LSTR_INIT_V("\x04\0\0\0", 4)));
+        Z_ASSERT(!ic.is_connected);
+        Z_HELPER_RUN(z_raw_write_data(LSTR_INIT_V(version.s, 2)));
+        Z_ASSERT(!ic.is_connected);
+        Z_HELPER_RUN(z_raw_write_data(LSTR_INIT_V(version.s + 2, 2)));
+        Z_ASSERT(ic.is_connected);
+        Z_ASSERT(!_G.raw_disconnected);
+        z_raw_tcp_wipe(&ic);
+
+        /* An old server sends no version. */
+        Z_HELPER_RUN(z_raw_tcp_connect(&ic));
+        Z_HELPER_RUN(z_raw_write_data(nop));
+        Z_ASSERT(ic.is_connected);
+        z_raw_tcp_wipe(&ic);
+
+        /* The server asks for TLS, but it is disabled. */
+        Z_HELPER_RUN(z_raw_tcp_connect(&ic));
+        log_start_buffering(false);
+        Z_HELPER_RUN(z_raw_write(
+            Z_SC_VERSION, Z_SC_CMD, t_z_version(1, IC_SC_VERSION_TLS), -1
+        ));
+        logs = log_stop_buffering();
+        Z_ASSERT(ic.is_connected);
+        Z_ASSERT_EQ(logs->len, 1);
+        Z_ASSERT(lstr_contains(logs->tab[0].msg, LSTR("disabled globally")));
+        z_raw_tcp_wipe(&ic);
+
+        /* Invalid versions. */
+        Z_HELPER_RUN(z_raw_tcp_connect(&ic));
+        Z_HELPER_RUN(
+            z_raw_write(Z_SC_VERSION, Z_SC_CMD, LSTR_INIT_V(version.s, 2), -1)
+        );
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_tcp_wipe(&ic);
+
+        Z_HELPER_RUN(z_raw_tcp_connect(&ic));
+        Z_HELPER_RUN(z_raw_write_hdr(Z_SC_VERSION, Z_SC_CMD, INT32_MAX));
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_tcp_wipe(&ic);
+
+        /* The server closes the connection. */
+        Z_HELPER_RUN(z_raw_tcp_connect(&ic));
+        p_close(&_G.raw_fd);
+        z_raw_process();
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_tcp_wipe(&ic);
+
+        /* With TLS, an old server is refused. */
+        ic_set_tls_disabled(false);
+        Z_HELPER_RUN(z_raw_tcp_connect(&ic));
+        log_start_buffering(false);
+        Z_HELPER_RUN(z_raw_write_data(nop));
+        logs = log_stop_buffering();
+        Z_ASSERT(_G.raw_disconnected);
+        Z_ASSERT_EQ(logs->len, 1);
+        Z_ASSERT(lstr_contains(logs->tab[0].msg, LSTR("too old")));
+        z_raw_tcp_wipe(&ic);
+
+        /* With TLS, the server must not send data before the handshake. */
+        Z_HELPER_RUN(z_raw_tcp_connect(&ic));
+        log_start_buffering(false);
+        Z_HELPER_RUN(z_raw_write_data(t_lstr_cat(
+            t_z_frame(
+                Z_SC_VERSION, Z_SC_CMD, t_z_version(1, IC_SC_VERSION_TLS)
+            ),
+            nop
+        )));
+        logs = log_stop_buffering();
+        Z_ASSERT(_G.raw_disconnected);
+        Z_ASSERT_EQ(logs->len, 1);
+        Z_ASSERT(lstr_contains(logs->tab[0].msg, LSTR("data received")));
+        z_raw_tcp_wipe(&ic);
+
+        /* With TLS, an invalid handshake. */
+        Z_HELPER_RUN(z_raw_tcp_connect(&ic));
+        Z_HELPER_RUN(z_raw_write(
+            Z_SC_VERSION, Z_SC_CMD, t_z_version(1, IC_SC_VERSION_TLS), -1
+        ));
+        Z_ASSERT(!_G.raw_disconnected);
+        log_start_buffering(false);
+        Z_HELPER_RUN(z_raw_write_data(nop));
+        log_stop_buffering();
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_tcp_wipe(&ic);
+
+        ic_set_tls_disabled(tls_disabled);
+    } Z_TEST_END;
+
+    Z_TEST(ic_version_server, "iop-rpc: version of the client") {
+        t_scope;
+        ichannel_t ic;
+        lstr_t nop = t_z_frame(Z_SC_NOP, Z_SC_CMD, LSTR_EMPTY_V);
+        bool tls_disabled = ic_set_tls_disabled(false);
+
+        /* With TLS, an old client is refused. */
+        Z_HELPER_RUN(z_raw_tcp_spawn(&ic));
+        log_start_buffering(false);
+        Z_HELPER_RUN(z_raw_write_data(nop));
+        log_stop_buffering();
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_tcp_wipe(&ic);
+
+        /* With TLS, an invalid handshake right after the version. */
+        Z_HELPER_RUN(z_raw_tcp_spawn(&ic));
+        log_start_buffering(false);
+        Z_HELPER_RUN(z_raw_write_data(t_lstr_cat(
+            t_z_frame(
+                Z_SC_VERSION, Z_SC_CMD, t_z_version(1, IC_SC_VERSION_TLS)
+            ),
+            nop
+        )));
+        log_stop_buffering();
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_tcp_wipe(&ic);
+
+        ic_set_tls_disabled(tls_disabled);
     } Z_TEST_END;
 
     MODULE_RELEASE(ic);
