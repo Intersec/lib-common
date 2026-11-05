@@ -10289,6 +10289,10 @@ Z_GROUP_EXPORT(iop) {
             basic_union, &basic_union, basic_struct,
             "was a union and is now a struct"
         );
+        T_KO_ALL(
+            basic_class, &basic_class, basic_struct,
+            "was a class and is now a struct"
+        );
 
         /* struct to abstract class is KO */
         T_KO_ALL(
@@ -10854,6 +10858,26 @@ Z_GROUP_EXPORT(iop) {
          * child. */
         T_OK(child_opt_a, NULL, child_opt_b, IOP_COMPAT_BIN);
 
+        /* The parents of a class change. */
+        Z_HELPER_RUN(iop_check_struct_backward_compat(
+            &tstiop__my_class2__s, &tstiop__my_class2_after__s,
+            IOP_COMPAT_JSON,
+            "class fullname changed (`tstiop.MyClass2` != "
+            "`tstiop.MyClass2After`)\n"
+            "cannot find class `tstiop.MyClass1` in the parents of "
+            "`tstiop.MyClass2After`",
+            NULL
+        ));
+        Z_HELPER_RUN(iop_check_struct_backward_compat(
+            &tstiop__my_class2_after__s, &tstiop__my_class2__s,
+            IOP_COMPAT_JSON,
+            "class fullname changed (`tstiop.MyClass2After` != "
+            "`tstiop.MyClass2`)\n"
+            "cannot find class `tstiop.MyClassEmpty` in the parents of "
+            "`tstiop.MyClass2`",
+            NULL
+        ));
+
 #undef T_OK
 #undef T_OK_ALL
 #undef T_KO
@@ -10901,6 +10925,66 @@ Z_GROUP_EXPORT(iop) {
         T_OK_ALL(tstiop_backward_compat, tstiop_backward_compat);
         T_OK_ALL(tstiop_backward_compat_iface, tstiop_backward_compat_iface);
         T_OK_ALL(tstiop_backward_compat_mod, tstiop_backward_compat_mod);
+
+        /* A context shared by the checks of several packages. */
+        {
+            const iop_pkg_t *pkg1 =
+                &tstiop_backward_compat_incompatible_struct_1__pkg;
+            const iop_pkg_t *pkg2 =
+                &tstiop_backward_compat_incompatible_struct_2__pkg;
+            iop_compat_ctx_t *ctx = iop_compat_ctx_new();
+            iop_env_t *iop_env1 = iop_env_new();
+            iop_env_t *iop_env2 = iop_env_new();
+            SB_1k(exp_err);
+
+            IOP_REGISTER_PACKAGES(iop_env1, pkg1);
+            IOP_REGISTER_PACKAGES(iop_env2, pkg2);
+
+            {
+                iop_env_ctx_scope(_G.iop_env, iop_env_ctx);
+                iop_env_ctx_scope(iop_env1, iop_env_ctx1);
+                iop_env_ctx_scope(iop_env2, iop_env_ctx2);
+
+                Z_ASSERT_N(
+                    iop_pkg_check_backward_compat_ctx(
+                        iop_env_ctx, &tstiop__pkg, iop_env_ctx, &tstiop__pkg,
+                        ctx, IOP_COMPAT_ALL, &err
+                    ),
+                    "%*pM", SB_FMT_ARG(&err)
+                );
+                Z_ASSERT_N(
+                    iop_pkg_check_backward_compat_ctx(
+                        iop_env_ctx, &tstiop_inheritance__pkg, iop_env_ctx,
+                        &tstiop_inheritance__pkg, ctx, IOP_COMPAT_ALL, &err
+                    ),
+                    "%*pM", SB_FMT_ARG(&err)
+                );
+
+                /* The context skips the couples of structures that it has
+                 * already checked, even the incompatible ones, so that it
+                 * reports each incompatibility once. */
+                Z_ASSERT_NEG(iop_pkg_check_backward_compat_ctx(
+                    iop_env_ctx1, pkg1, iop_env_ctx2, pkg2, ctx,
+                    IOP_COMPAT_ALL, &err
+                ));
+                Z_ASSERT_NEG(iop_pkg_check_backward_compat(
+                    iop_env_ctx1, pkg1, iop_env_ctx2, pkg2, IOP_COMPAT_ALL,
+                    &exp_err
+                ));
+                Z_ASSERT_LSTREQUAL(LSTR_SB_V(&err), LSTR_SB_V(&exp_err));
+                sb_reset(&err);
+                Z_ASSERT_N(
+                    iop_pkg_check_backward_compat_ctx(
+                        iop_env_ctx1, pkg1, iop_env_ctx2, pkg2, ctx,
+                        IOP_COMPAT_ALL, &err
+                    ),
+                    "%*pM", SB_FMT_ARG(&err)
+                );
+            }
+            iop_env_delete(&iop_env2);
+            iop_env_delete(&iop_env1);
+            iop_compat_ctx_delete(&ctx);
+        }
 
         /* Deleted structure. */
         T_KO_ALL(
