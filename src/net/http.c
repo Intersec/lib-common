@@ -1468,7 +1468,12 @@ static int httpd_parse_idle(httpd_t *w, pstream_t *ps)
             break;
 
         case HTTP_WKHDR_EXPECT:
-            q->expect100cont |= http_hdr_equals(qhdr->key, "100-continue");
+            /* RFC 7231 5.1.1: a server must ignore this expectation in an
+             * HTTP/1.0 request. The HTTP/2 bridge cannot send a 1xx
+             * response. */
+            q->expect100cont |= req.http_version == HTTP_1_1 &&
+                                !w->use_http2 &&
+                                http_hdr_equals(qhdr->val, "100-continue");
             break;
 
         case HTTP_WKHDR_CONNECTION:
@@ -10902,6 +10907,44 @@ Z_GROUP_EXPORT(httpd) {
             match, "ASCII case-insensitive token match must hold under a "
                    "Turkish locale"
         );
+    } Z_TEST_END;
+
+    Z_TEST(expect_100_continue, "honor the Expect: 100-continue header") {
+        lstr_t query = LSTR(
+            "GET /zchk HTTP/1.1\r\n"
+            "Host: 127.0.0.1\r\n"
+            "Expect: 100-continue\r\n"
+            "Content-Length: 5\r\n"
+            "\r\n"
+            "hello"
+        );
+        lstr_t query_1_0 = LSTR(
+            "GET /zchk HTTP/1.0\r\n"
+            "Expect: 100-continue\r\n"
+            "Content-Length: 5\r\n"
+            "\r\n"
+            "hello"
+        );
+
+        Z_HELPER_RUN(zhttpd_setup(&query, 0));
+        Z_ASSERT(lstr_startswith(
+            LSTR_SB_V(&zhttpd_g.read_buf),
+            LSTR("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n")
+        ));
+        Z_ASSERT(
+            lstr_endswith(LSTR_SB_V(&zhttpd_g.read_buf), LSTR("ZHTTPD OK"))
+        );
+
+        /* No interim response for an HTTP/1.0 client. */
+        Z_HELPER_RUN(zhttpd_setup(&query_1_0, 0));
+        Z_ASSERT(lstr_startswith(
+            LSTR_SB_V(&zhttpd_g.read_buf), LSTR("HTTP/1.0 200 OK\r\n")
+        ));
+        Z_ASSERT(
+            lstr_endswith(LSTR_SB_V(&zhttpd_g.read_buf), LSTR("ZHTTPD OK"))
+        );
+
+        zhttpd_cleanup();
     } Z_TEST_END;
 
     Z_TEST(static_dir_index_fds, "list a directory without leaking fds") {
