@@ -550,8 +550,9 @@ int aper_encode_number(
             /* Extension present */
             bb_be_add_bit(bb, true);
 
-            /* XXX Extension constraints are not PER-visible */
-            aper_write_number(bb, n, NULL);
+            /* Extension constraints are not PER-visible: the value is an
+             * unconstrained whole number. */
+            aper_write_2c_number(bb, n, is_signed);
 
             return 0;
         } else {

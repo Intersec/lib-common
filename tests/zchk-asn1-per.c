@@ -738,6 +738,13 @@ Z_GROUP_EXPORT(asn1_aper) {
              ".11111111.11111111.11111111"},
             {5, OPT(0), OPT(7), true, true, ".0101"},
             {8, OPT(0), OPT(7), true, true, ".10000000.00000001.00001000"},
+            /* An extended value is an unconstrained whole number, in two's
+             * complement. */
+            {200, OPT(0), OPT(7), true, true,
+             ".10000000.00000010.00000000.11001000"},
+            {200, OPT(0), OPT(7), false, true,
+             ".10000000.00000010.00000000.11001000"},
+            {-5, OPT(0), OPT(7), true, true, ".10000000.00000001.11111011"},
             {UINT64_MAX, OPT_NONE, OPT_NONE, false, false,
              ".00001001.00000000.11111111.11111111.11111111.11111111"
              ".11111111.11111111.11111111.11111111"},
