@@ -319,6 +319,58 @@ class IopcTest(z.TestCase):
         for lang in lang_combs:
             self.check_code_gen_lang(pkg_name, pkg_path, lang)
 
+    @staticmethod
+    def write_files(tmpdir: str, files: dict[str, str]) -> None:
+        for name, content in files.items():
+            path = os.path.join(tmpdir, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'w') as f:
+                f.write(content)
+
+    def run_iopc_src(self, src, errors=None, *, args=('-lc',), deps=None,
+                     cwd=None):
+        """
+        Run iopc on an inline source.
+
+        The source is written to `tst.iop` in `cwd`, or in a temporary
+        directory, with `deps` (file name to source) next to it. iopc runs in
+        this directory on the relative path `tst.iop`.
+
+        If `errors` is given, iopc must fail and print each of them. Else it
+        must succeed and print nothing on the error output.
+        """
+        if cwd is None:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                self.run_iopc_src(
+                    src, errors, args=args, deps=deps, cwd=tmpdir
+                )
+            return
+
+        self.write_files(cwd, {'tst.iop': src, **(deps or {})})
+        res = subprocess.run(
+            [os.path.realpath(IOPC)] + list(args) + ['tst.iop'],
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+            check=False,
+        )
+
+        if errors is None:
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stderr, '')
+            return
+
+        self.assertEqual(res.returncode, 255, res.stderr)
+        for error in [errors] if isinstance(errors, str) else errors:
+            self.assertIn(error, res.stderr)
+
+    def run_iopc_json(self, src: str) -> Any:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.run_iopc_src(src, args=('-ljson',), cwd=tmpdir)
+            with open(os.path.join(tmpdir, 'tst.iop.json'), 'r') as f:
+                return json.load(f)
+
     # }}}
 
     # {{{ "Circular" tests
@@ -1543,6 +1595,609 @@ class IopcTest(z.TestCase):
             )
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertTrue(os.path.exists(os.path.join(tmpdir, 'tst.iop.h')))
+
+    # }}}
+    # {{{ Lexer errors
+
+    def test_lexer_errors(self) -> None:
+        cases = (
+            ('struct A { double a = 1.0e999; };', 'double overflow'),
+            ('struct A { int a = 07z; };', 'invalid integer extension'),
+            ('/** unterminated', 'unterminated doxygen comment'),
+            ('/** \\param[in', 'unterminated doxygen param at EOF'),
+            ('struct A { int a; };\n$', 'unexpected char `$`'),
+        )
+        for src, error in cases:
+            self.run_iopc_src('package tst;\n' + src, error)
+
+    def test_lexer_dox_param_syntax(self) -> None:
+        # A malformed direction list is a warning: the direction is then
+        # missing
+        cases = (
+            '/** \\param[in;] a foo */',
+            '/** \\param[in,,out] a foo */',
+            '/// \\param[in;] a foo\n',
+        )
+        for comment in cases:
+            self.run_iopc_src(
+                'package tst;\n'
+                'interface I {\n'
+                f'    {comment}\n'
+                '    f in (int a) out void;\n'
+                '};\n',
+                [
+                    'warning: doxygen param syntax error',
+                    'error: doxygen param direction not specified',
+                ],
+            )
+
+    # }}}
+    # {{{ Parser errors
+
+    def test_parser_unexpected_tokens(self) -> None:
+        cases = (
+            ('', 'unexpected end of file'),
+            ('<<', 'got `<<` instead'),
+            ('>>', 'got `>>` instead'),
+            ('**', 'got `**` instead'),
+            ('1.5', 'got double instead'),
+            ('true', 'got boolean instead'),
+            ('/** a */', 'got doxygen comment instead'),
+            ('@foo', 'got attribute instead'),
+        )
+        for tok, error in cases:
+            self.run_iopc_src(f'package tst {tok}', error)
+
+        self.run_iopc_src('package tst;\n@(', 'unexpected end of file')
+        self.run_iopc_src('package tst;\nenum E {', 'unexpected end of file')
+
+    def test_parser_package_errors(self) -> None:
+        cases = (
+            (
+                'package Tst;',
+                "first character must be lowercase (got `Tst')",
+            ),
+            ('package tst.;', 'identifier expected, but got `;` instead'),
+            ('package tst.Foo;', '`;` expected, but got `.` instead'),
+            ('package other;', 'incorrect package name'),
+        )
+        for src, error in cases:
+            self.run_iopc_src(src, error)
+
+        # The file at the path of the package is not the compiled file
+        self.run_iopc_src(
+            'package a.tst;\n',
+            'incorrect package name',
+            deps={'a/tst.iop': 'package a.tst;\n'},
+        )
+
+    def test_parser_toplevel_errors(self) -> None:
+        iface = 'interface I { f in void out void; };\n'
+
+        cases = (
+            ('@foo\nstruct A { int a; };', 'incorrect attribute name'),
+            ('struct A { int a; };\n42', 'expected identifier'),
+            ('foo A { };', 'unexpected keyword `foo`'),
+            (
+                'abstract abstract class A : 1 { int a; };',
+                'repetition of `abstract` keyword',
+            ),
+            (
+                'local local class A : 1 { int a; };',
+                'repetition of `local` keyword',
+            ),
+            ('local struct A { int a; };', 'only classes can be local'),
+            (
+                'struct A { int a; };\nenum A { B, };',
+                'something named `A` already exists',
+            ),
+            (
+                'struct A { int a; };\ntypedef int A;',
+                'something named `A` already exists',
+            ),
+            (
+                iface + 'interface I { g in void out void; };',
+                'interface named `I` already exists',
+            ),
+            (iface + 'module I { };', 'something named `I` already exists'),
+            (
+                iface + 'snmpIface I : 2 : Intersec { };',
+                'snmpIface named `I` already exists',
+            ),
+            ('typedef int foo;', 'first character must be uppercase'),
+            ('typedef int My_Int;', "identifier 'My_Int' contains a _"),
+        )
+        for src, error in cases:
+            self.run_iopc_src('package tst;\n' + src, error)
+
+    def test_parser_field_errors(self) -> None:
+        cases = (
+            ('1 int a;', '`:` expected, but got identifier instead'),
+            ('0: int a;', 'tag is too small (must be >= 1, got 0)'),
+            ('1: int a; 1: int b;', 'tag 1 is used twice'),
+            ('int a; int a;', 'field name `a` is already in use'),
+            ('int Abc;', 'first character must be lowercased (got Abc)'),
+            ('int auto;', 'auto is a reserved keyword'),
+            ('int class;', 'class is a keyword in some languages'),
+            ('int a int b;', '`;` expected, but got identifier instead'),
+            ('as a;', 'unable to find file `as.iop` in the include path'),
+            (
+                'int? a = 1;',
+                'default values for non required fields makes no sense',
+            ),
+        )
+        for fields, error in cases:
+            self.run_iopc_src(
+                f'package tst;\nstruct A {{ {fields} }};', error
+            )
+
+        self.run_iopc_src(
+            'package tst;\nunion U { int a = 1; };',
+            'default values are forbidden in union types',
+        )
+
+    def test_parser_enum_errors(self) -> None:
+        self.run_iopc_src(
+            'package tst;\nenum E { Ab, };',
+            'this token should be all uppercase',
+        )
+        # The default name E_X and the prefixed name P_X of X are both
+        # duplicated
+        self.run_iopc_src(
+            'package tst;\n@prefix(P)\nenum E { X, X, };',
+            'enum field name `X` is used twice',
+        )
+        # A prefix equal to the default one is ignored
+        self.run_iopc_src(
+            'package tst;\n@prefix(MY_ENUM)\nenum MyEnum { A, B, };\n'
+            'struct S { MyEnum e = MY_ENUM_B; };'
+        )
+
+    def test_parser_constant_errors(self) -> None:
+        cases = (
+            ('1 2', "error when feeding the constant folder with `2'"),
+            ('1 -2', "error when feeding the constant folder with `-2'"),
+            ('* 2', "error when feeding the constant folder with `*'"),
+            ('1 )', "error when feeding the constant folder with `)'"),
+            ('<< 2', "error when feeding the constant folder with `<<'"),
+            ('>> 2', "error when feeding the constant folder with `>>'"),
+            ('** 2', "error when feeding the constant folder with `**'"),
+            ('(1', 'invalid arithmetic expression'),
+            ('1 + FOO', "unknown enumeration value `FOO'"),
+            # E_X is the default name of X, without the @prefix(P) attribute
+            ('1 E_X', "error when feeding the constant folder with `0'"),
+            ('1 P_X', "error when feeding the constant folder with `0'"),
+        )
+        for defval, error in cases:
+            self.run_iopc_src(
+                'package tst;\n'
+                '@prefix(P)\n'
+                'enum E { X, };\n'
+                f'struct A {{ int a = {defval}; }};',
+                error,
+            )
+
+        iop_json = self.run_iopc_json(
+            'package tst;\nstruct A { int a = 8 >> 2; };'
+        )
+        self.assertEqual(iop_json['objects'][0]['fields']['a']['default'], 2)
+
+    def test_parser_struct_errors(self) -> None:
+        cases = (
+            (
+                'snmpObj A : 1 { int a; };',
+                'snmpObj `A` needs a snmpObj parent',
+            ),
+            ('snmpObj A { int a; };', 'snmpObj `A` needs a snmpObj parent'),
+            (
+                'snmpIface I : 2 : Intersec, Intersec { };',
+                'multiple inheritance is not supported',
+            ),
+            ('snmpIface I { };', 'snmpIface `I` needs a snmpObj parent'),
+        )
+        for src, error in cases:
+            self.run_iopc_src('package tst;\n' + src, error)
+
+    def test_parser_rpc_errors(self) -> None:
+        cases = (
+            (
+                'f in void out null throw void;',
+                'async functions cannot throw',
+            ),
+            (
+                'f in int out void;',
+                'a structure (or a union) type was expected here (got int)',
+            ),
+            (
+                '@ctype(foo__t) f in void out void;',
+                'attribute ctype does not apply to rpc',
+            ),
+            ('1 f in void out void;', '`:` expected'),
+            ('0: f in void out void;', 'tag is too small'),
+            ('f in void out void }', '`;` expected, but got `}` instead'),
+            (
+                '1: f in void out void; 1: g in void out void;',
+                'tag 1 is used twice',
+            ),
+            (
+                'f in void out void; f in void out void;',
+                'a function `f` already exists',
+            ),
+        )
+        for rpcs, error in cases:
+            self.run_iopc_src(
+                f'package tst;\ninterface I {{ {rpcs} }};', error
+            )
+
+        cases = (
+            ('interface i { };', 'first character must be uppercase'),
+            ('interface I ;', '`{` expected, but got `;` instead'),
+            (
+                'interface I { f in void out void; }',
+                'unexpected end of file',
+            ),
+        )
+        for src, error in cases:
+            self.run_iopc_src('package tst;\n' + src, error)
+
+    def test_parser_snmp_rpc_errors(self) -> None:
+        obj = 'snmpObj O : 1 : Intersec { /** D. */ int a; };\n'
+
+        cases = (
+            ('f in void;', 'void is not supported by snmpIface RPCs'),
+            ('f in null;', 'null is not supported by snmpIface RPCs'),
+            ('f in O;', 'snmpIface RPC argument must be anonymous'),
+        )
+        for rpc, error in cases:
+            self.run_iopc_src(
+                'package tst;\n'
+                f'{obj}snmpIface I : 2 : O {{ /** D. */ {rpc} }};',
+                error,
+            )
+
+        cases = (
+            ('tst..O', 'invalid snmpParamsFrom `tst..O`'),
+            ('unknown.O', 'unable to find file `unknown.iop`'),
+        )
+        for params_from, error in cases:
+            self.run_iopc_src(
+                f'package tst;\n{obj}@snmpParamsFrom({params_from})\n'
+                'snmpIface I : 2 : O { /** D. */ f in (a); };',
+                error,
+            )
+
+    def test_parser_module_errors(self) -> None:
+        iface = 'interface I { f in void out void; };\n'
+
+        cases = (
+            ('module M { 0: I a; };', 'tag is too small'),
+            (
+                'module M { I my_iface; };',
+                "identifier 'my_iface' contains a _",
+            ),
+            ('module M { I a; I a; };', 'field name `a` is already in use'),
+            ('module M { 1: I a; 1: I b; };', 'tag 1 is used twice'),
+            ('module m { };', 'first character must be uppercase'),
+            ('module M : 1 { };', 'identifier expected, but got integer'),
+            ('module M ;', '`{` expected, but got `;` instead'),
+            ('module M { I a };', '`;` expected, but got `}` instead'),
+            ('module M { I a; }', 'unexpected end of file'),
+        )
+        for src, error in cases:
+            self.run_iopc_src('package tst;\n' + iface + src, error)
+
+        # A module can inherit without a body
+        self.run_iopc_src(
+            'package tst;\n' + iface + 'module N { I a; };\nmodule M : N;'
+        )
+
+    def test_parser_attr_errors(self) -> None:
+        cases = (
+            ('@min(foo=1)', 'int', 'incorrect argument name'),
+            ('@length(value=1, value=2)', 'string', 'duplicated argument'),
+            ('@length(1, 2)', 'string', 'too many arguments'),
+            (
+                '@minOccurs(0)',
+                'int[]',
+                'zero value invalid for attribute minOccurs',
+            ),
+            ('@min', 'int', 'attribute arguments missing'),
+            ('@nonEmpty()', 'string', 'attribute should not have arguments'),
+            (
+                '@length(1) @length(2)',
+                'string',
+                'attribute length must be unique',
+            ),
+            (
+                '@minOccurs(1)',
+                'int?',
+                'attribute minOccurs does not apply to optional fields',
+            ),
+            ('@minLength(1)', 'bool', 'does not apply to boolean'),
+            ('@minLength(1)', 'double', 'does not apply to double'),
+            ('@min(1)', 'string', 'does not apply to string'),
+            ('@min(1)', 'bytes', 'does not apply to data'),
+            ('@min(1)', 'xml', 'does not apply to xml'),
+        )
+        for attr, field, error in cases:
+            self.run_iopc_src(
+                f'package tst;\nstruct A {{ {attr} {field} a; }};', error
+            )
+
+        obj = 'snmpObj O : 1 : Intersec { /** D. */ int a; };\n'
+        cases = (
+            (
+                '@min(1)\nstruct A { int a; };',
+                'does not apply to declarations',
+            ),
+            (
+                '@prefix(A)\nclass C : 1 { int a; };',
+                'does not apply to class',
+            ),
+            (
+                (
+                    'interface I { f in void out void; };\n'
+                    '@ctype(a__t)\nmodule M { I a; };'
+                ),
+                'does not apply to module',
+            ),
+            (
+                '@ctype(a__t)\n' + obj,
+                'attribute ctype does not apply to snmpObj',
+            ),
+            (
+                obj + '/** D. */\n@ctype(a__t)\n'
+                'snmpTbl T : 2 : O { /** D. */ @snmpIndex int a; };',
+                'attribute ctype does not apply to snmpTbl',
+            ),
+            (
+                obj + '@snmpParamsFrom(O)\n@(ns:key)\n'
+                'snmpIface I : 2 : O { /** D. */ f in (a); };',
+                'attribute generic does not apply to snmpIface',
+            ),
+        )
+        for src, error in cases:
+            self.run_iopc_src('package tst;\n' + src, error)
+
+    def test_parser_generic_attr_json(self) -> None:
+        iop_json = self.run_iopc_json(
+            'package tst;\n'
+            '@(ns:key, a: -1, b: true, c: null, d: { e: false })\n'
+            'struct A { int a; };'
+        )
+        gen_attrs = iop_json['objects'][0]['genAttrs']
+
+        self.assertEqual(
+            gen_attrs['ns:key'],
+            {
+                'type': 'object',
+                'value': {'a': -1, 'b': True, 'c': None, 'd': {'e': False}},
+            },
+        )
+
+    def test_parser_dox_errors(self) -> None:
+        cases = (
+            ('\\param a foo', 'doxygen param direction not specified'),
+            (
+                '\\param[in,out] a foo',
+                'more than one doxygen param direction',
+            ),
+            ('\\param[foo] a foo', 'unsupported doxygen param direction'),
+            ('\\param[in] a,a foo', 'doxygen duplicated `in` argument `a`'),
+        )
+        for comment, error in cases:
+            self.run_iopc_src(
+                'package tst;\n'
+                'interface I {\n'
+                f'    /** {comment} */\n'
+                '    f in (int a) out void;\n'
+                '};\n',
+                error,
+            )
+
+        self.run_iopc_src(
+            'package tst;\n/** \\param[in] a foo */\nstruct A { int a; };',
+            'unrelated doxygen keyword: `param`',
+        )
+
+    def test_parser_dox(self) -> None:
+        iop_json = self.run_iopc_json(
+            'package tst;\n'
+            '/**\n'
+            ' *\n'
+            ' * Details.\n'
+            ' */\n'
+            'struct A { int a; };\n'
+            '/** First comment. */\n'
+            '/** Second\n'
+            ' *\n'
+            ' * Third. */\n'
+            'struct B { int a; };\n'
+            'interface I {\n'
+            '    /** \\param[in] a */\n'
+            '    f in (int a) out void;\n'
+            '};\n'
+        )
+        objects = iop_json['objects']
+
+        # The empty first paragraph is not a brief
+        self.assertEqual(objects[0]['help'], {'details': 'Details.'})
+        # Consecutive comments are merged
+        self.assertEqual(
+            objects[1]['help'],
+            {'brief': 'First comment', 'details': 'Second\nThird.'},
+        )
+        # A \param with no text gives no help to the argument
+        self.assertNotIn('help', objects[2]['fields']['a'])
+
+    # }}}
+    # {{{ Typer errors
+
+    def test_typer_defval_errors(self) -> None:
+        cases = (
+            ('byte a = 200;', 'invalid default value on byte field: 200'),
+            (
+                '@max(10) uint a = 20;',
+                'violation of @max constraint: 20 > 10',
+            ),
+            ('@min(10) uint a = 5;', 'violation of @min constraint: 5 < 10'),
+            (
+                '@max(1.5) double a = 2.5;',
+                'violation of @max constraint: 2.500000 > 1.500000',
+            ),
+            (
+                '@min(1.5) double a = 0.5;',
+                'violation of @min constraint: 0.500000 < 1.500000',
+            ),
+            (
+                '@minLength(5) string a = "ab";',
+                'violation of @minLength constraint: 2 < 5',
+            ),
+            (
+                '@nonEmpty string a = "";',
+                'violation of @nonEmpty constraint',
+            ),
+            (
+                'B b = 1;',
+                "default values aren't allowed for unions or structures",
+            ),
+        )
+        for field, error in cases:
+            self.run_iopc_src(
+                'package tst;\n'
+                'struct B { int a; };\n'
+                f'struct A {{ {field} }};',
+                error,
+            )
+
+    def test_typer_other_pkg_errors(self) -> None:
+        other = {
+            'other.iop': (
+                'package other;\n'
+                'interface J { f in void out void; };\n'
+                'module N { J j; };\n'
+            )
+        }
+
+        cases = (
+            (
+                'module M { other.I i; };',
+                'unable to find interface `I` in pkg `other`',
+            ),
+            (
+                'module M : other.Unknown { };',
+                'unable to find module `Unknown` in pkg `other`',
+            ),
+            (
+                'struct A { other.Unknown u; };',
+                'unable to find type `Unknown` in pkg `other`',
+            ),
+            (
+                'module M : other.N { other.J k; };',
+                'module M cannot extend other.N, both define a tag 1',
+            ),
+        )
+        for src, error in cases:
+            self.run_iopc_src('package tst;\n' + src, error, deps=other)
+
+        self.run_iopc_src(
+            'package tst;\n'
+            'interface I { f in void out void; };\n'
+            'module N { I a; };\n'
+            'module M : N { 2: I a; };\n',
+            'module M cannot extend tst.N, both define an interface a',
+        )
+
+    def test_typer_circular_modules(self) -> None:
+        iface = 'interface I { f in void out void; };\n'
+
+        # Each module inherits from a module of the other package
+        self.run_iopc_src(
+            'package tst;\n' + iface + 'module P { I i; };\n'
+            'module M : other.N { };\n',
+            [
+                'circular dependency',
+                'from: in package tst, module M, needs package other',
+                'from: in package other, module N, needs package tst',
+            ],
+            deps={'other.iop': 'package other;\nmodule N : tst.P { };\n'},
+        )
+
+        # Each module uses an interface of the other package
+        self.run_iopc_src(
+            'package tst;\n' + iface + 'module M { other.J j; };\n',
+            'circular dependency',
+            deps={
+                'other.iop': (
+                    'package other;\n'
+                    'interface J { f in void out void; };\n'
+                    'module N { tst.I i; };\n'
+                )
+            },
+        )
+
+    def test_typer_snmp_errors(self) -> None:
+        obj = 'snmpObj O : 1 : Intersec { /** D. */ int a; };\n'
+
+        self.run_iopc_src(
+            'package tst;\nstruct S { int a; };\n'
+            '/** D. */\nsnmpTbl T : 1 : S { /** D. */ @snmpIndex int a; };',
+            'parent object `S` is not a snmpObj',
+        )
+        self.run_iopc_src(
+            f'package tst;\n{obj}'
+            'snmpIface I : 2 : O { /** D. */ f in (a); };',
+            'snmpIface should have an attribute snmpParamsFrom',
+        )
+        # The other attributes of the snmpIface are ignored
+        self.run_iopc_src(
+            f'package tst;\n{obj}@deprecated\n@snmpParamsFrom(O)\n'
+            'snmpIface I : 2 : O { /** D. */ f in (b); };',
+            'field `b` is not found in any of the snmpObjs',
+        )
+
+    # }}}
+    # {{{ Backends
+
+    def test_backend_json_fields(self) -> None:
+        iop_json = self.run_iopc_json(
+            'package tst;\n'
+            'struct A {\n'
+            '    string s = "\\b\\f\\r\\t\\x01";\n'
+            '    bool b = true;\n'
+            '    @deprecated int d;\n'
+            '    @(ns:k) int g;\n'
+            '    @forceFieldName int f_f;\n'
+            '    @minLength(1) string ml = "ab";\n'
+            '    @nonEmpty string ne = "x";\n'
+            '};\n'
+        )
+        fields = iop_json['objects'][0]['fields']
+
+        self.assertEqual(fields['s']['default'], '\b\f\r\t\x01')
+        self.assertIs(fields['b']['default'], True)
+        self.assertIs(fields['d']['deprecated'], True)
+        self.assertIn('ns:k', fields['g']['genAttrs'])
+        self.assertIn('f_f', fields)
+        self.assertEqual(fields['ml']['constraints'], {'minLength': 1})
+        self.assertEqual(fields['ne']['constraints'], {'nonEmpty': True})
+
+    def test_backend_typescript_snmp(self) -> None:
+        # The TypeScript backend ignores the SNMP objects and interfaces
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.run_iopc_src(
+                'package tst;\n'
+                'snmpObj O : 1 : Intersec { /** D. */ int a; };\n'
+                '@snmpParamsFrom(O)\n'
+                'snmpIface I : 2 : O { /** D. */ f in (a); };\n',
+                args=('-ltypescript',),
+                cwd=tmpdir,
+            )
+            with open(os.path.join(tmpdir, 'tst.iop.ts'), 'r') as f:
+                ts = f.read()
+
+        self.assertNotIn(' O ', ts)
+        self.assertIn('export namespace interfaces {\n}', ts)
 
     # }}}
 
