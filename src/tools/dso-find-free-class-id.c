@@ -51,7 +51,7 @@ static iop_dso_t *open_dso(iop_env_t *iop_env, const char *dso_path)
     iop_dso_t *dso;
 
     if (!(dso = iop_dso_open(iop_env, dso_path, &err))) {
-        printf("cannot to load `%s`: %*pM\n", dso_path, SB_FMT_ARG(&err));
+        printf("cannot load `%s`: %*pM\n", dso_path, SB_FMT_ARG(&err));
     }
 
     return dso;
