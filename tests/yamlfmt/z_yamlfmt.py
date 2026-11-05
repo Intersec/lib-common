@@ -305,6 +305,26 @@ class YamlfmtTest(z.TestCase):
         self.assertEqual(res.returncode, 1, res.stderr)
 
     # }}}
+    # {{{ Deletion of the input files
+
+    def test_delete_included_twice(self) -> None:
+        # A file included twice is deleted once
+        self.write(
+            'main.json',
+            '{ "l": @include("u.json"), "lr": @include("u.json") }\n',
+        )
+        self.write('u.json', '{ "ua": 2 }\n')
+        res = self.run_yamlfmt(
+            '-j', 'main.json', '--delete', '-o', 'main.yml'
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(
+            res.stdout,
+            'input file `main.json` deleted\ninput file `u.json` deleted\n',
+        )
+        self.assertEqual(res.stderr, '')
+
+    # }}}
 
 
 if __name__ == '__main__':

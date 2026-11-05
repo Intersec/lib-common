@@ -811,17 +811,18 @@ static int repack_json(
     /* Delete input files? */
     if (filename && opts_g.output_path && opts_g.delete_input_files) {
         char json_dir[PATH_MAX];
-        qh_t(lstr) *yaml_subfiles;
+        qh_t(lstr) *done_subfiles;
 
         path_dirname(json_dir, sizeof(json_dir), filename);
-        yaml_subfiles =
+        /* The yaml subfiles replace the json subfiles of the same path */
+        done_subfiles =
             t_get_repacked_yaml_pres_subfiles(opts_g.output_path, pres);
 
         /* Delete the main json file */
         delete_input_file(filename);
 
-        /* Delete json subfiles, but only if they are not also yaml
-         * subfiles */
+        /* Delete the other json subfiles, once each: a file can be included
+         * several times */
         tab_for_each_ptr(subfile, &subfiles_array) {
             char subfile_path[PATH_MAX];
             lstr_t subfile_lstr;
@@ -832,8 +833,8 @@ static int repack_json(
             );
             path_simplify(subfile_path);
 
-            subfile_lstr = LSTR(subfile_path);
-            if (qh_find(lstr, yaml_subfiles, &subfile_lstr) < 0) {
+            subfile_lstr = t_lstr_dups(subfile_path, -1);
+            if (qh_add(lstr, done_subfiles, &subfile_lstr) >= 0) {
                 delete_input_file(subfile_path);
             }
         }
