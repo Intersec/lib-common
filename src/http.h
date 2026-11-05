@@ -288,8 +288,15 @@ OBJ_CLASS(httpd, object, HTTPD_FIELDS, HTTPD_METHODS);
  * \param[in]  q    the descriptor of the incoming query.
  * \param[in]  user "user" part of the basic Authorization field.
  * \param[in]  pw   "password" part of the basic Authorization field.
+ *
+ * \return 0 to accept the query, -1 to refuse it. The trigger never runs
+ *         for a refused query. A callback that serves queries without
+ *         credentials must accept them explicitly. If the callback refuses
+ *         the query without replying to it, the server rejects it with 401
+ *         Unauthorized. If the callback replies to the query, the trigger
+ *         does not run, whatever the callback returns.
  */
-typedef void(httpd_trigger_basic_auth_f)(
+typedef int(httpd_trigger_basic_auth_f)(
     httpd_trigger_t *nonnull cb, struct httpd_query_t *nonnull q,
     pstream_t user, pstream_t pw
 );
@@ -300,14 +307,15 @@ typedef void(httpd_trigger_basic_auth_f)(
  * or if no token is provided and the basic authentication is not available.
  * In this last case, the \a token is set to the "NULL" pstream.
  *
- * Deeper implementation details can be found in the basic authorization
- * callback type \ref httpd_trigger_basic_auth_f .
+ * Deeper implementation details, and the meaning of the return value, can be
+ * found in the basic authorization callback type
+ * \ref httpd_trigger_basic_auth_f .
  *
  * \param[in]  cb    the callback that was matched.
  * \param[in]  q     the descriptor of the incoming query.
  * \param[in]  token "token" part of the bearer Authorization field.
  */
-typedef void(httpd_trigger_bearer_auth_f)(
+typedef int(httpd_trigger_bearer_auth_f)(
     httpd_trigger_t *nonnull cb, struct httpd_query_t *nonnull q,
     pstream_t token
 );

@@ -2227,15 +2227,16 @@ int httpd_qinfo_accept_enc_get(const httpd_qinfo_t *info)
     return 0;
 }
 
-static void httpd_check_credentials(httpd_query_t *q, httpd_qinfo_t *req)
+static int httpd_check_credentials(httpd_query_t *q, httpd_qinfo_t *req)
 {
     t_scope;
     pstream_t auth, user, pw, token;
     httpd_trigger_t *cb = q->trig_cb;
+    int res;
 
     /* Nothing to check if no authentication callbacks. */
     if (!cb->basic_auth && !cb->bearer_auth) {
-        return;
+        return 0;
     }
 
     /* Find the authentication header in HTTP header. */
@@ -2244,14 +2245,21 @@ static void httpd_check_credentials(httpd_query_t *q, httpd_qinfo_t *req)
     if (cb->basic_auth && t_httpd_get_basic_auth(auth, &user, &pw) == 0) {
         /* Empty credentials or user/password found with basic authentication.
          */
-        (*cb->basic_auth)(cb, q, user, pw);
+        res = (*cb->basic_auth)(cb, q, user, pw);
     } else if (cb->bearer_auth && httpd_get_bearer_auth(auth, &token) == 0) {
         /* Empty credentials or token found with bearer authentication. */
-        (*cb->bearer_auth)(cb, q, token);
+        res = (*cb->bearer_auth)(cb, q, token);
     } else {
         /* Invalid authentication header, so reject request. */
         httpd_reject(q, BAD_REQUEST, "invalid Authentication header");
+        return -1;
     }
+
+    /* The reject does nothing if the callback already replied. */
+    if (res < 0) {
+        httpd_reject_unauthorized(q, cb->auth_realm);
+    }
+    return res;
 }
 
 static void httpd_do_any(httpd_t *w, httpd_query_t *q, httpd_qinfo_t *req)
@@ -2264,10 +2272,10 @@ static void httpd_do_any(httpd_t *w, httpd_query_t *q, httpd_qinfo_t *req)
     }
 
     if (cb) {
-        httpd_check_credentials(q, req);
-
-        /* Execute cb->cb if parsing and credentials are ok so far. */
-        if (likely(!q->answered)) {
+        /* Execute cb->cb if parsing and credentials are ok so far. Test the
+         * result too: a refused query whose reply is only started is not
+         * answered yet. */
+        if (likely(httpd_check_credentials(q, req) >= 0 && !q->answered)) {
             (*cb->cb)(cb, q, req);
         } else {
             /* Checking credentials failed, so return now and give no chance
@@ -9943,6 +9951,8 @@ enum zhttpd_flags {
     ZHTTPD_BASIC_AUTH = (1 << 2),
     ZHTTPD_BEARER_AUTH = (1 << 3),
     ZHTTPD_REDUCE_NODELAY = (1 << 4),
+    ZHTTPD_AUTH_REFUSE = (1 << 5),
+    ZHTTPD_AUTH_REPLY = (1 << 6),
 };
 
 static struct {
@@ -10006,7 +10016,15 @@ static void zhttpd_query_hook(
     httpd_bufferize(q, 1 << 20);
 }
 
-static void zhttpd_basic_auth_hook(
+static int zhttpd_auth_hook_result(httpd_query_t *nonnull q)
+{
+    if (zhttpd_g.flags & ZHTTPD_AUTH_REPLY) {
+        httpd_reject(q, FORBIDDEN, "refused by the zchk hook");
+    }
+    return zhttpd_g.flags & ZHTTPD_AUTH_REFUSE ? -1 : 0;
+}
+
+static int zhttpd_basic_auth_hook(
     httpd_trigger_t *nonnull cb, struct httpd_query_t *nonnull q,
     pstream_t user, pstream_t pw
 )
@@ -10019,9 +10037,10 @@ static void zhttpd_basic_auth_hook(
     } else {
         sb_setf(&zhttpd_g.auth_read, "empty from %s", __FUNCTION__);
     }
+    return zhttpd_auth_hook_result(q);
 }
 
-static void zhttpd_bearer_auth_hook(
+static int zhttpd_bearer_auth_hook(
     httpd_trigger_t *nonnull cb, struct httpd_query_t *nonnull q,
     pstream_t token
 )
@@ -10031,6 +10050,7 @@ static void zhttpd_bearer_auth_hook(
     } else {
         sb_setf(&zhttpd_g.auth_read, "empty from %s", __FUNCTION__);
     }
+    return zhttpd_auth_hook_result(q);
 }
 
 static int zhttpd_query_handle(el_t el, int fd, short mask, data_t data)
@@ -10482,6 +10502,76 @@ Z_GROUP_EXPORT(httpd) {
         Z_ASSERT(lstr_startswith(
             LSTR_SB_V(&zhttpd_g.read_buf), LSTR("HTTP/1.1 400 Bad Request")
         ));
+        zhttpd_cleanup();
+
+        /* A callback that refuses the query without replying to it: the
+         * server must reject it, and must not run the trigger. */
+        query = LSTR(
+            "GET /zchk HTTP/1.1\r\n"
+            "Host: 127.0.0.1\r\n"
+            "Authorization: Basic dXNlcjpwdw== \r\n"
+            "Content-Length: 0\r\n"
+            "\r\n"
+        );
+
+        Z_HELPER_RUN(zhttpd_setup(
+            &query,
+            ZHTTPD_BASIC_AUTH | ZHTTPD_AUTH_REFUSE | ZHTTPD_REDUCE_NODELAY
+        ));
+        Z_ASSERT(lstr_startswith(
+            LSTR_SB_V(&zhttpd_g.read_buf), LSTR("HTTP/1.1 401 Unauthorized")
+        ));
+        Z_ASSERT(
+            lstr_equal(LSTR("user:pw"), LSTR_SB_V((&zhttpd_g.auth_read)))
+        );
+        zhttpd_cleanup();
+
+        query = LSTR(
+            "GET /zchk HTTP/1.1\r\n"
+            "Host: 127.0.0.1\r\n"
+            "Authorization: Bearer blabla \r\n"
+            "Content-Length: 0\r\n"
+            "\r\n"
+        );
+
+        Z_HELPER_RUN(zhttpd_setup(
+            &query,
+            ZHTTPD_BEARER_AUTH | ZHTTPD_AUTH_REFUSE | ZHTTPD_REDUCE_NODELAY
+        ));
+        Z_ASSERT(lstr_startswith(
+            LSTR_SB_V(&zhttpd_g.read_buf), LSTR("HTTP/1.1 401 Unauthorized")
+        ));
+        Z_ASSERT(
+            lstr_equal(LSTR("blabla"), LSTR_SB_V((&zhttpd_g.auth_read)))
+        );
+        zhttpd_cleanup();
+
+        /* A callback that replies by itself, then refuses the query: the
+         * server keeps its reply and adds no 401. */
+        Z_HELPER_RUN(zhttpd_setup(
+            &query, ZHTTPD_BEARER_AUTH | ZHTTPD_AUTH_REPLY |
+                        ZHTTPD_AUTH_REFUSE | ZHTTPD_REDUCE_NODELAY
+        ));
+        Z_ASSERT(lstr_startswith(
+            LSTR_SB_V(&zhttpd_g.read_buf), LSTR("HTTP/1.1 403 Forbidden")
+        ));
+        Z_ASSERT(
+            !lstr_contains(LSTR_SB_V(&zhttpd_g.read_buf), LSTR(" 401 "))
+        );
+        zhttpd_cleanup();
+
+        /* A callback that replies by itself and accepts the query: the
+         * trigger must not run on an answered query. */
+        Z_HELPER_RUN(zhttpd_setup(
+            &query,
+            ZHTTPD_BEARER_AUTH | ZHTTPD_AUTH_REPLY | ZHTTPD_REDUCE_NODELAY
+        ));
+        Z_ASSERT(lstr_startswith(
+            LSTR_SB_V(&zhttpd_g.read_buf), LSTR("HTTP/1.1 403 Forbidden")
+        ));
+        Z_ASSERT(
+            !lstr_contains(LSTR_SB_V(&zhttpd_g.read_buf), LSTR("ZHTTPD OK"))
+        );
         zhttpd_cleanup();
     } Z_TEST_END;
 
