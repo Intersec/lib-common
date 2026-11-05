@@ -899,6 +899,65 @@ static int z_unix_exchange(void)
     Z_HELPER_END;
 }
 
+/* Exchange traced queries.
+ *
+ * The RPCs are traced when they are listed in IC_TRACE. The query macros
+ * check IC_TRACE once per call site and keep the result for the life of
+ * the process. So this function calls ic_query2() itself: an earlier
+ * test can run the call in z_echo_query() without IC_TRACE, and that call
+ * site then stays untraced. */
+static int z_trace_exchange(void)
+{
+    qm_t(ic_cbs) impl = QM_INIT(ic_cbs, impl);
+    ic__hdr__t hdr = z_simple_hdr(LSTR("login"));
+    ichannel_t ic;
+    el_t server_ev;
+    ic_msg_t *msg;
+
+    ic_register(&impl, tstiop_rpc__rpc, test, echo_or_throw);
+    Z_HELPER_RUN(z_unix_connect(&ic, &server_ev, &impl));
+
+    msg = ic_msg_new(0);
+    msg->hdr = &hdr;
+    _G.echo_status = -1;
+    ic_query2(&ic, msg, tstiop_rpc__rpc, test, echo_or_throw, .i = 5);
+    Z_HELPER_RUN(z_wait_echo(IC_MSG_OK));
+
+    _G.echo_status = -1;
+    ic_query2(
+        &ic, ic_msg_new(0), tstiop_rpc__rpc, test, echo_or_throw, .i = -1
+    );
+    Z_HELPER_RUN(z_wait_echo(IC_MSG_EXN));
+
+    z_unix_disconnect(&ic, &server_ev);
+
+    /* A local channel. */
+    ic_init(&ic);
+    ic.iop_env = _G.iop_env;
+    ic_set_local(&ic, false);
+    ic.impl = &impl;
+    _G.echo_status = -1;
+    ic_query2(
+        &ic, ic_msg_new(0), tstiop_rpc__rpc, test, echo_or_throw, .i = 5
+    );
+    Z_ASSERT_EQ(_G.echo_status, (ic_status__t)IC_MSG_OK);
+    ic_wipe(&ic);
+
+    qm_wipe(ic_cbs, &impl);
+
+    Z_HELPER_END;
+}
+
+/* Reload the ichannel module, to read its environment variables again. */
+static int z_ic_reload(void)
+{
+    MODULE_RELEASE(ic);
+    Z_ASSERT(!MODULE_IS_LOADED(ic));
+    MODULE_REQUIRE(ic);
+
+    Z_HELPER_END;
+}
+
 /* }}} */
 /* {{{ Block callback abort */
 
@@ -2236,6 +2295,40 @@ Z_GROUP_EXPORT(iop_rpc) {
 
     Z_TEST(ic_unix, "iop-rpc: UNIX socket channels") {
         Z_HELPER_RUN(z_unix_exchange());
+    } Z_TEST_END;
+
+    Z_TEST(ic_trace, "iop-rpc: traces of the RPCs") {
+        const qv_t(log_buffer) *logs;
+        int level;
+        int received = 0;
+        int answered = 0;
+        int local_replies = 0;
+
+#ifdef NDEBUG
+        Z_SKIP("the traces are only in debug builds");
+#endif
+        setenv("IC_TRACE", " tstiop_rpc.Test core.Log.resetLoggerLevel", 1);
+        Z_HELPER_RUN(z_ic_reload());
+        unsetenv("IC_TRACE");
+        level = logger_set_level(LSTR("ic/tracing"), LOG_TRACE + 2, 0);
+
+        log_start_buffering(false);
+        Z_HELPER_RUN(z_trace_exchange());
+        logs = log_stop_buffering();
+        tab_for_each_ptr(log, logs) {
+            received +=
+                lstr_endswith(log->msg, LSTR("received traced query"));
+            answered += lstr_endswith(log->msg, LSTR("processing answer"));
+            local_replies +=
+                lstr_contains(log->msg, LSTR("; locally reply "));
+        }
+        /* Each end traces the two UNIX queries and the local query. */
+        Z_ASSERT_EQ(received, 3);
+        Z_ASSERT_EQ(answered, 3);
+        Z_ASSERT_EQ(local_replies, 1);
+
+        logger_set_level(LSTR("ic/tracing"), level, 0);
+        Z_HELPER_RUN(z_ic_reload());
     } Z_TEST_END;
 
     MODULE_RELEASE(ic);
