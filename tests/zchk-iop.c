@@ -820,6 +820,67 @@ static int z_test_iop_struct_get_field(
     })
 
 /* }}} */
+/* {{{ zchk iop.register_conflicts */
+
+/* Register a package into an environment where the package tstiop is
+ * registered, and check the result. */
+static int z_check_register_pkg(
+    const iop_pkg_t *nonnull pkg, const char *nullable exp_err
+)
+{
+    const iop_pkg_t *tstiop_pkg = &tstiop__pkg;
+    iop_env_ctx_t *env_ctx = iop_env_ctx_new();
+    SB_1k(err);
+    int res;
+
+    res = iop_register_packages_ctx(env_ctx, &tstiop_pkg, 1, NULL, &err);
+    if (res < 0) {
+        iop_env_ctx_delete(&env_ctx);
+        Z_ASSERT_N(res, "%*pM", SB_FMT_ARG(&err));
+    }
+    res = iop_register_packages_ctx(env_ctx, &pkg, 1, NULL, &err);
+    if (res >= 0) {
+        res = iop_check_registered_classes_ctx(env_ctx, &err);
+    }
+    iop_env_ctx_delete(&env_ctx);
+
+    if (exp_err) {
+        Z_ASSERT_NEG(res, "unexpected success");
+        Z_ASSERT_STREQUAL(err.data, exp_err);
+    } else {
+        Z_ASSERT_N(res, "%*pM", SB_FMT_ARG(&err));
+    }
+    Z_HELPER_END;
+}
+
+/* Same as z_check_register_pkg(), with a package that holds the given
+ * types. */
+static int z_check_register(
+    const iop_struct_t *nullable st, const iop_enum_t *nullable en,
+    const iop_typedef_t *nullable td, const char *nullable exp_err
+)
+{
+    const iop_struct_t *structs[] = {st, NULL};
+    const iop_enum_t *enums[] = {en, NULL};
+    const iop_typedef_t *typedefs[] = {td, NULL};
+    const iop_iface_t *ifaces[] = {NULL};
+    const iop_mod_t *mods[] = {NULL};
+    const iop_pkg_t *deps[] = {NULL};
+    iop_pkg_t pkg = {
+        .name = LSTR_IMMED("zchk_fake"),
+        .enums = enums,
+        .structs = structs,
+        .ifaces = ifaces,
+        .mods = mods,
+        .deps = deps,
+        .typedefs = typedefs,
+    };
+
+    Z_HELPER_RUN(z_check_register_pkg(&pkg, exp_err));
+    Z_HELPER_END;
+}
+
+/* }}} */
 /* {{{ Other helpers (waiting proper folds). */
 
 #define IOP_XML_HEADER                                                       \
@@ -12137,6 +12198,88 @@ Z_GROUP_EXPORT(iop) {
         Z_ASSERT_EQ(iop_get_len_bpack_size(1), 1U);
         Z_ASSERT_EQ(iop_get_len_bpack_size(1 << 8), 2U);
         Z_ASSERT_EQ(iop_get_len_bpack_size(1 << 16), 4U);
+    } Z_TEST_END;
+    /* }}} */
+    Z_TEST(
+        register_conflicts, "test the conflicts between IOP types"
+    ) { /* {{{ */
+        const iop_struct_t *model = &tstiop__my_class1__s;
+        iop_class_attrs_t parent_attrs = {.class_id = 100};
+        iop_class_attrs_t child_attrs = {.class_id = 101};
+        iop_class_attrs_t id_conflict_attrs = {
+            .parent = &tstiop__my_class1__s,
+            .class_id = 2,
+        };
+
+#define FAKE_CLASS(_name, _attrs)                                            \
+    {                                                                        \
+        .fullname = LSTR_IMMED(_name),                                       \
+        .fields = model->fields,                                             \
+        .ranges = model->ranges,                                             \
+        .ranges_len = model->ranges_len,                                     \
+        .fields_len = model->fields_len,                                     \
+        .size = model->size,                                                 \
+        .flags = model->flags,                                               \
+        .st_attrs = model->st_attrs,                                         \
+        .fields_attrs = model->fields_attrs,                                 \
+        .class_attrs = (_attrs),                                             \
+    }
+
+        iop_struct_t parent = FAKE_CLASS("zchk_fake.Parent", &parent_attrs);
+        iop_struct_t child = FAKE_CLASS("zchk_fake.Child", &child_attrs);
+        iop_struct_t id_conflict =
+            FAKE_CLASS("zchk_fake.IdConflict", &id_conflict_attrs);
+#undef FAKE_CLASS
+        iop_struct_t dup_st = tstiop__my_struct_a__s;
+        iop_struct_t dup_un = tstiop__my_union_a__s;
+        iop_struct_t dup_cls = tstiop__my_class1__s;
+        iop_enum_t dup_en = tstiop__my_enum_a__e;
+        iop_typedef_t dup_td = tstiop__small_class_typedef__td;
+        iop_pkg_t dup_pkg = tstiop__pkg;
+
+        /* Another descriptor with the same name. */
+        Z_HELPER_RUN(z_check_register_pkg(
+            &dup_pkg, "package 'tstiop' was already registered"
+        ));
+        Z_HELPER_RUN(z_check_register(
+            &dup_st, NULL, NULL,
+            "struct 'tstiop.MyStructA' was already registered"
+        ));
+        Z_HELPER_RUN(z_check_register(
+            &dup_un, NULL, NULL,
+            "union 'tstiop.MyUnionA' was already registered"
+        ));
+        Z_HELPER_RUN(z_check_register(
+            &dup_cls, NULL, NULL,
+            "class 'tstiop.MyClass1' was already registered"
+        ));
+        Z_HELPER_RUN(z_check_register(
+            NULL, &dup_en, NULL,
+            "enum 'tstiop.MyEnumA' was already registered"
+        ));
+        Z_HELPER_RUN(z_check_register(
+            NULL, NULL, &dup_td,
+            "typedef 'tstiop.SmallClassTypedef' was already registered"
+        ));
+
+        /* The same descriptor in two packages. */
+        Z_HELPER_RUN(z_check_register(
+            &tstiop__my_class2__s, &tstiop__my_enum_a__e,
+            &tstiop__small_class_typedef__td, NULL
+        ));
+
+        /* Class ids and parents. */
+        child_attrs.parent = &parent;
+        Z_HELPER_RUN(z_check_register(
+            &id_conflict, NULL, NULL,
+            "conflicting class id 2: used by both "
+            "'zchk_fake.IdConflict' and 'tstiop.MyClass2'"
+        ));
+        Z_HELPER_RUN(z_check_register(
+            &child, NULL, NULL,
+            "class `zchk_fake.Parent` is not registered while its child "
+            "class `zchk_fake.Child` is"
+        ));
     } Z_TEST_END;
     /* }}} */
     Z_TEST(struct_packing, "check struct packing behavior") { /* {{{ */
