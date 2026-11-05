@@ -1287,6 +1287,7 @@ mod test {
         method_run_generic, method_run_int, method_run_ptr, method_run_void, module_is_loaded,
         module_provide, module_release, module_require,
     };
+    use crate::test_sync::c_event_loop_guard;
 
     c_module_method!(VOID, DEPS_BEFORE, void);
     c_module_method!(INT, DEPS_BEFORE, int);
@@ -1354,6 +1355,7 @@ mod test {
 
     #[test]
     fn module() {
+        let _guard = c_event_loop_guard();
         let mut ptr_data: u32 = 20;
 
         // Required to inject the dependency.
