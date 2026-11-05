@@ -1718,6 +1718,18 @@ cancel_query:
     return PARSE_ERROR;
 }
 
+/* Get the part of the input that belongs to the data of the current chunk.
+ *
+ * The CR of the CRLF that ends the chunk may already be in the input: it is
+ * not data. The inflate may leave a part of the data for the next read, so
+ * skip the input only up to the start of the returned stream after the flush.
+ */
+static pstream_t http_chunk_data(pstream_t ps, int chunk_length)
+{
+    __ps_clip(&ps, MIN(ps_len(&ps), (size_t)chunk_length));
+    return ps;
+}
+
 static int httpd_parse_chunk(httpd_t *w, pstream_t *ps)
 {
     httpd_query_t *q =
@@ -1739,7 +1751,10 @@ static int httpd_parse_chunk(httpd_t *w, pstream_t *ps)
         return PARSE_OK;
     }
     if (plen >= w->cfg->on_data_threshold) {
-        RETHROW(httpd_flush_data(w, q, ps, false));
+        pstream_t data = http_chunk_data(*ps, w->chunk_length);
+
+        RETHROW(httpd_flush_data(w, q, &data, false));
+        __ps_skip_upto(ps, data.s);
     }
     return PARSE_MISSING_DATA;
 }
@@ -3032,7 +3047,10 @@ static int httpc_parse_chunk(httpc_t *w, pstream_t *ps)
         return PARSE_OK;
     }
     if (plen >= w->cfg->on_data_threshold) {
-        RETHROW(httpc_flush_data(w, q, ps, false));
+        pstream_t data = http_chunk_data(*ps, w->chunk_length);
+
+        RETHROW(httpc_flush_data(w, q, &data, false));
+        __ps_skip_upto(ps, data.s);
     }
     return PARSE_MISSING_DATA;
 }
@@ -9308,6 +9326,51 @@ static int z_read_nothing(el_t el, int fd, short mask, data_t data)
     return 0;
 }
 
+/* Big enough to be flushed to the user before its end: it is the default
+ * on_data_threshold. */
+#define Z_SPLIT_CHUNK_LEN (16 << 10)
+
+static void z_write_chunk_end(el_t ev, data_t data)
+{
+    /* The last byte of the chunk, and the first byte of its CRLF only. */
+    IGNORE(xwrite(data.u32, "a\r", 2));
+}
+
+static void z_write_chunk_last(el_t ev, data_t data)
+{
+    char last[] = "\n0\r\n\r\n";
+
+    IGNORE(xwrite(data.u32, last, sizeof(last) - 1));
+}
+
+/* Write all the data of the chunk but its last byte, then the rest in two
+ * steps: the reader sees the end of the chunk with a lone CR. */
+static void z_write_split_chunk(int fd)
+{
+    char chunk[Z_SPLIT_CHUNK_LEN - 1];
+
+    memset(chunk, 'a', sizeof(chunk));
+    IGNORE(xwrite(fd, chunk, sizeof(chunk)));
+    el_timer_register_d(20, 0, 0, &z_write_chunk_end, DATA_U32(fd));
+    el_timer_register_d(40, 0, 0, &z_write_chunk_last, DATA_U32(fd));
+}
+
+static int z_reply_chunk_split_crlf(el_t el, int fd, short mask, data_t data)
+{
+    SB_1k(buf);
+
+    if (sb_read(&buf, fd, 1000) > 0) {
+        char head[] = "HTTP/1.1 200 OK\r\n"
+                      "Transfer-Encoding: chunked\r\n"
+                      "\r\n"
+                      "4000\r\n";
+
+        IGNORE(xwrite(fd, head, sizeof(head) - 1));
+        z_write_split_chunk(fd);
+    }
+    return 0;
+}
+
 static int z_accept(el_t el, int fd, short mask, data_t data)
 {
     int (*query_cb)(el_t, int, short, data_t) = data.ptr;
@@ -9465,6 +9528,17 @@ static void z_query_cleanup(void)
 }
 
 Z_GROUP_EXPORT(httpc) {
+    Z_TEST(chunk_split_crlf, "read a chunk whose CRLF comes in two parts") {
+        Z_HELPER_RUN(z_query_setup(
+            &z_reply_chunk_split_crlf, 0, LSTR("localhost"), LSTR("/")
+        ));
+        Z_ASSERT_EQ(body_g.len, Z_SPLIT_CHUNK_LEN);
+        for (int i = 0; i < body_g.len; i++) {
+            Z_ASSERT_EQ(body_g.data[i], 'a');
+        }
+        z_query_cleanup();
+    } Z_TEST_END;
+
     Z_TEST(unexpected_100_continue, "test behavior when receiving 100") {
         Z_HELPER_RUN(
             z_query_setup(&z_reply_100, 0, LSTR("localhost"), LSTR("/"))
@@ -10047,6 +10121,7 @@ enum zhttpd_flags {
     ZHTTPD_AUTH_REFUSE = (1 << 5),
     ZHTTPD_AUTH_REPLY = (1 << 6),
     ZHTTPD_STATIC_DIR = (1 << 7),
+    ZHTTPD_SPLIT_CHUNK = (1 << 8),
 };
 
 static struct {
@@ -10157,6 +10232,9 @@ static int zhttpd_query_handle(el_t el, int fd, short mask, data_t data)
             zhttpd_g.got_io_error = true;
             zhttpd_query_quit();
             return -1;
+        }
+        if (zhttpd_g.flags & ZHTTPD_SPLIT_CHUNK) {
+            z_write_split_chunk(fd);
         }
         el_fd_set_mask(el, POLLIN);
     }
@@ -10907,6 +10985,23 @@ Z_GROUP_EXPORT(httpd) {
             match, "ASCII case-insensitive token match must hold under a "
                    "Turkish locale"
         );
+    } Z_TEST_END;
+
+    Z_TEST(chunk_split_crlf, "read a chunk whose CRLF comes in two parts") {
+        lstr_t query = LSTR(
+            "GET /zchk HTTP/1.1\r\n"
+            "Host: 127.0.0.1\r\n"
+            "Transfer-Encoding: chunked\r\n"
+            "\r\n"
+            "4000\r\n"
+        );
+
+        Z_HELPER_RUN(zhttpd_setup(&query, ZHTTPD_SPLIT_CHUNK));
+        Z_ASSERT(lstr_startswith(
+            LSTR_SB_V(&zhttpd_g.read_buf), LSTR("HTTP/1.1 200 OK\r\n")
+        ));
+
+        zhttpd_cleanup();
     } Z_TEST_END;
 
     Z_TEST(expect_100_continue, "honor the Expect: 100-continue header") {
