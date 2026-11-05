@@ -776,6 +776,17 @@ static int z_test_iop_struct_get_field(
 }
 
 /* }}} */
+/* {{{ zchk iop.bunpack_wire, bskip, bunpack_field_len */
+
+/* A stream on the bytes of the arguments. */
+#define PS(...)                                                              \
+    ({                                                                       \
+        static const byte __ps_bytes[] = {__VA_ARGS__};                      \
+                                                                             \
+        ps_init(__ps_bytes, sizeof(__ps_bytes));                             \
+    })
+
+/* }}} */
 /* {{{ Other helpers (waiting proper folds). */
 
 #define IOP_XML_HEADER                                                       \
@@ -4430,6 +4441,203 @@ Z_GROUP_EXPORT(iop) {
             t_pool(), iop_env_ctx, &tstiop_inheritance__c5__s, &out,
             ps_initlstr(&bpacked), 0
         ));
+    } Z_TEST_END;
+    /* }}} */
+    Z_TEST(
+        bunpack_wire, "test the binary unpacker on hand-made data"
+    ) { /* {{{ */
+        t_scope;
+        iop_env_ctx_scope(_G.iop_env, iop_env_ctx);
+        tstiop__void__t v;
+        tstiop__my_union_a__t ua;
+        tstiop__repeated__t rep;
+        tstiop__struct_jpack_flags__t jf;
+        tstiop__my_class1__t *cls1 = NULL;
+        static const byte i8_blk4[] = {0x41, 3, 0, 0, 0, 1, 2, 3};
+        pstream_t ps;
+
+        /* The first byte of a field holds its wire type in the 3 high bits,
+         * and its tag in the 5 low bits. The tags 30 and 31 announce a tag
+         * on 1 and 2 more bytes. */
+#define UNPACK(pfx, v, ...)                                                  \
+    iop_bunpack(t_pool(), iop_env_ctx, &pfx##__s, (v), PS(__VA_ARGS__), true)
+
+        /* The unpacker skips the unknown fields of each wire type. */
+        Z_ASSERT_N(UNPACK(tstiop__void, &v, 0x01, 2, 'a', 'b'));
+        Z_ASSERT_N(UNPACK(tstiop__void, &v, 0x21, 2, 0, 'a', 'b'));
+        Z_ASSERT_N(UNPACK(tstiop__void, &v, 0x41, 1, 0, 0, 0, 'a'));
+        Z_ASSERT_N(UNPACK(tstiop__void, &v, 0xa1, 1, 2));
+        Z_ASSERT_N(UNPACK(tstiop__void, &v, 0xc1, 1, 2, 3, 4));
+        Z_ASSERT_N(UNPACK(tstiop__void, &v, 0x61, 1, 2, 3, 4, 5, 6, 7, 8));
+        Z_ASSERT_N(
+            UNPACK(tstiop__void, &v, 0xe1, 2, 0, 0, 0, 0x80, 1, 0x80, 2)
+        );
+        Z_ASSERT_N(UNPACK(tstiop__void, &v, 0x9e, 42, 7));
+        Z_ASSERT_N(UNPACK(tstiop__void, &v, 0x9f, 0, 1, 7));
+
+        /* Invalid streams for a struct without fields. */
+        Z_ASSERT_NEG(UNPACK(tstiop__void, &v, 0xe1, 0, 0, 0, 0));
+        Z_ASSERT_NEG(UNPACK(tstiop__void, &v, 0xe1, 1, 0, 0, 0, 0x81, 1));
+        Z_ASSERT_NEG(UNPACK(tstiop__void, &v, 0x21, 2));
+        Z_ASSERT_NEG(UNPACK(tstiop__void, &v, 0x21, 5, 0, 'a'));
+        Z_ASSERT_NEG(UNPACK(tstiop__void, &v, 0x9f, 0));
+        Z_ASSERT_NEG(UNPACK(tstiop__void, &v, 0x80, 1));
+
+        /* Blocks with a length on 2 and 4 bytes. */
+        Z_ASSERT_N(UNPACK(tstiop__my_union_a, &ua, 0x23, 2, 0, 'a', 0));
+        Z_ASSERT(IOP_UNION_IS(tstiop__my_union_a, &ua, us));
+        Z_ASSERT_LSTREQUAL(ua.us, LSTR("a"));
+        Z_ASSERT_N(UNPACK(tstiop__my_union_a, &ua, 0x43, 2, 0, 0, 0, 'b', 0));
+        Z_ASSERT_LSTREQUAL(ua.us, LSTR("b"));
+
+        /* Invalid unions. */
+        /* An integer for a string. */
+        Z_ASSERT_NEG(UNPACK(tstiop__my_union_a, &ua, 0x83, 1));
+        /* A block for an integer. */
+        Z_ASSERT_NEG(UNPACK(tstiop__my_union_a, &ua, 0x01, 1, 0));
+        /* A repeated field. */
+        Z_ASSERT_NEG(UNPACK(tstiop__my_union_a, &ua, 0xe1, 1, 0, 0, 0, 0x81));
+        /* An unknown tag. */
+        Z_ASSERT_NEG(UNPACK(tstiop__my_union_a, &ua, 0x84, 1));
+        /* 256 does not fit in a byte. */
+        Z_ASSERT_NEG(UNPACK(tstiop__my_union_a, &ua, 0xa2, 0, 1));
+        /* A second field after the first one. */
+        Z_ASSERT_NEG(UNPACK(tstiop__my_union_a, &ua, 0x81, 1, 0x81, 1));
+
+        /* Optimized repeated fields: a block of values. */
+        Z_ASSERT_N(iop_bunpack(
+            t_pool(), iop_env_ctx, &tstiop__repeated__s, &rep,
+            ps_init(i8_blk4, sizeof(i8_blk4)), true
+        ));
+        Z_ASSERT_EQ(rep.i8.len, 3);
+        Z_ASSERT_EQ(rep.i8.tab[2], 3);
+        Z_ASSERT((const void *)rep.i8.tab != i8_blk4 + 5);
+        /* A block of shorts with an odd length. */
+        Z_ASSERT_NEG(UNPACK(tstiop__repeated, &rep, 0x04, 3, 1, 2, 3));
+
+        /* An invalid last or first value of a repeated field. */
+        Z_ASSERT_NEG(UNPACK(
+            tstiop__repeated, &rep, 0xe6, 2, 0, 0, 0, 0x80, 1, 0x00, 1, 0
+        ));
+        Z_ASSERT_NEG(UNPACK(
+            tstiop__repeated, &rep, 0xe6, 2, 0, 0, 0, 0x00, 1, 0, 0x80, 1
+        ));
+
+        /* A private field. */
+        Z_ASSERT_N(UNPACK(tstiop__struct_jpack_flags, &jf, 0x81, 7));
+        Z_ASSERT_EQ(OPT_VAL(jf.priv), 7);
+        Z_ASSERT_NEG(iop_bunpack_flags(
+            t_pool(), iop_env_ctx, &tstiop__struct_jpack_flags__s, &jf,
+            PS(0x81, 7), IOP_UNPACK_FORBID_PRIVATE
+        ));
+        Z_ASSERT_STREQUAL(
+            iop_get_err(),
+            "field `priv` of struct `tstiop.StructJpackFlags` is private"
+        );
+
+        /* The class id can use each integer wire type. */
+        Z_ASSERT_N(iop_bunpack_ptr(
+            t_pool(), iop_env_ctx, &tstiop__my_class1__s, (void **)&cls1,
+            PS(0xa0, 1, 0, 0x81, 5), false
+        ));
+        Z_ASSERT_EQ(cls1->int1, 5);
+        Z_ASSERT_N(iop_bunpack_ptr(
+            t_pool(), iop_env_ctx, &tstiop__my_class1__s, (void **)&cls1,
+            PS(0xc0, 1, 0, 0, 0, 0x81, 6), false
+        ));
+        Z_ASSERT_EQ(cls1->int1, 6);
+        Z_ASSERT_NEG(iop_bunpack_ptr(
+            t_pool(), iop_env_ctx, &tstiop__my_class1__s, (void **)&cls1,
+            PS(0x00, 1, 0, 0x81, 5), false
+        ));
+        /* After a known field, a parent level must start with a tag 0. */
+        Z_ASSERT_NEG(iop_bunpack_ptr(
+            t_pool(), iop_env_ctx, &tstiop__my_class1__s, (void **)&cls1,
+            PS(0x80, 2, 0x81, 5, 0x81, 6), false
+        ));
+        /* A level cannot end before its mandatory fields. */
+        Z_ASSERT_NEG(iop_bunpack_ptr(
+            t_pool(), iop_env_ctx, &tstiop__my_class1__s, (void **)&cls1,
+            PS(0x80, 2, 0x80, 1, 0x81, 5), false
+        ));
+
+        /* On error, iop_bunpack_multi() leaves the stream untouched. */
+        ps = PS(0x81, 1, 0x84, 1);
+        Z_ASSERT_N(t_iop_bunpack_multi(
+            iop_env_ctx, &tstiop__my_union_a__s, &ua, &ps, false
+        ));
+        Z_ASSERT_EQ(ps_len(&ps), 2U);
+        Z_ASSERT_NEG(t_iop_bunpack_multi(
+            iop_env_ctx, &tstiop__my_union_a__s, &ua, &ps, false
+        ));
+        Z_ASSERT_EQ(ps_len(&ps), 2U);
+
+#undef UNPACK
+    } Z_TEST_END;
+    /* }}} */
+    Z_TEST(bskip, "test iop_bskip()") { /* {{{ */
+#define SKIP_OK(pfx, ...)                                                    \
+    do {                                                                     \
+        pstream_t _ps = PS(__VA_ARGS__);                                     \
+                                                                             \
+        Z_ASSERT_N(iop_bskip(&pfx##__s, &_ps));                              \
+        Z_ASSERT(ps_done(&_ps));                                             \
+    } while (0)
+#define SKIP_KO(pfx, ...)                                                    \
+    do {                                                                     \
+        pstream_t _ps = PS(__VA_ARGS__);                                     \
+                                                                             \
+        Z_ASSERT_NEG(iop_bskip(&pfx##__s, &_ps));                            \
+    } while (0)
+
+        SKIP_OK(tstiop__my_union_a, 0x81, 5);
+        SKIP_OK(tstiop__my_union_a, 0xa1, 5, 0);
+        SKIP_OK(tstiop__my_union_a, 0xc1, 5, 0, 0, 0);
+        SKIP_OK(tstiop__my_union_a, 0x61, 5, 0, 0, 0, 0, 0, 0, 0);
+        SKIP_OK(tstiop__my_union_a, 0x03, 2, 'a', 0);
+        SKIP_OK(tstiop__my_union_a, 0x23, 2, 0, 'a', 0);
+        SKIP_OK(tstiop__my_union_a, 0x43, 2, 0, 0, 0, 'a', 0);
+        SKIP_OK(tstiop__my_union_c, 0x62, 0, 0, 0, 0, 0, 0, 0xf0, 0x3f);
+
+        SKIP_KO(tstiop__my_union_a, 0xe1, 1, 0, 0, 0, 0x81, 5);
+        SKIP_KO(tstiop__my_union_a, 0x84, 5);
+        SKIP_KO(tstiop__my_union_a, 0x01, 1, 0);
+        SKIP_KO(tstiop__my_union_a, 0x83, 1);
+        SKIP_KO(tstiop__my_union_a, 0xa3, 1, 0);
+        SKIP_KO(tstiop__my_union_a, 0xc3, 1, 0, 0, 0);
+        SKIP_KO(tstiop__my_union_a, 0x63, 1, 0, 0, 0, 0, 0, 0, 0);
+        SKIP_KO(tstiop__my_union_c, 0x62, 0, 0);
+        SKIP_KO(tstiop__my_union_a, 0x81);
+        SKIP_KO(tstiop__my_union_a, 0x03, 5, 'a');
+
+        {
+            pstream_t ps = ps_init(NULL, 0);
+
+            Z_ASSERT_NEG(iop_bskip(&tstiop__my_union_a__s, &ps));
+        }
+
+#undef SKIP_KO
+#undef SKIP_OK
+    } Z_TEST_END;
+    /* }}} */
+    Z_TEST(
+        bunpack_field_len, "test iop_get_field_len() on all wire types"
+    ) { /* {{{ */
+        Z_ASSERT_ZERO(iop_get_field_len(ps_init(NULL, 0)));
+        Z_ASSERT_EQ(iop_get_field_len(PS(0x9e, 42, 7)), 3);
+        Z_ASSERT_EQ(iop_get_field_len(PS(0x9f, 0, 1, 7)), 4);
+        Z_ASSERT_EQ(iop_get_field_len(PS(0x01, 2, 'a', 'b')), 4);
+        Z_ASSERT_EQ(iop_get_field_len(PS(0x21, 2, 0, 'a', 'b')), 5);
+        Z_ASSERT_EQ(iop_get_field_len(PS(0x41, 1, 0, 0, 0, 'a')), 6);
+        Z_ASSERT_EQ(iop_get_field_len(PS(0x81, 1)), 2);
+        Z_ASSERT_EQ(iop_get_field_len(PS(0xa1, 1, 0)), 3);
+        Z_ASSERT_EQ(iop_get_field_len(PS(0xc1, 1, 0, 0, 0)), 5);
+        Z_ASSERT_EQ(iop_get_field_len(PS(0x61, 1, 0, 0, 0, 0, 0, 0, 0)), 9);
+        Z_ASSERT_NEG(iop_get_field_len(PS(0xe1, 1, 0, 0, 0, 0x81, 1)));
+
+        /* Not enough bytes to know the length. */
+        Z_ASSERT_ZERO(iop_get_field_len(PS(0x21, 2)));
+        Z_ASSERT_ZERO(iop_get_field_len(PS(0x3f, 0)));
     } Z_TEST_END;
     /* }}} */
     Z_TEST(equals_and_cmp, "test iop_equals()/iop_cmp()") { /* {{{ */
