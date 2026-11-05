@@ -695,6 +695,24 @@ Z_GROUP_EXPORT(prometheus_client) {
         MODULE_RELEASE(prometheus_client);
     } Z_TEST_END;
 
+    Z_TEST(unregister, "expose no unregistered metric") {
+        SB_1k(text);
+        prom_gauge_t *gauge;
+
+        MODULE_REQUIRE(prometheus_client);
+
+        prom_gauge_new("zchk_registered", "A registered gauge");
+        gauge = prom_gauge_new("zchk_unregistered", "An unregistered gauge");
+        obj_vcall(gauge, unregister);
+
+        prom_collector_bridge(&prom_collector_g, &text);
+        Z_ASSERT(lstr_contains(LSTR_SB_V(&text), LSTR("zchk_registered")));
+        Z_ASSERT(!lstr_contains(LSTR_SB_V(&text), LSTR("zchk_unregistered")));
+
+        obj_delete(&gauge);
+        MODULE_RELEASE(prometheus_client);
+    } Z_TEST_END;
+
     Z_TEST(http_server, "serve the metrics over HTTP") {
         Z_HELPER_RUN(z_prom_http_server());
     } Z_TEST_END;
