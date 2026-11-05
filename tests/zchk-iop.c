@@ -2043,6 +2043,111 @@ Z_GROUP_EXPORT(iop) {
         Z_ASSERT(memcmp(buf1, buf2, sizeof(buf1)) == 0);
     } Z_TEST_END;
     /* }}} */
+    Z_TEST(hash_sha1_flags, "test the flags of iop_hash_sha1") { /* {{{ */
+        const iop_struct_t *st = &tstiop__full_opt__s;
+        tstiop__void__t empty;
+        tstiop__full_opt__t opt;
+        tstiop__full_repeated__t rep;
+        tstiop__full_def_val__t defval;
+        int32_t one = 1;
+        char def_str[] = "Default value";
+        uint8_t empty_hash[20];
+        uint8_t buf1[20];
+
+        iop_init(tstiop__void, &empty);
+        iop_hash_sha1(&tstiop__void__s, &empty, empty_hash, 0);
+
+        /* Without the missing optional fields, the empty arrays and the
+         * default values, nothing is left to hash. */
+        iop_init(tstiop__full_opt, &opt);
+        iop_hash_sha1(st, &opt, buf1, IOP_HASH_SKIP_MISSING);
+        Z_ASSERT_EQUAL(buf1, sizeof(buf1), empty_hash, sizeof(empty_hash));
+        OPT_SET(opt.i32, 1);
+        iop_hash_sha1(st, &opt, buf1, IOP_HASH_SKIP_MISSING);
+        Z_ASSERT(memcmp(buf1, empty_hash, sizeof(buf1)) != 0);
+        iop_init(tstiop__full_repeated, &rep);
+        iop_hash_sha1(
+            &tstiop__full_repeated__s, &rep, buf1, IOP_HASH_SKIP_MISSING
+        );
+        Z_ASSERT_EQUAL(buf1, sizeof(buf1), empty_hash, sizeof(empty_hash));
+        rep.i32 = IOP_TYPED_ARRAY(i32, &one, 1);
+        iop_hash_sha1(
+            &tstiop__full_repeated__s, &rep, buf1, IOP_HASH_SKIP_MISSING
+        );
+        Z_ASSERT(memcmp(buf1, empty_hash, sizeof(buf1)) != 0);
+        iop_init(tstiop__full_def_val, &defval);
+        iop_hash_sha1(
+            &tstiop__full_def_val__s, &defval, buf1, IOP_HASH_SKIP_DEFAULT
+        );
+        Z_ASSERT_EQUAL(buf1, sizeof(buf1), empty_hash, sizeof(empty_hash));
+        iop_hash_sha1(
+            &tstiop__full_def_val__s, &defval, buf1,
+            IOP_HASH_SKIP_DEFAULT | IOP_HASH_SHALLOW_DEFAULT
+        );
+        Z_ASSERT_EQUAL(buf1, sizeof(buf1), empty_hash, sizeof(empty_hash));
+        iop_hash_sha1(&tstiop__full_def_val__s, &defval, buf1, 0);
+        Z_ASSERT(memcmp(buf1, empty_hash, sizeof(buf1)) != 0);
+
+        /* A copy of a default string is a default value only for a deep
+         * comparison. */
+        defval.s = LSTR_INIT_V(def_str, sizeof(def_str) - 1);
+        iop_hash_sha1(
+            &tstiop__full_def_val__s, &defval, buf1, IOP_HASH_SKIP_DEFAULT
+        );
+        Z_ASSERT_EQUAL(buf1, sizeof(buf1), empty_hash, sizeof(empty_hash));
+        iop_hash_sha1(
+            &tstiop__full_def_val__s, &defval, buf1,
+            IOP_HASH_SKIP_DEFAULT | IOP_HASH_SHALLOW_DEFAULT
+        );
+        Z_ASSERT(memcmp(buf1, empty_hash, sizeof(buf1)) != 0);
+    } Z_TEST_END;
+    /* }}} */
+    Z_TEST(
+        hash_sha1_values, "test the values hashed by iop_hash_sha1"
+    ) { /* {{{ */
+        const iop_struct_t *st = &tstiop__full_opt__s;
+        tstiop__full_opt__t opt;
+        tstiop__simple_struct__t big;
+        char big_str[2000];
+        uint8_t buf1[20];
+        uint8_t buf2[20];
+
+        /* The value of each optional scalar changes the hash. */
+        for (int i = 0; i < st->fields_len; i++) {
+            const iop_field_t *f = &st->fields[i];
+            iop_value_t value = {.u = 1};
+
+            if (!iop_type_is_scalar(f->type) || iop_type_is_string(f->type)) {
+                continue;
+            }
+            if (f->type == IOP_T_DOUBLE) {
+                value.d = 1.5;
+            }
+
+            iop_init(tstiop__full_opt, &opt);
+            iop_hash_sha1(st, &opt, buf1, 0);
+            iop_value_to_field(&opt, f, &value);
+            iop_hash_sha1(st, &opt, buf2, 0);
+            Z_ASSERT(memcmp(buf1, buf2, sizeof(buf1)) != 0, "%pL", &f->name);
+            if (f->type == IOP_T_VOID) {
+                continue;
+            }
+            value.u = 0;
+            iop_value_to_field(&opt, f, &value);
+            iop_hash_sha1(st, &opt, buf1, 0);
+            Z_ASSERT(memcmp(buf1, buf2, sizeof(buf1)) != 0, "%pL", &f->name);
+        }
+
+        /* The last byte of a value larger than the internal buffer of the
+         * hasher changes the hash as expected. */
+        memset(big_str, 'a', sizeof(big_str));
+        big.a = LSTR_INIT_V(big_str, sizeof(big_str));
+        iop_hash_sha1(&tstiop__simple_struct__s, &big, buf1, 0);
+        big_str[countof(big_str) - 1] = 'b';
+        iop_hash_sha1(&tstiop__simple_struct__s, &big, buf2, 0);
+        Z_ASSERT(memcmp(buf1, buf2, sizeof(buf1)) != 0);
+    } Z_TEST_END;
+    /* }}} */
     Z_TEST(constant_folder, "test the IOP constant folder") { /* {{{ */
 #define feed_num(_num)                                                       \
     Z_ASSERT_N(                                                              \
