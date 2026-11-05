@@ -4459,6 +4459,28 @@ Z_GROUP_EXPORT(iop) {
         iop_std_test_speed(&tstiop__my_struct_f__s, &sf, 100, 0, "big arr");
     } Z_TEST_END;
     /* }}} */
+    Z_TEST(
+        std_repeated, "test IOP std on the arrays of each type"
+    ) { /* {{{ */
+        t_scope;
+        iop_env_ctx_scope(_G.iop_env, iop_env_ctx);
+        SB_1k(err);
+        const char *path;
+        tstiop__full_struct__t fs;
+        const iop_struct_t *st = &tstiop__full_struct__s;
+
+        /* The field "repeated" of the sample holds two values of each
+         * array type, with two different classes in "o". */
+        path = t_fmt(
+            "%*pM/samples/z-full-struct.json", LSTR_FMT_ARG(z_cmddir_g)
+        );
+        Z_ASSERT_N(
+            t_iop_junpack_file(iop_env_ctx, path, st, &fs, 0, NULL, &err),
+            "%pL", &err
+        );
+        Z_HELPER_RUN(iop_std_test_struct(st, &fs, "full-struct"));
+    } Z_TEST_END;
+    /* }}} */
     Z_TEST(roptimized, "test IOP std: optimized repeated fields") { /* {{{ */
         t_scope;
         lstr_t path_curr_v;
@@ -4559,6 +4581,8 @@ Z_GROUP_EXPORT(iop) {
         iop_env_ctx_scope(_G.iop_env, iop_env_ctx);
         void *out = NULL;
         tstiop_inheritance__c5__t c5;
+        tstiop__struct_jpack_flags__t jf;
+        tstiop__struct_jpack_flags__t *jf_res = NULL;
         lstr_t bpacked;
         qv_t(i32) szs;
 
@@ -4579,6 +4603,20 @@ Z_GROUP_EXPORT(iop) {
             t_pool(), iop_env_ctx, &tstiop_inheritance__c5__s, &out,
             ps_initlstr(&bpacked), 0
         ));
+
+        /* The packer can leave the private fields out. */
+        iop_init(tstiop__struct_jpack_flags, &jf);
+        OPT_SET(jf.priv, 1);
+        OPT_SET(jf.opt, 2);
+        bpacked = t_iop_bpack_struct_flags(
+            &tstiop__struct_jpack_flags__s, &jf, IOP_BPACK_SKIP_PRIVATE
+        );
+        Z_ASSERT_N(iop_bunpack_ptr(
+            t_pool(), iop_env_ctx, &tstiop__struct_jpack_flags__s,
+            (void **)&jf_res, ps_initlstr(&bpacked), false
+        ));
+        Z_ASSERT(!OPT_ISSET(jf_res->priv));
+        Z_ASSERT_EQ(OPT_VAL(jf_res->opt), 2);
     } Z_TEST_END;
     /* }}} */
     Z_TEST(
