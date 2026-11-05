@@ -1517,6 +1517,7 @@ qps_load_meta(qps_t *qps, bool ro, bool load_whole_spool, sb_t *out)
 
     RETHROW(qps_map_meta(qps, &meta, &meta_size));
 
+    qps->snap_gen = meta->generation;
     if (unlikely(meta->generation % 2 == 0)) {
         logger_trace(
             &qps->logger, 0, "should not happen: backward compat for old bug"
@@ -2642,7 +2643,7 @@ qps_t *_qps_open(
     }
     logger_trace(&qps->logger, 1, "qps_open() = %p", qps);
     if (load_whole_spool) {
-        qps_dir_cleanup(qps, qps->generation - 2);
+        qps_dir_cleanup(qps, qps->snap_gen);
     }
     return qps;
 
@@ -5432,6 +5433,43 @@ Z_GROUP_EXPORT(qps) {
         Z_ASSERT_P(qps);
         qps_get_usage(qps, &st);
         Z_ASSERT_EQ(st.n_maps, 1UL);
+        Z_ASSERT(z_mem_is(qps_pg_deref(qps, pg), 'p', 2 * QPS_PAGE_SIZE));
+        qps_close(&qps);
+    } Z_TEST_END;
+
+    Z_TEST(open_even_generation, "open a spool of an even generation") {
+        t_scope;
+        const char *path = t_fmt("%*pM/spool", LSTR_FMT_ARG(z_tmpdir_g));
+        qps_handle_t handle;
+        qps_t *qps;
+        qps_pg_t pg;
+        qv_t(u32) t;
+        uint32_t gen;
+
+        /* Old versions wrote even generations. */
+        t_qv_init(&t, 16);
+        Z_HELPER_RUN(z_build_spool(path, &handle, &pg));
+        Z_HELPER_RUN(z_meta_read(path, &gen, &t));
+        Z_ASSERT_EQ(gen, 1U);
+        Z_HELPER_RUN(z_meta_write(path, 2, t));
+        Z_ASSERT_N(rename(
+            t_fmt("%s/00000000.00000001.qpz", path),
+            t_fmt("%s/00000000.00000002.qpz", path)
+        ));
+        qps = qps_open(path, "spool", NULL);
+        Z_ASSERT_P(qps);
+        Z_ASSERT_N(access(t_fmt("%s/00000000.00000002.qpz", path), F_OK));
+        Z_ASSERT(z_mem_is(qps_handle_deref(qps, handle), 'h', 100));
+        Z_ASSERT(z_mem_is(qps_pg_deref(qps, pg), 'p', 2 * QPS_PAGE_SIZE));
+
+        /* qps_open() turns generation 2 into 5: the next snapshot links
+         * the file of the unchanged page map to generation 5. */
+        Z_HELPER_RUN(run_snapshot(qps));
+        qps_close(&qps);
+        Z_ASSERT_N(access(t_fmt("%s/00000000.00000005.qpz", path), F_OK));
+        qps = qps_open(path, "spool", NULL);
+        Z_ASSERT_P(qps);
+        Z_ASSERT(z_mem_is(qps_handle_deref(qps, handle), 'h', 100));
         Z_ASSERT(z_mem_is(qps_pg_deref(qps, pg), 'p', 2 * QPS_PAGE_SIZE));
         qps_close(&qps);
     } Z_TEST_END;
