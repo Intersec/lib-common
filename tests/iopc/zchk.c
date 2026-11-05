@@ -1644,11 +1644,38 @@ Z_GROUP_EXPORT(iopsq) {
         }
     } Z_TEST_END;
     /* }}} */
-    Z_TEST(iopc_check_field_name) { /* {{{ */
+    Z_TEST(iopc_check_names) { /* {{{ */
         SB_1k(err);
 
         Z_ASSERT_N(iopc_check_field_name(LSTR("validFieldName"), &err));
         Z_ASSERT_NEG(iopc_check_field_name(LSTR("INVALID_FIELD_NAME"), &err));
+
+#define T_KO(_check, _name, _error)                                          \
+    do {                                                                     \
+        Z_ASSERT_NEG(_check(LSTR(_name), &err));                             \
+        Z_ASSERT_STREQUAL(err.data, _error);                                 \
+        Z_ASSERT_NEG(_check(LSTR(_name), NULL));                             \
+    } while (0)
+
+        T_KO(iopc_check_field_name, "", "empty name");
+        T_KO(iopc_check_field_name, "a_b", "a_b contains a _");
+        T_KO(iopc_check_field_name, "int", "int is a reserved keyword");
+        T_KO(
+            iopc_check_field_name, "class",
+            "class is a keyword in some languages"
+        );
+        T_KO(
+            iopc_check_field_name, "Field",
+            "first field name character should be lowercase"
+        );
+
+        Z_ASSERT_N(iopc_check_type_name(LSTR("ValidTypeName"), &err));
+        T_KO(iopc_check_type_name, "", "empty name");
+        T_KO(
+            iopc_check_type_name, "type",
+            "`type': first character should be uppercase"
+        );
+#undef T_KO
     } Z_TEST_END;
     /* }}} */
 
@@ -1657,6 +1684,168 @@ Z_GROUP_EXPORT(iopsq) {
 
 Z_GROUP_EXPORT(iopc_dso) {
     MODULE_REQUIRE(iopc_dso);
+
+    Z_TEST(build, "build an IOP DSO, then load it") {
+        t_scope;
+        SB_1k(err);
+        QM(iopc_env, deps);
+        iop_env_t *iop_env;
+        iop_dso_t *dso;
+
+        Z_HELPER_RUN(
+            z_write_file("tst.iop", "package tst;\nstruct A { int a; };\n")
+        );
+        Z_ASSERT_N(
+            iopc_dso_build(
+                z_tmpdir_g.s, false, "tst.iop", &deps, z_tmpdir_g.s, &err
+            ),
+            "%pL", &err
+        );
+        Z_ASSERT_N(access(t_fmt("%pL/tst.iop.json", &z_tmpdir_g), F_OK));
+
+        iop_env = iop_env_new();
+        dso =
+            iop_dso_open(iop_env, t_fmt("%pL/tst.iop.so", &z_tmpdir_g), &err);
+        Z_ASSERT_P(dso, "%pL", &err);
+        {
+            iop_env_ctx_scope(iop_env, iop_env_ctx);
+
+            Z_ASSERT_P(iop_env_ctx_get_struct(iop_env_ctx, LSTR("tst.A")));
+        }
+        iop_dso_close(&dso);
+        iop_env_delete(&iop_env);
+    } Z_TEST_END;
+
+    Z_TEST(build_deps, "build an IOP DSO with buffered dependencies") {
+        t_scope;
+        SB_1k(err);
+        QM(iopc_env, deps);
+
+        /* The packages of the dependencies are not compiled into the DSO:
+         * it gets them from the environment that loads it. */
+        qm_add(
+            iopc_env, &deps, "dep",
+            t_strdup("package dep;\nstruct B { int b; };")
+        );
+        Z_HELPER_RUN(
+            z_write_file("tst.iop", "package tst;\nstruct A { dep.B b; };\n")
+        );
+        Z_ASSERT_N(
+            iopc_dso_build(
+                z_tmpdir_g.s, false, "tst.iop", &deps, z_tmpdir_g.s, &err
+            ),
+            "%pL", &err
+        );
+        Z_ASSERT_N(access(t_fmt("%pL/tst.iop.so", &z_tmpdir_g), F_OK));
+        qm_wipe(iopc_env, &deps);
+    } Z_TEST_END;
+
+    Z_TEST(build_iopc_errors, "errors of iopc in the build of an IOP DSO") {
+        t_scope;
+        QM(iopc_env, deps);
+        int res;
+
+        /* An error of the second pass of the typer */
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst;\nstruct A { byte a = 200; };\n",
+            "invalid default value on byte field: 200"
+        ));
+
+        /* A dependency that the package does not use is built too */
+        qm_add(iopc_env, &deps, "dep", t_strdup("package dep;\nstruct B {"));
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst;\nstruct A { int a; };\n",
+            "unexpected end of file"
+        ));
+        qm_wipe(iopc_env, &deps);
+
+        /* Restore the range before the checks, so that a failure does not
+         * change the range of the next tests. */
+        iopc_dso_set_class_id_range(10, 20);
+        res = z_build_dso_error(
+            &deps, "package tst;\nclass A : 5 { int a; };\n",
+            "id is too small (must be >= 10, got 5)"
+        );
+        if (res >= 0) {
+            res = z_build_dso_error(
+                &deps, "package tst;\nclass A : 21 { int a; };\n",
+                "id is too large (must be <= 20, got 21)"
+            );
+        }
+        iopc_dso_set_class_id_range(0, 0xFFFF);
+        Z_HELPER_RUN(res);
+    } Z_TEST_END;
+
+    Z_TEST(build_compile_error, "error of the C compiler") {
+        t_scope;
+        SB_1k(err);
+        QM(iopc_env, deps);
+        int stderr_fd;
+        int null_fd;
+        int res;
+
+        /* A directory has the name of the DSO */
+        Z_HELPER_RUN(
+            z_write_file("tst.iop", "package tst;\nstruct A { int a; };\n")
+        );
+        Z_ASSERT_N(mkdir(t_fmt("%s/tst.iop.so", z_tmpdir_g.s), 0755));
+
+        /* Hide the errors that the compiler prints */
+        stderr_fd = dup(STDERR_FILENO);
+        null_fd = open("/dev/null", O_WRONLY);
+        if (stderr_fd < 0 || null_fd < 0) {
+            p_close(&stderr_fd);
+            p_close(&null_fd);
+            Z_ASSERT(false, "cannot hide the error output");
+        }
+        dup2(null_fd, STDERR_FILENO);
+        res = iopc_dso_build(
+            z_tmpdir_g.s, false, "tst.iop", &deps, z_tmpdir_g.s, &err
+        );
+        dup2(stderr_fd, STDERR_FILENO);
+        p_close(&stderr_fd);
+        p_close(&null_fd);
+
+        Z_ASSERT_NEG(res);
+        Z_ASSERT_STREQUAL(
+            err.data, t_fmt(
+                          "failed to build `%stst.iop.so`: "
+                          "cc returned 1",
+                          z_tmpdir_g.s
+                      )
+        );
+    } Z_TEST_END;
+
+    Z_TEST(build_errors, "errors of the build of an IOP DSO") {
+        t_scope;
+        SB_1k(err);
+        QM(iopc_env, deps);
+
+        Z_ASSERT_NEG(iopc_dso_build(
+            z_tmpdir_g.s, false, "tst.iop", &deps,
+            t_fmt("%pL/none", &z_tmpdir_g), &err
+        ));
+        Z_ASSERT(
+            lstr_startswith(
+                LSTR_SB_V(&err), LSTR("failed to create temporary directory")
+            ),
+            "%pL", &err
+        );
+
+        Z_ASSERT_NEG(iopc_dso_build(
+            z_tmpdir_g.s, false, "tst.iop", &deps, z_tmpdir_g.s, &err
+        ));
+        Z_ASSERT_STREQUAL(
+            err.data, "unable to open file `tst.iop` for reading"
+        );
+
+        qm_add(iopc_env, &deps, "dep", t_strdup("package dep;\nstruct B {"));
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst;\nstruct A { dep.B b; };\n",
+            "error: unexpected end of file"
+        ));
+        qm_wipe(iopc_env, &deps);
+    } Z_TEST_END;
 
     Z_TEST(build_json_error, "error on the JSON file of an IOP DSO") {
         t_scope;
