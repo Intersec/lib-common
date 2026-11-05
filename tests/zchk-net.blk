@@ -19,12 +19,28 @@
 #include <netdb.h>
 #include <lib-common/el.h>
 #include <lib-common/log.h>
-#include <lib-common/sctp-tools.h>
 #include <lib-common/net.h>
+#include <lib-common/sctp-tools.h>
 #include <lib-common/thr.h>
 #include <lib-common/unix.h>
 #include <lib-common/z.h>
 
+/* {{{ Helpers */
+
+static sockunion_t z_net_loopback_su(int port)
+{
+    sockunion_t su = {
+        .sin = {
+            .sin_family = AF_INET,
+            .sin_addr = {.s_addr = htonl(INADDR_LOOPBACK)},
+        },
+    };
+
+    sockunion_setport(&su, port);
+    return su;
+}
+
+/* }}} */
 /* {{{ net_addr */
 
 static struct {
@@ -499,20 +515,260 @@ Z_GROUP_EXPORT(net_addr) {
 /* }}} */
 /* {{{ sctp */
 
-static sockunion_t z_sctp_loopback(int port)
+static bool z_sctp_is_supported(void)
 {
-    sockunion_t su = {
-        .sin = {
-            .sin_family = AF_INET,
-            .sin_port = htons(port),
-            .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
-        },
-    };
+    int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP);
 
-    return su;
+    if (fd < 0) {
+        return false;
+    }
+    close(fd);
+    return true;
+}
+
+#define Z_SCTP_REQUIRE()                                                     \
+    do {                                                                     \
+        if (!z_sctp_is_supported()) {                                        \
+            Z_SKIP("the kernel does not support SCTP");                      \
+        }                                                                    \
+    } while (0)
+
+/* Bind `fd` on the loopback, on a port that the kernel picks. Without this
+ * bind, an association of the socket takes every address of the host. */
+static int z_sctp_bind_loopback(int fd)
+{
+    sockunion_t su = z_net_loopback_su(0);
+
+    return bind(fd, &su.sa, sockunion_len(&su));
+}
+
+/* Bind an SCTP socket of `type` on the loopback, on a port that the kernel
+ * picks. */
+static int z_sctp_bind(int type, int *port)
+{
+    int fd = socket(AF_INET, type, IPPROTO_SCTP);
+
+    if (fd < 0) {
+        return -1;
+    }
+    if (z_sctp_bind_loopback(fd) < 0) {
+        close(fd);
+        return -1;
+    }
+    *port = getsockport(fd, AF_INET);
+    return fd;
+}
+
+/* Traces of the notifications that z_sctp_recv_data() dumped. It stays
+ * empty in the builds without traces (NDEBUG). */
+static sb_t z_sctp_notifs_g;
+
+/* Receive the next data message of `fd`, and dump the notifications. */
+static int z_sctp_recv_data(
+    int fd, sb_t *data, sockunion_t *from, struct sctp_sndrcvinfo *sinfo
+)
+{
+    for (;;) {
+        socklen_t from_len = sizeof(*from);
+        int flags = 0;
+        int len;
+
+        sb_reset(data);
+        len = sctp_recvmsg(
+            fd, sb_grow(data, BUFSIZ), BUFSIZ, &from->sa, &from_len, sinfo,
+            &flags
+        );
+        RETHROW(len);
+        __sb_fixlen(data, len);
+        if (!(flags & MSG_NOTIFICATION)) {
+            return len;
+        }
+        log_start_buffering(false);
+        sctp_dump_notif(data->data, data->len);
+        tab_for_each_ptr(log, log_stop_buffering()) {
+            sb_addf(&z_sctp_notifs_g, "%pL\n", &log->msg);
+        }
+    }
 }
 
 Z_GROUP_EXPORT(sctp) {
+    Z_TEST(addr_len, "sctp_addr_len") {
+        struct {
+            struct sockaddr_in sin;
+            struct sockaddr_in6 sin6;
+            sa_family_t bad;
+        } __attribute__((aligned(8))) addrs = {
+            .sin.sin_family = AF_INET,
+            .sin6.sin6_family = AF_INET6,
+            .bad = AF_PACKET,
+        };
+
+        Z_ASSERT_EQ(sctp_addr_len((void *)&addrs, 0), 0);
+        Z_ASSERT_EQ(
+            sctp_addr_len((void *)&addrs, 2),
+            ssizeof(struct sockaddr_in) + ssizeof(struct sockaddr_in6)
+        );
+
+        errno = 0;
+        Z_ASSERT_NEG(sctp_addr_len((void *)&addrs, 3));
+        Z_ASSERT_EQ(errno, EINVAL);
+    } Z_TEST_END;
+
+    Z_TEST(one_to_many, "send, receive and peel off an association") {
+        SB_1k(data);
+        int srv;
+        int cli = -1;
+        int peeled = -1;
+        int port;
+        sockunion_t srv_su;
+        sockunion_t from;
+        struct sctp_sndrcvinfo sinfo;
+        sctp_assoc_t assoc_id = 0;
+        /* Room for 4 addresses, and for the header of the answer. */
+        sockunion_t peer_addrs[5];
+
+        Z_SCTP_REQUIRE();
+        sb_init(&z_sctp_notifs_g);
+
+        /* One-to-many server and client. */
+        srv = z_sctp_bind(SOCK_SEQPACKET, &port);
+        Z_ASSERT_N(srv);
+        Z_ASSERT_N(listen(srv, 1));
+        Z_ASSERT_N(sctp_enable_events(
+            srv, SCTP_DATA_IO_EV | SCTP_ASSOCIATION_EV | SCTP_ADDRESS_EV |
+                     SCTP_SEND_FAILURE_EV | SCTP_PEER_ERROR_EV |
+                     SCTP_SHUTDOWN_EV | SCTP_PARTIAL_DELIVERY_EV |
+                     SCTP_ADAPTATION_LAYER_EV
+        ));
+        srv_su = z_net_loopback_su(port);
+
+        cli = socket(AF_INET, SOCK_SEQPACKET, IPPROTO_SCTP);
+        Z_ASSERT_N(cli);
+        Z_ASSERT_N(sctp_enable_events(cli, SCTP_DATA_IO_EV));
+        Z_ASSERT_N(z_sctp_bind_loopback(cli));
+        Z_ASSERT_N(sctp_connectx_ng(cli, &srv_su.sa, 1, &assoc_id));
+        Z_ASSERT_NE(assoc_id, 0);
+
+        /* Client -> server. */
+        Z_ASSERT_EQ(
+            sctp_sendmsg(
+                cli, "hello", 5, &srv_su.sa, sockunion_len(&srv_su),
+                htonl(42), 0, 0, 0, 0
+            ),
+            5
+        );
+        p_clear(&sinfo, 1);
+        Z_ASSERT_EQ(z_sctp_recv_data(srv, &data, &from, &sinfo), 5);
+        Z_ASSERT_STREQUAL(data.data, "hello");
+        Z_ASSERT_EQ(ntohl(sinfo.sinfo_ppid), 42U);
+        Z_ASSERT_EQ(from.family, AF_INET);
+        Z_ASSERT_EQ(ntohl(from.sin.sin_addr.s_addr), INADDR_LOOPBACK);
+#ifndef NDEBUG
+        Z_ASSERT(strstr(z_sctp_notifs_g.data, "SCTP_ASSOC_CHANGE"));
+#endif
+
+        /* Peel the association off into a one-to-one socket. */
+        Z_ASSERT_NEG(sctp_peeloff(srv, sinfo.sinfo_assoc_id + 1000));
+        peeled = sctp_peeloff(srv, sinfo.sinfo_assoc_id);
+        Z_ASSERT_N(peeled);
+
+        /* Server -> client, on the peeled socket. */
+        p_clear(&sinfo, 1);
+        sinfo.sinfo_ppid = htonl(43);
+        Z_ASSERT_EQ(sctp_send(peeled, "world!", 6, &sinfo, 0), 6);
+        p_clear(&sinfo, 1);
+        Z_ASSERT_EQ(z_sctp_recv_data(cli, &data, &from, &sinfo), 6);
+        Z_ASSERT_STREQUAL(data.data, "world!");
+        Z_ASSERT_EQ(ntohl(sinfo.sinfo_ppid), 43U);
+        Z_ASSERT_EQ(sockunion_getport(&from), port);
+
+        /* The peer of the peeled socket is the client. */
+        Z_ASSERT_EQ(
+            sctp_getaddrs(
+                peeled, SCTP_GET_PEER_ADDRS, 0, (void *)peer_addrs,
+                sizeof(peer_addrs)
+            ),
+            1
+        );
+        from = peer_addrs[0];
+        Z_ASSERT_EQ(from.family, AF_INET);
+        Z_ASSERT_EQ(ntohl(from.sin.sin_addr.s_addr), INADDR_LOOPBACK);
+        Z_ASSERT_NEG(sctp_getaddrs(
+            peeled, SCTP_GET_PEER_ADDRS, 0, (void *)peer_addrs, 1
+        ));
+
+        p_close(&peeled);
+        p_close(&cli);
+        p_close(&srv);
+        sb_wipe(&z_sctp_notifs_g);
+    } Z_TEST_END;
+
+    Z_TEST(connectx, "connect a one-to-one socket") {
+        int srv;
+        int cli;
+        int port;
+        sockunion_t srv_su;
+        sockunion_t bad_su = {.family = AF_PACKET};
+
+        Z_SCTP_REQUIRE();
+
+        srv = z_sctp_bind(SOCK_STREAM, &port);
+        Z_ASSERT_N(srv);
+        Z_ASSERT_N(listen(srv, 2));
+        srv_su = z_net_loopback_su(port);
+
+        /* An address of an unknown family. */
+        cli = socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP);
+        Z_ASSERT_N(cli);
+        Z_ASSERT_N(z_sctp_bind_loopback(cli));
+        errno = 0;
+        Z_ASSERT_NEG(sctp_connectx_ng(cli, &bad_su.sa, 1, NULL));
+        Z_ASSERT_EQ(errno, EINVAL);
+        errno = 0;
+        Z_ASSERT_NEG(sctp_connectx_old(cli, &bad_su.sa, 1));
+        Z_ASSERT_EQ(errno, EINVAL);
+
+        /* Without an association id. */
+        Z_ASSERT_N(sctp_connectx_ng(cli, &srv_su.sa, 1, NULL));
+        p_close(&cli);
+
+        /* With the old API. */
+        cli = socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP);
+        Z_ASSERT_N(cli);
+        Z_ASSERT_N(z_sctp_bind_loopback(cli));
+        Z_ASSERT_N(sctp_connectx_old(cli, &srv_su.sa, 1));
+        p_close(&cli);
+
+        p_close(&srv);
+    } Z_TEST_END;
+
+    Z_TEST(dump_notif, "sctp_dump_notif") {
+        t_scope;
+        union sctp_notification notif;
+        const qv_t(log_buffer) *logs;
+
+#ifdef NDEBUG
+        Z_SKIP("sctp_dump_notif() traces only in debug builds");
+#endif
+        p_clear(&notif, 1);
+        log_start_buffering(false);
+        notif.sn_header.sn_type = SCTP_SEND_FAILED;
+        sctp_dump_notif((char *)&notif, sizeof(struct sctp_send_failed));
+        notif.sn_header.sn_type = SCTP_REMOTE_ERROR;
+        sctp_dump_notif((char *)&notif, sizeof(struct sctp_remote_error));
+        notif.sn_header.sn_type = SCTP_PEER_ADDR_CHANGE;
+        sctp_dump_notif((char *)&notif, sizeof(struct sctp_paddr_change));
+        logs = log_stop_buffering();
+
+        Z_ASSERT_EQ(logs->len, 5);
+        Z_ASSERT_LSTREQUAL(logs->tab[0].msg, LSTR("SCTP_SEND_FAILED"));
+        Z_ASSERT_LSTREQUAL(logs->tab[2].msg, LSTR("SCTP_REMOTE_ERROR"));
+        Z_ASSERT_LSTREQUAL(
+            logs->tab[4].msg,
+            t_lstr_fmt("unknown type: %d", SCTP_PEER_ADDR_CHANGE)
+        );
+    } Z_TEST_END;
+
     Z_TEST(getaddrs_peer, "sctp_getaddrs: peer address") {
         union {
             struct sctp_getaddrs ga;
@@ -522,24 +778,21 @@ Z_GROUP_EXPORT(sctp) {
         } buf;
         const byte *past = buf.data + sizeof(struct sctp_getaddrs) +
                            sizeof(struct sockaddr_in);
-        sockunion_t su = z_sctp_loopback(0);
+        sockunion_t su;
         int srv;
         int cli;
         int peer;
+        int port;
         int res;
 
-        srv = socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP);
-        if (srv < 0) {
-            Z_SKIP("the kernel does not support SCTP");
-        }
-        Z_ASSERT_N(bind(srv, &su.sa, sockunion_len(&su)));
+        Z_SCTP_REQUIRE();
+        srv = z_sctp_bind(SOCK_STREAM, &port);
+        Z_ASSERT_N(srv);
         Z_ASSERT_N(listen(srv, 1));
         cli = socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP);
         Z_ASSERT_N(cli);
-        /* Without a bind, the association gets one address for each
-         * address of the host. */
-        Z_ASSERT_N(bind(cli, &su.sa, sockunion_len(&su)));
-        su = z_sctp_loopback(getsockport(srv, AF_INET));
+        Z_ASSERT_N(z_sctp_bind_loopback(cli));
+        su = z_net_loopback_su(port);
         Z_ASSERT_N(connect(cli, &su.sa, sockunion_len(&su)));
         peer = accept(srv, NULL, NULL);
         Z_ASSERT_N(peer);
@@ -608,13 +861,8 @@ Z_GROUP_EXPORT(sctp_tools) {
         lstr__array_t addrs = IOP_TYPED_ARRAY(lstr, &addr, 1);
         int nb_disconnects = 0;
         sctp_conn_t *listener;
-        int fd;
 
-        fd = socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP);
-        if (fd < 0) {
-            Z_SKIP("the kernel does not support SCTP");
-        }
-        p_close(&fd);
+        Z_SCTP_REQUIRE();
 
         /* The disconnection callback gets the listening context: its
          * private data is the counter. */
