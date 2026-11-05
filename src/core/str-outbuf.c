@@ -172,7 +172,7 @@ int ob_write_with(
         len = obc->length - obc->offset;
         iov[iovcnt++] = MAKE_IOVEC(obc->u.b + obc->offset, len);
         iov_size += len;
-        if (iov_size > PREPARE_AT_LEAST || iovcnt + 2 >= sizeof(iov)) {
+        if (iov_size > PREPARE_AT_LEAST || iovcnt + 2 >= countof(iov)) {
             goto doit;
         }
     }

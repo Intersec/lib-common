@@ -3535,6 +3535,41 @@ Z_GROUP_EXPORT(conv) {
 } Z_GROUP_END;
 
 /* }}} */
+/* {{{ outbuf */
+
+Z_GROUP_EXPORT(outbuf) {
+    Z_TEST(write_many_chunks, "write more buffers than IOV_MAX") {
+        t_scope;
+        const char *path = t_fmt("%*pM/outbuf", LSTR_FMT_ARG(z_tmpdir_g));
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        outbuf_t ob;
+        SB_1k(expected);
+        SB_1k(written);
+
+        /* Each chunk and the text before it take two buffers. */
+        Z_ASSERT_N(fd);
+        ob_init(&ob);
+        for (int i = 0; i < IOV_MAX; i++) {
+            outbuf_chunk_t *obc = p_new(outbuf_chunk_t, 1);
+
+            ob_adds(&ob, "-");
+            obc->u.p = &"0123456789"[i % 10];
+            obc->length = 1;
+            ob_add_chunk(&ob, obc);
+            sb_addf(&expected, "-%d", i % 10);
+        }
+        while (!ob_is_empty(&ob)) {
+            Z_ASSERT_N(ob_write(&ob, fd));
+        }
+        p_close(&fd);
+
+        Z_ASSERT_N(sb_read_file(&written, path));
+        Z_ASSERT_LSTREQUAL(LSTR_SB_V(&written), LSTR_SB_V(&expected));
+        ob_wipe(&ob);
+    } Z_TEST_END;
+} Z_GROUP_END;
+
+/* }}} */
 /* {{{ zlib */
 
 Z_GROUP_EXPORT(zlib) {
