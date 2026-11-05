@@ -511,6 +511,440 @@ Z_GROUP_EXPORT(net_addr) {
         Z_ASSERT_N(parse_http_url("https://host.com", true, &url));
         Z_ASSERT_EQ(url.port, 443);
     } Z_TEST_END;
+
+    Z_TEST(sockunion, "compare, hash and format the addresses") {
+        t_scope;
+        sockunion_t v4;
+        sockunion_t v4_other;
+        sockunion_t v6;
+        sockunion_t v6_other;
+        sockunion_t un = {.sunix = {.sun_family = AF_UNIX}};
+        sockunion_t un_other;
+        sockunion_t unknown = {.family = AF_UNSPEC};
+        char buf[INET6_ADDRSTRLEN];
+
+        Z_ASSERT_N(addr_info_str(&v4, "1.2.3.4", 80, AF_INET));
+        Z_ASSERT_N(addr_info_str(&v6, "1::2", 80, AF_INET6));
+        Z_ASSERT(!sockunion_equal(&v4, &v6));
+
+        v4_other = v4;
+        Z_ASSERT_EQ(sockunion_hash(&v4), sockunion_hash(&v4_other));
+        sockunion_setport(&v4_other, 81);
+        Z_ASSERT(!sockunion_equal(&v4, &v4_other));
+
+        v6_other = v6;
+        Z_ASSERT(sockunion_equal(&v6, &v6_other));
+        Z_ASSERT_EQ(sockunion_hash(&v6), sockunion_hash(&v6_other));
+        sockunion_setport(&v6_other, 81);
+        Z_ASSERT(!sockunion_equal(&v6, &v6_other));
+        sockunion_setport(&v6_other, 80);
+        v6_other.sin6.sin6_addr.s6_addr[15] = 3;
+        Z_ASSERT(!sockunion_equal(&v6, &v6_other));
+        Z_ASSERT_EQ(sockunion_len(&v6), sizeof(struct sockaddr_in6));
+        Z_ASSERT_EQ(sockunion_size(&v6), sizeof(struct sockaddr_in6));
+
+        /* UNIX socket path. */
+        pstrcpy(un.sunix.sun_path, sizeof(un.sunix.sun_path), "/a/sock");
+        un_other = un;
+        Z_ASSERT(sockunion_equal(&un, &un_other));
+        Z_ASSERT_EQ(sockunion_hash(&un), sockunion_hash(&un_other));
+        pstrcpy(
+            un_other.sunix.sun_path, sizeof(un_other.sunix.sun_path), "/a/b"
+        );
+        Z_ASSERT(!sockunion_equal(&un, &un_other));
+        Z_ASSERT_EQ(
+            sockunion_len(&un), offsetof(struct sockaddr_un, sun_path) + 7
+        );
+        Z_ASSERT_EQ(sockunion_size(&un), sizeof(struct sockaddr_un));
+        Z_ASSERT_ZERO(sockunion_getport(&un));
+        Z_ASSERT_LSTREQUAL(t_addr_fmt_lstr(&un), LSTR("/a/sock"));
+        Z_ASSERT_NEG(sockunion_gethost(&un, buf, sizeof(buf)));
+        Z_ASSERT_NULL(t_sockunion_gethost_lstr(&un).s);
+
+        /* UNIX socket in the abstract namespace. */
+        p_clear(&un.sunix.sun_path, 1);
+        pstrcpy(un.sunix.sun_path + 1, sizeof(un.sunix.sun_path) - 1, "abs");
+        Z_ASSERT_LSTREQUAL(t_addr_fmt_lstr(&un), LSTR("@abs"));
+
+        /* Unnamed UNIX socket. */
+        p_clear(&un.sunix.sun_path, 1);
+        Z_ASSERT_LSTREQUAL(t_addr_fmt_lstr(&un), LSTR("unknown unix socket"));
+
+        /* Unknown family. */
+        Z_ASSERT_LSTREQUAL(t_addr_fmt_lstr(&unknown), LSTR_EMPTY_V);
+        Z_ASSERT_EQ(sockunion_len(&unknown), (socklen_t)-1);
+        Z_ASSERT_EQ(sockunion_size(&unknown), (socklen_t)-1);
+    } Z_TEST_END;
+
+    Z_TEST(addr_parse, "parse the addresses") {
+        pstream_t host;
+        in_port_t port;
+
+#define T_OK(_s, _defport, _host, _port)                                     \
+    do {                                                                     \
+        Z_ASSERT_N(                                                          \
+            addr_parse_str((_s), &host, &port, (_defport)), "%s", _s         \
+        );                                                                   \
+        Z_ASSERT_LSTREQUAL(LSTR_PS_V(&host), LSTR(_host));                   \
+        Z_ASSERT_EQ(port, (_port));                                          \
+    } while (0)
+#define T_KO(_s, _defport)                                                   \
+    Z_ASSERT_NEG(addr_parse_str((_s), &host, &port, (_defport)), "%s", _s)
+
+        T_OK("host:80", -1, "host", 80);
+        T_OK("host", 42, "host", 42);
+        T_OK("[::1]:80", -1, "::1", 80);
+        T_OK("[::1]", 42, "::1", 42);
+        T_KO("", 42);
+        T_KO("host", -1);
+        T_KO("[::1", 42);
+        T_KO("[::1]", -1);
+        T_KO("[::1]x80", 42);
+        T_KO("host:", 42);
+        T_KO("host:0", 42);
+        T_KO("host:65536", 42);
+        T_KO("host:80x", 42);
+#undef T_KO
+#undef T_OK
+
+        /* The minimal port is configurable. */
+        Z_ASSERT_N(
+            addr_parse_minport(ps_initstr("host:0"), &host, &port, 0, -1)
+        );
+        Z_ASSERT_ZERO(port);
+    } Z_TEST_END;
+
+    Z_TEST(addr_resolve, "resolve the addresses") {
+        SB_1k(err);
+        sockunion_t su;
+        pstream_t host;
+        in_port_t port;
+        const qv_t(log_buffer) *logs;
+        int res;
+
+        Z_ASSERT_N(addr_resolve2(
+            "test", LSTR("127.0.0.1:80"), 1, -1, &su, &host, &port, &err
+        ));
+        Z_ASSERT_LSTREQUAL(LSTR_PS_V(&host), LSTR("127.0.0.1"));
+        Z_ASSERT_EQ(port, 80);
+        Z_ASSERT_EQ(sockunion_getport(&su), 80);
+
+        /* Parsing error. */
+        Z_ASSERT_NEG(addr_resolve2(
+            "test", LSTR("127.0.0.1:"), 1, -1, &su, NULL, NULL, &err
+        ));
+        Z_ASSERT_LSTREQUAL(
+            LSTR_SB_V(&err), LSTR("unable to parse test address `127.0.0.1:`")
+        );
+        Z_ASSERT_NEG(addr_resolve2(
+            "test", LSTR("127.0.0.1:"), 1, -1, &su, NULL, NULL, NULL
+        ));
+
+        /* Resolution error. The final dot skips the DNS search list. */
+        sb_reset(&err);
+        Z_ASSERT_NEG(
+            addr_resolve_with_err("test", LSTR("host.invalid.:80"), &su, &err)
+        );
+        Z_ASSERT_LSTREQUAL(
+            LSTR_SB_V(&err),
+            LSTR("unable to resolve test address `host.invalid.:80`")
+        );
+        Z_ASSERT_NEG(addr_resolve2(
+            "test", LSTR("host.invalid.:80"), 1, -1, &su, NULL, NULL, NULL
+        ));
+
+        log_start_buffering(false);
+        res = addr_resolve("test", LSTR("host.invalid.:80"), &su);
+        logs = log_stop_buffering();
+        Z_ASSERT_NEG(res);
+        Z_ASSERT_EQ(logs->len, 1);
+        Z_ASSERT_LSTREQUAL(
+            logs->tab[0].msg,
+            LSTR("unable to resolve test address `host.invalid.:80`")
+        );
+
+        /* A source address needs no port. */
+        Z_ASSERT_N(addr_source_resolve("src", LSTR("127.0.0.1"), &su, NULL));
+        Z_ASSERT_ZERO(sockunion_getport(&su));
+        Z_ASSERT_NEG(addr_source_resolve("src", LSTR("[::1"), &su, NULL));
+    } Z_TEST_END;
+
+    Z_TEST(addr_filter, "filter errors") {
+        addr_filter_t filter;
+        sockunion_t su;
+
+        Z_ASSERT_NEG(addr_filter_build(LSTR("1.1.1.1/33"), &filter));
+        Z_ASSERT_NEG(addr_filter_build(LSTR("1.1.1.1/-1"), &filter));
+        Z_ASSERT_NEG(addr_filter_build(LSTR("1.1.1.1/8x"), &filter));
+        Z_ASSERT_NEG(addr_filter_build(LSTR("::1/129"), &filter));
+        Z_ASSERT_NEG(addr_filter_build(LSTR("host/8"), &filter));
+
+        /* The family and the port of the peer must match. */
+        Z_ASSERT_N(addr_filter_build(LSTR("1.1.1.0/24"), &filter));
+        Z_ASSERT_N(addr_info_str(&su, "1::1", 80, AF_INET6));
+        Z_ASSERT_NEG(addr_filter_matches(&filter, &su));
+
+        Z_ASSERT_N(addr_info_str(&su, "1.1.1.1", 80, AF_INET));
+        Z_ASSERT_N(addr_filter_matches(&filter, &su));
+        filter.port = 80;
+        Z_ASSERT_N(addr_filter_matches(&filter, &su));
+        filter.port = 81;
+        Z_ASSERT_NEG(addr_filter_matches(&filter, &su));
+    } Z_TEST_END;
+} Z_GROUP_END;
+
+/* }}} */
+/* {{{ net_socket */
+
+/* Get a loopback TCP address on which nothing listens. */
+static int z_net_closed_port_su(sockunion_t *su)
+{
+    int sock;
+
+    *su = z_net_loopback_su(0);
+    sock = bindx(-1, su, 1, SOCK_STREAM, IPPROTO_TCP, 0);
+    Z_ASSERT_N(sock);
+    sockunion_setport(su, getsockport(sock, AF_INET));
+    p_close(&sock);
+
+    Z_HELPER_END;
+}
+
+/* Build a UNIX socket address in the abstract namespace. */
+static sockunion_t z_net_abstract_su(const char *name)
+{
+    sockunion_t su = {.sunix = {.sun_family = AF_UNIX}};
+
+    snprintf(
+        su.sunix.sun_path + 1, sizeof(su.sunix.sun_path) - 1,
+        "zchk-net-%d-%s", getpid(), name
+    );
+    return su;
+}
+
+/* Count the logs that contain the given string. */
+static int z_net_logs_count(const qv_t(log_buffer) *logs, const char *s)
+{
+    int res = 0;
+
+    tab_for_each_ptr(log, logs) {
+        res += lstr_contains(log->msg, LSTR(s));
+    }
+    return res;
+}
+
+Z_GROUP_EXPORT(net_socket) {
+    Z_TEST(socketpairx, "socket pairs, blocking or not") {
+        int sv[2];
+        const qv_t(log_buffer) *logs;
+        int res;
+
+        Z_ASSERT_N(socketpairx(AF_UNIX, SOCK_STREAM, 0, 0, sv));
+        Z_ASSERT(!(fcntl(sv[0], F_GETFL) & O_NONBLOCK));
+        Z_ASSERT(!(fcntl(sv[1], F_GETFL) & O_NONBLOCK));
+        p_close(&sv[0]);
+        p_close(&sv[1]);
+
+        Z_ASSERT_N(socketpairx(AF_UNIX, SOCK_STREAM, 0, O_NONBLOCK, sv));
+        Z_ASSERT(fcntl(sv[0], F_GETFL) & O_NONBLOCK);
+        Z_ASSERT(fcntl(sv[1], F_GETFL) & O_NONBLOCK);
+        p_close(&sv[0]);
+        p_close(&sv[1]);
+
+        /* TCP_NODELAY cannot be set on a UNIX socket: the pair is closed. */
+        sv[0] = sv[1] = -1;
+        log_start_buffering(false);
+        res = socketpairx(
+            AF_UNIX, SOCK_STREAM, 0, O_NONBLOCK | FD_FEAT_TCP_NODELAY, sv
+        );
+        logs = log_stop_buffering();
+        Z_ASSERT_NEG(res);
+        Z_ASSERT_EQ(z_net_logs_count(logs, "TCP_NODELAY"), 1);
+        Z_ASSERT_EQ(sv[0], -1);
+        Z_ASSERT_EQ(sv[1], -1);
+    } Z_TEST_END;
+
+    Z_TEST(bindx, "bind errors") {
+        sockunion_t sus[2] = {z_net_loopback_su(0), z_net_loopback_su(0)};
+        sockunion_t su_unix = z_net_abstract_su("bindx");
+        const qv_t(log_buffer) *logs;
+        int pipe_fds[2];
+        int sock;
+        int sock2;
+
+        /* Several addresses are only allowed in SCTP. */
+        errno = 0;
+        Z_ASSERT_NEG(bindx(-1, sus, 2, SOCK_STREAM, IPPROTO_TCP, 0));
+        Z_ASSERT_EQ(errno, EINVAL);
+
+        /* SO_REUSEADDR does not allow a bind to a listening port. */
+        sock = listenx(-1, sus, 1, SOCK_STREAM, IPPROTO_TCP, 0);
+        Z_ASSERT_N(sock);
+        sockunion_setport(&sus[0], getsockport(sock, AF_INET));
+        errno = 0;
+        Z_ASSERT_NEG(bindx(-1, sus, 1, SOCK_STREAM, IPPROTO_TCP, 0));
+        Z_ASSERT_EQ(errno, EADDRINUSE);
+        p_close(&sock);
+
+        /* SO_REUSEADDR cannot be set on a pipe. */
+        Z_ASSERT_N(pipe(pipe_fds));
+        errno = 0;
+        Z_ASSERT_NEG(bindx(pipe_fds[0], sus, 1, SOCK_STREAM, IPPROTO_TCP, 0));
+        Z_ASSERT_EQ(errno, ENOTSOCK);
+        p_close(&pipe_fds[0]);
+        p_close(&pipe_fds[1]);
+
+        /* A datagram socket, on an existing socket. */
+        sock = socket(AF_INET, SOCK_DGRAM, 0);
+        Z_ASSERT_N(sock);
+        Z_ASSERT_EQ(
+            bindx(sock, &sus[1], 1, SOCK_DGRAM, IPPROTO_UDP, 0), sock
+        );
+        Z_ASSERT_GT(getsockport(sock, AF_INET), 0);
+        p_close(&sock);
+
+        /* A UNIX socket. */
+        sock = bindx(-1, &su_unix, 1, SOCK_STREAM, 0, O_NONBLOCK);
+        Z_ASSERT_N(sock);
+        sock2 = bindx(-1, &su_unix, 1, SOCK_STREAM, 0, 0);
+        Z_ASSERT_NEG(sock2);
+        Z_ASSERT_EQ(errno, EADDRINUSE);
+        p_close(&sock);
+
+        /* TCP_NODELAY cannot be set on a UNIX socket. */
+        log_start_buffering(false);
+        sock = bindx(-1, &su_unix, 1, SOCK_STREAM, 0, FD_FEAT_TCP_NODELAY);
+        logs = log_stop_buffering();
+        Z_ASSERT_NEG(sock);
+        Z_ASSERT_EQ(z_net_logs_count(logs, "TCP_NODELAY"), 1);
+    } Z_TEST_END;
+
+    Z_TEST(listenx, "listen errors") {
+        sockunion_t su = z_net_loopback_su(0);
+        int sock;
+
+        /* A datagram socket cannot listen. */
+        errno = 0;
+        Z_ASSERT_NEG(listenx(-1, &su, 1, SOCK_DGRAM, IPPROTO_UDP, 0));
+        Z_ASSERT_EQ(errno, EOPNOTSUPP);
+
+        /* The given socket is not closed on error. */
+        sock = socket(AF_INET, SOCK_DGRAM, 0);
+        Z_ASSERT_N(sock);
+        Z_ASSERT_NEG(listenx(sock, &su, 1, SOCK_DGRAM, IPPROTO_UDP, 0));
+        Z_ASSERT_N(fcntl(sock, F_GETFD));
+        p_close(&sock);
+
+        /* The binding errors are forwarded. */
+        Z_ASSERT_NEG(listenx(-1, &su, 2, SOCK_STREAM, IPPROTO_TCP, 0));
+    } Z_TEST_END;
+
+    Z_TEST(connectx, "connect errors") {
+        t_scope;
+        sockunion_t sus[2] = {z_net_loopback_su(0), z_net_loopback_su(0)};
+        sockunion_t src = z_net_loopback_su(0);
+        sockunion_t su_unix = z_net_abstract_su("connectx");
+        sockunion_t closed_su;
+        const qv_t(log_buffer) *logs;
+        int server;
+        int sock;
+        int peer;
+
+        server = listenx(-1, sus, 1, SOCK_STREAM, IPPROTO_TCP, 0);
+        Z_ASSERT_N(server);
+        sockunion_setport(&sus[0], getsockport(server, AF_INET));
+
+        /* Several addresses are only allowed in SCTP. */
+        errno = 0;
+        Z_ASSERT_NEG(connectx(-1, sus, 2, SOCK_STREAM, IPPROTO_TCP, 0));
+        Z_ASSERT_EQ(errno, EINVAL);
+
+        /* The source address cannot be bound: the server uses it. */
+        errno = 0;
+        Z_ASSERT_NEG(
+            connectx_as(-1, sus, 1, sus, SOCK_STREAM, IPPROTO_TCP, 0, 0)
+        );
+        Z_ASSERT_EQ(errno, EADDRINUSE);
+
+        /* A blocking connection with a timeout and a source address. */
+        sock = connectx_as(-1, sus, 1, &src, SOCK_STREAM, IPPROTO_TCP, 0, 1);
+        Z_ASSERT_N(sock);
+        Z_ASSERT_EQ(socket_connect_status(sock), 1);
+        peer = acceptx(server, 0);
+        Z_ASSERT_N(peer);
+        Z_ASSERT_LSTREQUAL(
+            t_get_peer_address(peer), t_get_sock_address(sock)
+        );
+        Z_ASSERT_LSTREQUAL(t_get_peer_address(sock), t_addr_fmt_lstr(sus));
+        p_close(&peer);
+        p_close(&sock);
+        p_close(&server);
+
+        /* A blocking connection to a closed port is refused. */
+        Z_HELPER_RUN(z_net_closed_port_su(&closed_su));
+        errno = 0;
+        Z_ASSERT_NEG(
+            connectx(-1, &closed_su, 1, SOCK_STREAM, IPPROTO_TCP, 0)
+        );
+        Z_ASSERT_EQ(errno, ECONNREFUSED);
+
+        /* A non-blocking connection reports the refusal later. */
+        sock =
+            connectx(-1, &closed_su, 1, SOCK_STREAM, IPPROTO_TCP, O_NONBLOCK);
+        Z_ASSERT_N(sock);
+        Z_ASSERT_EQ(
+            poll(&(struct pollfd){.fd = sock, .events = POLLOUT}, 1, 1000), 1
+        );
+        errno = 0;
+        Z_ASSERT_NEG(socket_connect_status(sock));
+        Z_ASSERT_EQ(errno, ECONNREFUSED);
+        p_close(&sock);
+
+        /* TCP_NODELAY cannot be set on a UNIX socket. */
+        server = listenx(-1, &su_unix, 1, SOCK_STREAM, 0, 0);
+        Z_ASSERT_N(server);
+        log_start_buffering(false);
+        sock = connectx(-1, &su_unix, 1, SOCK_STREAM, 0, FD_FEAT_TCP_NODELAY);
+        logs = log_stop_buffering();
+        Z_ASSERT_NEG(sock);
+        Z_ASSERT_EQ(z_net_logs_count(logs, "TCP_NODELAY"), 1);
+
+        /* Same on accept. */
+        sock = connectx(-1, &su_unix, 1, SOCK_STREAM, 0, 0);
+        Z_ASSERT_N(sock);
+        log_start_buffering(false);
+        peer = acceptx(server, FD_FEAT_TCP_NODELAY);
+        logs = log_stop_buffering();
+        Z_ASSERT_NEG(peer);
+        Z_ASSERT_EQ(z_net_logs_count(logs, "TCP_NODELAY"), 1);
+        p_close(&sock);
+        p_close(&server);
+    } Z_TEST_END;
+
+    Z_TEST(sock_address, "socket addresses") {
+        t_scope;
+        sockunion_t su = z_net_loopback_su(0);
+        int sock;
+        int fd;
+
+        sock = bindx(-1, &su, 1, SOCK_STREAM, IPPROTO_TCP, 0);
+        Z_ASSERT_N(sock);
+        sockunion_setport(&su, getsockport(sock, AF_INET));
+        Z_ASSERT_LSTREQUAL(t_get_sock_address(sock), t_addr_fmt_lstr(&su));
+
+        /* The socket is not connected. */
+        Z_ASSERT_LSTREQUAL(t_get_peer_address(sock), LSTR_EMPTY_V);
+        p_close(&sock);
+
+        /* Not a socket. */
+        fd = open("/dev/null", O_RDONLY);
+        Z_ASSERT_N(fd);
+        Z_ASSERT_ZERO(getsockport(fd, AF_INET));
+        Z_ASSERT_LSTREQUAL(t_get_sock_address(fd), LSTR_EMPTY_V);
+        Z_ASSERT_LSTREQUAL(t_get_peer_address(fd), LSTR_EMPTY_V);
+        Z_ASSERT_NEG(socket_connect_status(fd));
+        p_close(&fd);
+    } Z_TEST_END;
 } Z_GROUP_END;
 
 /* }}} */
