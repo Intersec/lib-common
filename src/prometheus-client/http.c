@@ -42,7 +42,7 @@ static void metrics_query_on_done(httpd_query_t *q)
 
     /* Send request headers */
     ob = httpd_reply_hdrs_start(q, HTTP_CODE_OK, true);
-    ob_adds(ob, "Content-Type: text/plain; version=0.0.4\n");
+    ob_adds(ob, "Content-Type: text/plain; version=0.0.4\r\n");
     httpd_reply_hdrs_done(q, -1, false);
 
     /* Reply with metrics data */

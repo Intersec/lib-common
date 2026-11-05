@@ -291,6 +291,10 @@ static int z_prom_http_server(void)
     Z_ASSERT(
         lstr_startswith(LSTR_SB_V(&answer), LSTR("HTTP/1.1 200 OK\r\n"))
     );
+    Z_ASSERT(lstr_contains(
+        LSTR_SB_V(&answer),
+        LSTR("\r\nContent-Type: text/plain; version=0.0.4\r\n")
+    ));
     Z_ASSERT(lstr_endswith(LSTR_SB_V(&answer), metrics));
 
     MODULE_RELEASE(prometheus_client);
