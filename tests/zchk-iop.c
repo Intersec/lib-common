@@ -152,6 +152,39 @@ static int z_check_iop_value_get_bpack_size(
 }
 
 /* }}} */
+/* {{{ zchk iop.iop_value_scalars */
+
+/* Load an integer with the C type of its IOP type, the way
+ * iop_value_from_field() fills iop_value_t.u. */
+static uint64_t z_iop_load_int(const void *ptr, iop_type_t type)
+{
+    switch (type) {
+    case IOP_T_I8:
+        return *(const int8_t *)ptr;
+    case IOP_T_U8:
+        return *(const uint8_t *)ptr;
+    case IOP_T_I16:
+        return *(const int16_t *)ptr;
+    case IOP_T_U16:
+        return *(const uint16_t *)ptr;
+    case IOP_T_ENUM:
+    case IOP_T_I32:
+        return *(const int32_t *)ptr;
+    case IOP_T_U32:
+        return *(const uint32_t *)ptr;
+    case IOP_T_I64:
+        return *(const int64_t *)ptr;
+    case IOP_T_U64:
+        return *(const uint64_t *)ptr;
+    case IOP_T_BOOL:
+        return *(const bool *)ptr;
+    default:
+        assert(false);
+        return 0;
+    }
+}
+
+/* }}} */
 /* {{{ zchk iop.dup_and_copy */
 
 typedef enum z_test_dup_and_copy_flags_t {
@@ -8925,6 +8958,117 @@ Z_GROUP_EXPORT(iop) {
         }
     } Z_TEST_END;
     /* }}} */
+    Z_TEST(
+        iop_value_scalars, "test the iop_value_t helpers on scalars"
+    ) { /* {{{ */
+        t_scope;
+        const iop_struct_t *structs[] = {
+            &tstiop__full_required__s,
+            &tstiop__full_opt__s,
+            &tstiop__full_repeated__s,
+        };
+
+        carray_for_each_entry(st, structs) {
+            void *obj = t_iop_new_desc(st);
+
+            for (int i = 0; i < st->fields_len; i++) {
+                const iop_field_t *f = &st->fields[i];
+                void *fptr = iop_field_get_ptr(f, obj);
+                iop_value_t in;
+                iop_value_t out;
+
+                if (!iop_type_is_scalar(f->type)) {
+                    continue;
+                }
+
+                p_clear(&in, 1);
+                switch (iop_value_field_from_type(f->type)) {
+                /* The bounds fill the width of each type. A store or a
+                 * load with a narrower C type changes them, and so does a
+                 * load with the wrong sign. */
+                case IOP_VALUE_I:
+                    in = iop_type_to_min(f->type);
+                    break;
+                case IOP_VALUE_U:
+                    in = iop_type_to_max(f->type);
+                    break;
+                case IOP_VALUE_D:
+                    in.d = 1.5;
+                    break;
+                case IOP_VALUE_S:
+                    in.s = LSTR("a");
+                    break;
+                default:
+                    break;
+                }
+
+                if (f->repeat == IOP_R_REPEATED) {
+                    iop_array_i8_t *arr = fptr;
+                    const void *elem;
+
+                    Z_ASSERT_EQ(
+                        iop_value_from_field(obj, f, &out), IOP_FIELD_ERROR
+                    );
+                    /* lstr_t is the largest scalar type. */
+                    arr->tab = (void *)t_new(lstr_t, 2);
+                    arr->len = 2;
+                    Z_ASSERT_N(iop_value_to_repeated_field(obj, f, 1, &in));
+                    elem = arr->tab + f->size;
+                    if (iop_type_is_string(f->type)) {
+                        Z_ASSERT_LSTREQUAL(*(const lstr_t *)elem, LSTR("a"));
+                    } else if (f->type == IOP_T_DOUBLE) {
+                        Z_ASSERT_DBL_EQ(*(const double *)elem, 1.5, 0);
+                    } else {
+                        Z_ASSERT_EQ(
+                            z_iop_load_int(elem, f->type), in.u, "%pL",
+                            &f->name
+                        );
+                    }
+                    continue;
+                }
+
+                if (f->repeat == IOP_R_OPTIONAL) {
+                    Z_ASSERT_NULL(iop_opt_field_getv(f->type, fptr));
+                    if (f->type != IOP_T_VOID) {
+                        Z_ASSERT_EQ(
+                            iop_value_from_field(obj, f, &out),
+                            IOP_FIELD_NOT_SET, "%pL", &f->name
+                        );
+                    }
+
+                    /* iop_set_opt_field() marks a scalar as present. */
+                    iop_set_opt_field(obj, f);
+                    Z_ASSERT_P(iop_opt_field_getv(f->type, fptr));
+                    iop_init_desc(st, obj);
+                }
+                iop_value_to_field(obj, f, &in);
+                if (f->repeat == IOP_R_OPTIONAL) {
+                    Z_ASSERT_P(iop_opt_field_getv(f->type, fptr));
+                }
+                if (f->type == IOP_T_VOID) {
+                    continue;
+                }
+
+                p_clear(&out, 1);
+                Z_ASSERT_N(iop_value_from_field(obj, f, &out));
+                switch (iop_value_field_from_type(f->type)) {
+                case IOP_VALUE_I:
+                case IOP_VALUE_U:
+                    Z_ASSERT_EQ(out.u, in.u, "%pL", &f->name);
+                    break;
+                case IOP_VALUE_D:
+                    Z_ASSERT_DBL_EQ(out.d, 1.5, 0);
+                    break;
+                case IOP_VALUE_S:
+                    Z_ASSERT_LSTREQUAL(out.s, LSTR("a"));
+                    break;
+                default:
+                    break;
+                }
+            }
+        }
+    } Z_TEST_END;
+    /* }}} */
     Z_TEST(nr_47521, "test bug while unpacking json with bunpack") { /* {{{ */
         /* test that bunpack does not crash when trying to unpack json */
         t_scope;
@@ -11751,6 +11895,21 @@ Z_GROUP_EXPORT(iop) {
         T(st, st);
 
 #undef T
+
+        /* The types that the union above does not have, and the size of a
+         * length. */
+        Z_ASSERT_ZERO(
+            iop_value_get_bpack_size(&(iop_value_t){}, IOP_T_VOID, NULL)
+        );
+        Z_ASSERT_EQ(
+            iop_value_get_bpack_size(
+                &(iop_value_t){.d = 1.5}, IOP_T_DOUBLE, NULL
+            ),
+            8U
+        );
+        Z_ASSERT_EQ(iop_get_len_bpack_size(1), 1U);
+        Z_ASSERT_EQ(iop_get_len_bpack_size(1 << 8), 2U);
+        Z_ASSERT_EQ(iop_get_len_bpack_size(1 << 16), 4U);
     } Z_TEST_END;
     /* }}} */
     Z_TEST(struct_packing, "check struct packing behavior") { /* {{{ */
@@ -11773,7 +11932,9 @@ Z_GROUP_EXPORT(iop) {
         Z_ASSERT(true);
     } Z_TEST_END;
     /* }}} */
-    Z_TEST(int_types_helpers, "integer types sign/size helpers") { /* {{{ */
+    Z_TEST(
+        int_types_helpers, "integer types sign/size helpers and type bounds"
+    ) { /* {{{ */
         struct {
             iop_type_t type;
             bool is_signed;
@@ -11786,15 +11947,41 @@ Z_GROUP_EXPORT(iop) {
         };
 
         carray_for_each_ptr(type, int_types) {
+            iop_value_t min = iop_type_to_min(type->type);
+            iop_value_t max = iop_type_to_max(type->type);
+            int bits = 8 * type->size;
+
             Z_ASSERT_EQ(
                 iop_int_type_is_signed(type->type), type->is_signed,
                 "wrong sign for type %s", iop_type_get_string_desc(type->type)
             );
+            if (type->is_signed) {
+                Z_ASSERT_EQ(
+                    min.i64, bits == 64 ? INT64_MIN : -(1LL << (bits - 1))
+                );
+                Z_ASSERT_EQ(
+                    max.i64, bits == 64 ? INT64_MAX : (1LL << (bits - 1)) - 1
+                );
+            } else {
+                Z_ASSERT_EQ(min.u64, 0U);
+                Z_ASSERT_EQ(
+                    max.u64, bits == 64 ? UINT64_MAX : (1ULL << bits) - 1
+                );
+            }
             Z_ASSERT_EQ(
                 iop_int_type_size(type->type), type->size,
                 "wrong size for type %s", iop_type_get_string_desc(type->type)
             );
         }
+
+        Z_ASSERT_EQ(iop_type_to_min(IOP_T_ENUM).i64, INT32_MIN);
+        Z_ASSERT_EQ(iop_type_to_max(IOP_T_ENUM).i64, INT32_MAX);
+        Z_ASSERT_EQ(iop_type_to_min(IOP_T_BOOL).u64, 0U);
+        Z_ASSERT_EQ(iop_type_to_max(IOP_T_BOOL).u64, 1U);
+        Z_ASSERT(isinf(iop_type_to_min(IOP_T_DOUBLE).d));
+        Z_ASSERT_LT(iop_type_to_min(IOP_T_DOUBLE).d, 0);
+        Z_ASSERT(isinf(iop_type_to_max(IOP_T_DOUBLE).d));
+        Z_ASSERT_GT(iop_type_to_max(IOP_T_DOUBLE).d, 0);
     } Z_TEST_END;
     /* }}} */
     Z_TEST(wsdl, "test generation of WSDL") { /* {{{ */
