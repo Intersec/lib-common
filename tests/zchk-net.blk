@@ -18,6 +18,7 @@
 
 #include <netdb.h>
 #include <lib-common/el.h>
+#include <lib-common/log.h>
 #include <lib-common/net.h>
 #include <lib-common/thr.h>
 #include <lib-common/z.h>
@@ -490,6 +491,28 @@ Z_GROUP_EXPORT(net_addr) {
         /* HTTPS port. */
         Z_ASSERT_N(parse_http_url("https://host.com", true, &url));
         Z_ASSERT_EQ(url.port, 443);
+    } Z_TEST_END;
+} Z_GROUP_END;
+
+/* }}} */
+/* {{{ sctp */
+
+Z_GROUP_EXPORT(sctp) {
+    Z_TEST(dump_notif_shutdown, "sctp_dump_notif: shutdown notification") {
+        union sctp_notification notif;
+        const qv_t(log_buffer) *logs;
+
+        /* A shutdown notification is shorter than a send-failed one. */
+        p_clear(&notif, 1);
+        notif.sn_header.sn_type = SCTP_SHUTDOWN_EVENT;
+        log_start_buffering(false);
+        sctp_dump_notif((char *)&notif, sizeof(struct sctp_shutdown_event));
+        logs = log_stop_buffering();
+        Z_ASSERT_P(logs);
+#ifndef NDEBUG
+        Z_ASSERT_EQ(logs->len, 1);
+        Z_ASSERT_LSTREQUAL(logs->tab[0].msg, LSTR("SCTP_SHUTDOWN_EVENT"));
+#endif
     } Z_TEST_END;
 } Z_GROUP_END;
 

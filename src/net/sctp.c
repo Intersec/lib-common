@@ -345,10 +345,10 @@ void sctp_dump_notif(char *buf, int len)
         break;
 
     case SCTP_SHUTDOWN_EVENT:
-        if (len < ssizeof(struct sctp_send_failed)) {
+        if (len < ssizeof(struct sctp_shutdown_event)) {
             e_fatal(
-                "invalid NOTIF send_failed: len = %d != %zd", len,
-                sizeof(struct sctp_send_failed)
+                "invalid NOTIF shutdown_event: len = %d != %zd", len,
+                sizeof(struct sctp_shutdown_event)
             );
         }
         e_trace(0, "SCTP_SHUTDOWN_EVENT");
