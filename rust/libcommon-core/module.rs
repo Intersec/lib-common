@@ -115,6 +115,7 @@
 #[allow(clippy::module_name_repetitions)]
 pub use crate::{c_module, c_module_method};
 
+use std::cell::{RefCell, RefMut};
 use std::error::Error;
 use std::os::raw::{c_int, c_void};
 use std::ptr;
@@ -145,7 +146,7 @@ type ShutdownFn<T> = Box<dyn Fn(&mut T) -> Result<(), Box<dyn Error>>>;
 // stays valid when `method_impls` grows.
 struct MethodImpl<T: ModuleContext, F> {
     // The module is static, so it outlives every call from C.
-    module: *mut InternalModule<T>,
+    module: *const InternalModule<T>,
     cb: F,
 }
 
@@ -158,9 +159,9 @@ impl<T: ModuleContext, F> AnyMethodImpl for MethodImpl<T, F> {}
 // Each closure type gets its own C callback, which knows the type of its custom data.
 unsafe extern "C" fn method_impl_void<T: ModuleContext, F: Fn(&mut T)>(custom_data: *mut c_void) {
     let data = unsafe { &*custom_data.cast::<MethodImpl<T, F>>() };
-    let module = unsafe { &mut *data.module };
+    let module = unsafe { &*data.module };
 
-    (data.cb)(module.ctx());
+    (data.cb)(&mut module.ctx());
 }
 
 unsafe extern "C" fn method_impl_int<T: ModuleContext, F: Fn(&mut T, c_int)>(
@@ -168,9 +169,9 @@ unsafe extern "C" fn method_impl_int<T: ModuleContext, F: Fn(&mut T, c_int)>(
     custom_data: *mut c_void,
 ) {
     let data = unsafe { &*custom_data.cast::<MethodImpl<T, F>>() };
-    let module = unsafe { &mut *data.module };
+    let module = unsafe { &*data.module };
 
-    (data.cb)(module.ctx(), arg);
+    (data.cb)(&mut module.ctx(), arg);
 }
 
 unsafe extern "C" fn method_impl_ptr<T: ModuleContext, F: Fn(&mut T, *mut c_void)>(
@@ -178,9 +179,9 @@ unsafe extern "C" fn method_impl_ptr<T: ModuleContext, F: Fn(&mut T, *mut c_void
     custom_data: *mut c_void,
 ) {
     let data = unsafe { &*custom_data.cast::<MethodImpl<T, F>>() };
-    let module = unsafe { &mut *data.module };
+    let module = unsafe { &*data.module };
 
-    (data.cb)(module.ctx(), arg);
+    (data.cb)(&mut module.ctx(), arg);
 }
 
 unsafe extern "C" fn method_impl_generic<T: ModuleContext, F: Fn(&mut T, data_t)>(
@@ -188,9 +189,9 @@ unsafe extern "C" fn method_impl_generic<T: ModuleContext, F: Fn(&mut T, data_t)
     custom_data: *mut c_void,
 ) {
     let data = unsafe { &*custom_data.cast::<MethodImpl<T, F>>() };
-    let module = unsafe { &mut *data.module };
+    let module = unsafe { &*data.module };
 
-    (data.cb)(module.ctx(), arg);
+    (data.cb)(&mut module.ctx(), arg);
 }
 
 // }}}
@@ -210,7 +211,7 @@ where
     initialize: Option<InitializeFn<T>>,
     shutdown: Option<ShutdownFn<T>>,
     method_impls: Vec<Box<dyn AnyMethodImpl>>,
-    ctx: Option<T>,
+    ctx: Option<RefCell<T>>,
 }
 
 impl<T> InternalModule<T>
@@ -230,40 +231,55 @@ where
     }
 
     /// Create the context and call the initialize closure.
-    pub fn initialize(&mut self, arg: *mut c_void) -> c_int {
-        self.ctx = Some(T::with_arg(arg));
+    ///
+    /// # Safety
+    ///
+    /// `this` points to the module of `c_module!()`, in the main thread, and no reference to the
+    /// module is alive.
+    pub unsafe fn initialize(this: *mut Self, arg: *mut c_void) -> c_int {
+        unsafe {
+            (*this).ctx = Some(RefCell::new(T::with_arg(arg)));
+        }
 
-        #[allow(clippy::missing_panics_doc)]
-        let ctx_ref = self
-            .ctx
-            .as_mut()
-            .expect("unable to get the context that was just created");
+        // Only shared references to the module live while the closure runs: the `RefCell` of the
+        // context catches a closure that gets the context again.
+        let this = unsafe { &*this };
 
-        if let Some(f) = &self.initialize
-            && let Err(e) = f(ctx_ref, arg)
+        if let Some(f) = &this.initialize
+            && let Err(e) = f(&mut this.ctx(), arg)
         {
-            eprintln!("error during initialization of module `{}`: {e}", self.name);
+            eprintln!("error during initialization of module `{}`: {e}", this.name);
             return -1;
         }
         0
     }
 
     /// Call the shutdown closure and drop the context.
-    pub fn shutdown(&mut self) -> c_int {
-        #[allow(clippy::missing_panics_doc)]
-        let ctx_ref = self.ctx.as_mut().expect("module was not initialized");
+    ///
+    /// # Safety
+    ///
+    /// `this` points to the module of `c_module!()`, in the main thread, and no reference to the
+    /// module is alive.
+    pub unsafe fn shutdown(this: *mut Self) -> c_int {
+        {
+            let this = unsafe { &*this };
+            // Borrow the context even without a shutdown closure: the take below must not drop a
+            // context that a guard still borrows.
+            let mut ctx = this.ctx();
 
-        let result = {
-            if let Some(f) = &self.shutdown
-                && let Err(e) = f(ctx_ref)
+            if let Some(f) = &this.shutdown
+                && let Err(e) = f(&mut ctx)
             {
-                eprintln!("error during shutdown of module `{}`: {e}", self.name);
+                eprintln!("error during shutdown of module `{}`: {e}", this.name);
                 return -1;
             }
-            0
-        };
-        self.ctx = None;
-        result
+        }
+
+        // Take the context out before its drop. A drop can run jobs, such as the drop of a
+        // `thr::Syn`: a job that calls `get_ctx()` then panics, instead of getting a context that
+        // is half dropped.
+        drop(unsafe { (*this).ctx.take() });
+        0
     }
 
     /// Get the current module.
@@ -277,20 +293,27 @@ where
         self.module
     }
 
-    /// Get the initialized context.
+    /// Borrow the initialized context.
     ///
     /// # Panics
     ///
-    /// Panic if the module has not been initialized.
-    pub fn ctx(&mut self) -> &mut T {
+    /// Panic if the module has not been initialized, or if the context is already borrowed: a
+    /// closure of the module, or the holder of a guard, ran code that gets the context again.
+    pub fn ctx(&self) -> RefMut<'_, T> {
         #[cfg(debug_assertions)]
         unsafe {
             thr_assert_is_main_thread();
         }
 
-        self.ctx.as_mut().unwrap_or_else(|| {
-            panic!("module `{}` is not initialized", self.name);
-        })
+        self.ctx
+            .as_ref()
+            .unwrap_or_else(|| {
+                panic!("module `{}` is not initialized", self.name);
+            })
+            .try_borrow_mut()
+            .unwrap_or_else(|_| {
+                panic!("the context of module `{}` is already borrowed", self.name);
+            })
     }
 }
 
@@ -493,7 +516,7 @@ where
     // Keep the closure of a method until the module dies, and return the custom data for C.
     fn keep_method_impl<F: 'static>(&mut self, cb: F) -> *mut c_void {
         let data = Box::new(MethodImpl {
-            module: &raw mut *self.internal_module,
+            module: &raw const *self.internal_module,
             cb,
         });
         self.internal_module.method_impls.push(data);
@@ -784,8 +807,10 @@ where
 ///
 /// # Context Access
 ///
-/// Within your module's code, you can access the context which is mutable using:
+/// The closures of the builder get a `&mut` to the context. Elsewhere in the module, `get_ctx()`
+/// returns a guard that dereferences to it:
 /// ```
+/// # use std::cell::RefMut;
 /// # use libcommon_core::module::{module_release, module_require};
 /// # use libcommon_core::c_module;
 ///
@@ -798,11 +823,16 @@ where
 /// # fn main() {
 /// #     module_require(my_module_get_module());
 /// #
-/// let ctx: &mut MyModuleContext = my_module_c_mod::get_ctx();
+/// let ctx: RefMut<'static, MyModuleContext> = my_module_c_mod::get_ctx();
 /// #
+/// #     drop(ctx);
 /// #     module_release(my_module_get_module());
 /// # }
 /// ```
+///
+/// The context is in a `RefCell`, so that two `&mut` to it never alias: `get_ctx()` panics
+/// while a closure of the module runs, or while a guard lives. Drop the guard before a call that
+/// can get the context again, such as a wait that runs the jobs of the main queue.
 ///
 /// # Safety
 ///
@@ -840,16 +870,17 @@ macro_rules! c_module {
                         $crate::module::InternalModule::new_const(stringify!($name));
 
                 extern "C" fn initialize(arg: *mut c_void) -> c_int {
-                    unsafe { MODULE.initialize(arg) }
+                    unsafe { $crate::module::InternalModule::initialize(&raw mut MODULE, arg) }
                 }
 
                 extern "C" fn shutdown() -> c_int {
-                    unsafe { MODULE.shutdown() }
+                    unsafe { $crate::module::InternalModule::shutdown(&raw mut MODULE) }
                 }
 
                 #[allow(unused)]
-                pub(super) fn get_ctx() -> &'static mut super::[<$name _ModuleContextType>] {
-                    unsafe { MODULE.ctx() }
+                pub(super) fn get_ctx(
+                ) -> std::cell::RefMut<'static, super::[<$name _ModuleContextType>]> {
+                    unsafe { (*&raw const MODULE).ctx() }
                 }
 
                 pub(super) fn get_module() -> *mut module_t {
@@ -1284,8 +1315,8 @@ mod test {
 
     use crate::bindings::data_t;
     use crate::module::{
-        method_run_generic, method_run_int, method_run_ptr, method_run_void, module_is_loaded,
-        module_provide, module_release, module_require,
+        InternalModule, method_run_generic, method_run_int, method_run_ptr, method_run_void,
+        module_is_loaded, module_provide, module_release, module_require,
     };
     use crate::test_sync::c_event_loop_guard;
 
@@ -1428,6 +1459,44 @@ mod test {
         assert!(!module_is_loaded(depend_on_module_get_module()));
         assert!(!module_is_loaded(needed_by_module_get_module()));
         assert!(unsafe { SHUTDOWN_MY_MODULE });
+    }
+
+    #[test]
+    #[should_panic(expected = "the context of module `borrowed_module` is already borrowed")]
+    fn get_ctx_twice_panics() {
+        let _guard = c_event_loop_guard();
+
+        // Keep the module out of C: after the expected panic, the test harness calls `exit()`,
+        // and the C destructor would shut down a module whose context is still borrowed. The
+        // test stays in Rust: a panic cannot unwind out of the C trampoline of a method.
+        let mut local = InternalModule::<ModuleCtx>::new_const("borrowed_module");
+        let module = &raw mut local;
+
+        unsafe {
+            InternalModule::initialize(module, ptr::null_mut());
+        }
+        let _ctx = unsafe { (*module).ctx() };
+        let _again = unsafe { (*module).ctx() };
+    }
+
+    #[test]
+    #[should_panic(expected = "the context of module `local_module` is already borrowed")]
+    fn shutdown_borrowed_ctx_panics() {
+        let _guard = c_event_loop_guard();
+
+        // The module has no shutdown closure: its shutdown must still check the borrow before it
+        // drops the context. The test calls `shutdown()` from Rust: a panic cannot unwind out of
+        // the C trampoline of `module_release()`.
+        let mut local = InternalModule::<ModuleCtx>::new_const("local_module");
+        let module = &raw mut local;
+
+        unsafe {
+            InternalModule::initialize(module, ptr::null_mut());
+        }
+        let _ctx = unsafe { (*module).ctx() };
+        unsafe {
+            InternalModule::shutdown(module);
+        }
     }
 }
 

@@ -195,7 +195,7 @@ unsafe fn farch_get_entry(
 // Unarchive and persist the entry given as a reference.
 fn farch_unarchive_persist_ref(entry: &farch_entry_t) -> lstr_t {
     let entry_addr = from_ref::<farch_entry_t>(entry).addr();
-    let ctx = farch_c_mod::get_ctx();
+    let mut ctx = farch_c_mod::get_ctx();
     let persisted_buf_1 = ctx.persisted.entry(entry_addr).or_insert_with(|| {
         let t_scope = TScope::new_scope();
         let t_buf = t_farch_unarchive_buf(&t_scope, entry);

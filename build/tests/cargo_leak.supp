@@ -1,2 +1,5 @@
 # Ignore leak from rust itself (rust#151367)
 leak:std::env::var::
+# Ignore the message of a panic: with `panic = "abort"`, a `should_panic` test exits before it
+# frees the message.
+leak:std::panicking::panic_handler
