@@ -1813,16 +1813,43 @@ static int t_yaml_env_check_alias_size(
 
 static void
 t_yaml_data_dup_ast(const yaml_data_t *nonnull src, yaml_data_t *nonnull dst);
+static void t_yaml_variable_dup(
+    const yaml_variable_t *nonnull src, yaml_variable_t *nonnull dst,
+    bool in_alias
+);
 
-/* Replace the variables of \p data, which \p depth collections hold, with
- * the values of \p vars. \p value_depths has the depth of each value. */
-static int t_yaml_scalar_replace_variables(
-    yaml_parse_t *nonnull env, yaml_data_t *nonnull data,
-    const yaml_obj_t *nonnull vars, const int *nonnull value_depths,
-    qm_t(str_value) *nonnull string_values, int depth
+/* Whether \p span is in the file \p file, or in a file that it includes. */
+static bool yaml_span_is_in_file(
+    const yaml_span_t *nonnull span, const yaml_parse_t *nonnull file
 )
 {
-    if (!data->variable) {
+    for (const yaml_parse_t *env = span->env; env;
+         env = env->included ? env->included->parent : NULL)
+    {
+        if (env == file) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/* Replace the variables of \p data, which \p depth collections hold, with
+ * the values of \p vars. \p value_depths has the depth of each value. Only
+ * the nodes of \p subfile, the included file, and of the files that it
+ * includes have variables to replace. */
+static int t_yaml_scalar_replace_variables(
+    yaml_parse_t *nonnull env, const yaml_parse_t *nonnull subfile,
+    yaml_data_t *nonnull data, const yaml_obj_t *nonnull vars,
+    const int *nonnull value_depths, qm_t(str_value) *nonnull string_values,
+    int depth
+)
+{
+    /* The uses of a variable share its value, so the walk can meet a value
+     * of \p vars again at another use. Its variables belong to the scope
+     * of the including file, even if the value is an include: an outer
+     * include binds them. */
+    if (!data->variable || !yaml_span_is_in_file(&data->span, subfile)) {
         return 0;
     }
 
@@ -1901,6 +1928,14 @@ static int t_yaml_scalar_replace_variables(
                 RETHROW(t_yaml_env_check_alias_size(env, &pair->data.span));
             } else {
                 *data = pair->data;
+                if (data->variable) {
+                    /* An outer include binds the variables of the scalar
+                     * at each use: each use takes its own set of names. */
+                    data->variable = t_new(yaml_variable_t, 1);
+                    t_yaml_variable_dup(
+                        pair->data.variable, data->variable, false
+                    );
+                }
             }
             return 0;
         }
@@ -1910,9 +1945,10 @@ static int t_yaml_scalar_replace_variables(
 }
 
 static int t_yaml_data_replace_variables(
-    yaml_parse_t *nonnull env, yaml_data_t *nonnull data,
-    const yaml_obj_t *nonnull vars, const int *nonnull value_depths,
-    qm_t(str_value) *nonnull string_values, int depth
+    yaml_parse_t *nonnull env, const yaml_parse_t *nonnull subfile,
+    yaml_data_t *nonnull data, const yaml_obj_t *nonnull vars,
+    const int *nonnull value_depths, qm_t(str_value) *nonnull string_values,
+    int depth
 )
 {
     /* The uses of a variable share its value. An outer include replaces a
@@ -1928,20 +1964,22 @@ static int t_yaml_data_replace_variables(
     switch (data->type) {
     case YAML_DATA_SCALAR:
         RETHROW(t_yaml_scalar_replace_variables(
-            env, data, vars, value_depths, string_values, depth
+            env, subfile, data, vars, value_depths, string_values, depth
         ));
         break;
     case YAML_DATA_SEQ:
         tab_for_each_ptr(elem, &data->seq->datas) {
             RETHROW(t_yaml_data_replace_variables(
-                env, elem, vars, value_depths, string_values, depth + 1
+                env, subfile, elem, vars, value_depths, string_values,
+                depth + 1
             ));
         }
         break;
     case YAML_DATA_OBJ:
         tab_for_each_ptr(kd, &data->obj->fields) {
             RETHROW(t_yaml_data_replace_variables(
-                env, &kd->data, vars, value_depths, string_values, depth + 1
+                env, subfile, &kd->data, vars, value_depths, string_values,
+                depth + 1
             ));
         }
         break;
@@ -1951,9 +1989,9 @@ static int t_yaml_data_replace_variables(
 }
 
 static int t_yaml_env_replace_variables(
-    yaml_parse_t *nonnull env, const yaml_obj_t *nonnull override,
-    qh_t(lstr) *nonnull vars_set, yaml_data_t *nonnull data,
-    qv_t(var_binding) *nullable bindings
+    yaml_parse_t *nonnull env, const yaml_parse_t *nonnull subfile,
+    const yaml_obj_t *nonnull override, qh_t(lstr) *nonnull vars_set,
+    yaml_data_t *nonnull data, qv_t(var_binding) *nullable bindings
 )
 {
     qm_t(str_value) string_values;
@@ -1973,7 +2011,7 @@ static int t_yaml_env_replace_variables(
     /* the included data starts at the depth of the include */
     t_qm_init(str_value, &string_values, override->fields.len);
     RETHROW(t_yaml_data_replace_variables(
-        env, data, override, value_depths, &string_values, env->depth
+        env, subfile, data, override, value_depths, &string_values, env->depth
     ));
 
     if (bindings) {
@@ -2256,9 +2294,9 @@ err:
 }
 
 static int t_yaml_env_handle_override(
-    yaml_parse_t *nonnull env, yaml_data_t *nonnull override,
-    qh_t(lstr) *nonnull vars, yaml__presentation_include__t *nullable pres,
-    yaml_data_t *nonnull out
+    yaml_parse_t *nonnull env, const yaml_parse_t *nonnull subfile,
+    yaml_data_t *nonnull override, qh_t(lstr) *nonnull vars,
+    yaml__presentation_include__t *nullable pres, yaml_data_t *nonnull out
 );
 
 static int t_yaml_env_handle_include(
@@ -2267,6 +2305,7 @@ static int t_yaml_env_handle_include(
 )
 {
     yaml__presentation_include__t *pres;
+    const yaml_parse_t *subfile;
     qh_t(lstr) vars;
     pstream_t path = ps_initlstr(&data->tag);
     yaml_data_t override = *data;
@@ -2281,9 +2320,13 @@ static int t_yaml_env_handle_include(
      */
     RETHROW(t_yaml_env_do_include(env, raw, LSTR_PS_V(&path), data, &vars));
     pres = data->presentation ? data->presentation->included : NULL;
+    /* t_yaml_env_do_include() adds the included file last */
+    subfile = *tab_last(&env->subfiles);
 
     /* Parse and apply override, including variable settings */
-    RETHROW(t_yaml_env_handle_override(env, &override, &vars, pres, data));
+    RETHROW(
+        t_yaml_env_handle_override(env, subfile, &override, &vars, pres, data)
+    );
 
     /* Save remaining unbounded variables into the current document. */
     yaml_env_add_vars(env, &vars);
@@ -4296,9 +4339,9 @@ static int t_yaml_env_merge_data(
  * \param[out]     pres  Presentation details.
  */
 static int t_yaml_env_set_variables(
-    yaml_parse_t *nonnull env, const yaml_data_t *nonnull var_bindings,
-    qh_t(lstr) *nonnull vars_set, yaml_data_t *nonnull ast,
-    yaml__presentation_include__t *nullable pres
+    yaml_parse_t *nonnull env, const yaml_parse_t *nonnull subfile,
+    const yaml_data_t *nonnull var_bindings, qh_t(lstr) *nonnull vars_set,
+    yaml_data_t *nonnull ast, yaml__presentation_include__t *nullable pres
 )
 {
     if (var_bindings->type != YAML_DATA_OBJ) {
@@ -4314,7 +4357,7 @@ static int t_yaml_env_set_variables(
         t_qv_init(&bindings, var_bindings->obj->fields.len);
 
         RETHROW(t_yaml_env_replace_variables(
-            env, var_bindings->obj, vars_set, ast, &bindings
+            env, subfile, var_bindings->obj, vars_set, ast, &bindings
         ));
 
         pres->variables = t_iop_new(yaml__presentation_variable_settings);
@@ -4323,7 +4366,7 @@ static int t_yaml_env_set_variables(
         );
     } else {
         RETHROW(t_yaml_env_replace_variables(
-            env, var_bindings->obj, vars_set, ast, NULL
+            env, subfile, var_bindings->obj, vars_set, ast, NULL
         ));
     }
 
@@ -4331,9 +4374,9 @@ static int t_yaml_env_set_variables(
 }
 
 static int t_yaml_env_handle_override(
-    yaml_parse_t *nonnull env, yaml_data_t *nonnull override,
-    qh_t(lstr) *nonnull vars, yaml__presentation_include__t *nullable pres,
-    yaml_data_t *nonnull out
+    yaml_parse_t *nonnull env, const yaml_parse_t *nonnull subfile,
+    yaml_data_t *nonnull override, qh_t(lstr) *nonnull vars,
+    yaml__presentation_include__t *nullable pres, yaml_data_t *nonnull out
 )
 {
     yaml_presentation_override_t *ov_pres = NULL;
@@ -4384,7 +4427,7 @@ static int t_yaml_env_handle_override(
         yaml_obj_t *obj = override->obj;
 
         RETHROW(t_yaml_env_set_variables(
-            env, &obj->fields.tab[0].data, vars, out, pres
+            env, subfile, &obj->fields.tab[0].data, vars, out, pres
         ));
         obj->fields.tab++;
         obj->fields.len--;
@@ -4442,13 +4485,15 @@ static int yaml_env_parse_anchor_name(
     return 0;
 }
 
-/* Copy the variables of anchored data into the copy of an alias. */
+/* Copy the variables of a data into another use of the data: the copy of
+ * an alias if \p in_alias is true. */
 static void t_yaml_variable_dup(
-    const yaml_variable_t *nonnull src, yaml_variable_t *nonnull dst
+    const yaml_variable_t *nonnull src, yaml_variable_t *nonnull dst,
+    bool in_alias
 )
 {
     *dst = *src;
-    dst->in_alias = true;
+    dst->in_alias = src->in_alias || in_alias;
     t_qh_init(lstr, &dst->var_names, qh_len(lstr, &src->var_names));
     qh_for_each_key(lstr, name, &src->var_names) {
         qh_add(lstr, &dst->var_names, &name);
@@ -4533,7 +4578,7 @@ t_yaml_data_dup_ast(const yaml_data_t *nonnull src, yaml_data_t *nonnull dst)
     }
     if (src->variable) {
         dst->variable = t_new(yaml_variable_t, 1);
-        t_yaml_variable_dup(src->variable, dst->variable);
+        t_yaml_variable_dup(src->variable, dst->variable, true);
     }
 
     switch (src->type) {

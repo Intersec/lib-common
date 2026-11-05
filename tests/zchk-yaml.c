@@ -4374,6 +4374,121 @@ Z_GROUP_EXPORT(yaml) {
         yaml_parse_delete(&env);
     } Z_TEST_END;
 
+    Z_TEST(variable_shared_value) {
+        t_scope;
+
+        /* Each use of a variable that holds another variable gets the value
+         * that an outer include binds to it. */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "sv_inner.yml", "- $(v)\n"
+                            "- $(v)\n"
+        ));
+        Z_HELPER_RUN(z_write_yaml_file(
+            "sv_mid.yml", "!include:sv_inner.yml\n"
+                          "variables:\n"
+                          "  v: $(w)\n"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            NULL, NULL, NULL, 0,
+            "!include:sv_mid.yml\n"
+            "variables:\n"
+            "  w: 5\n",
+
+            "- 5\n"
+            "- 5"
+        ));
+
+        /* The uses of a variable share a collection. The walk of an include
+         * meets the value that it binds again at the second use: the
+         * variables of that value belong to the including file. */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "sv_shared.yml", "- $(v)\n"
+                             "- - $(v)\n"
+        ));
+        Z_HELPER_RUN(z_write_yaml_file(
+            "sv_obj.yml", "!include:sv_shared.yml\n"
+                          "variables:\n"
+                          "  v:\n"
+                          "    k: $(w)\n"
+        ));
+        Z_HELPER_RUN(z_write_yaml_file(
+            "sv_pass.yml", "!include:sv_obj.yml\n"
+                           "variables:\n"
+                           "  w: $(w)\n"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            NULL, NULL, NULL, 0,
+            "!include:sv_pass.yml\n"
+            "variables:\n"
+            "  w: 1\n",
+
+            "- k: 1\n"
+            "- - k: 1"
+        ));
+        /* a value of "w" that holds "$(w)" does not hold itself */
+        Z_HELPER_RUN(z_write_yaml_file(
+            "sv_self.yml", "!include:sv_obj.yml\n"
+                           "variables:\n"
+                           "  w:\n"
+                           "    - $(w)\n"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            NULL, NULL, NULL, 0,
+            "!include:sv_self.yml\n"
+            "variables:\n"
+            "  w: 1\n",
+
+            "- k:\n"
+            "    - 1\n"
+            "- - k:\n"
+            "      - 1"
+        ));
+
+        /* the same when the value of "w" is an include */
+        Z_HELPER_RUN(z_write_yaml_file("sv_list.yml", "- $(w)\n"));
+        Z_HELPER_RUN(z_write_yaml_file(
+            "sv_self_inc.yml", "!include:sv_obj.yml\n"
+                               "variables:\n"
+                               "  w: !include:sv_list.yml\n"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            NULL, NULL, NULL, 0,
+            "!include:sv_self_inc.yml\n"
+            "variables:\n"
+            "  w: 1\n",
+
+            "- k:\n"
+            "    - 1\n"
+            "- - k:\n"
+            "      - 1"
+        ));
+        Z_HELPER_RUN(z_write_yaml_file("sv_k.yml", "k: $(v)\n"));
+        Z_HELPER_RUN(z_write_yaml_file(
+            "sv_two.yml", "- $(u)\n"
+                          "- $(u)\n"
+        ));
+        Z_HELPER_RUN(z_write_yaml_file(
+            "sv_u.yml", "!include:sv_two.yml\n"
+                        "variables:\n"
+                        "  u:\n"
+                        "    - $(v)\n"
+        ));
+        Z_HELPER_RUN(z_write_yaml_file(
+            "sv_v_inc.yml", "!include:sv_u.yml\n"
+                            "variables:\n"
+                            "  v: !include:sv_k.yml\n"
+        ));
+        Z_HELPER_RUN(t_z_yaml_test_parse_success(
+            NULL, NULL, NULL, 0,
+            "!include:sv_v_inc.yml\n"
+            "variables:\n"
+            "  v: 7\n",
+
+            "- - k: 7\n"
+            "- - k: 7"
+        ));
+    } Z_TEST_END;
+
     /* }}} */
     /* {{{ Variable in string */
 
