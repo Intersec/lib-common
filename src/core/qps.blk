@@ -3452,7 +3452,6 @@ int qps_check_leaks(qps_t *qps, qps_roots_t *roots)
         leakp += qps_report_pgerr(qps, roots->pages.tab[pos++], false);
     }
 
-    qps_roots_wipe(&actual_roots);
     if (leakh > 0) {
         logger_error(
             &qps->logger, "leak: %d handles among %d", leakh,
@@ -3465,6 +3464,7 @@ int qps_check_leaks(qps_t *qps, qps_roots_t *roots)
             actual_roots.pages.len
         );
     }
+    qps_roots_wipe(&actual_roots);
 
     THROW_ERR_IF(leakh);
     THROW_ERR_IF(leakp);
@@ -5037,6 +5037,20 @@ __asan_default_options(void)
 
 #include <lib-common/z.h>
 
+static bool
+z_logs_contain(const qv_t(log_buffer) *nullable logs, const char *text)
+{
+    if (!logs) {
+        return false;
+    }
+    tab_for_each_ptr(log, logs) {
+        if (lstr_contains(log->msg, LSTR(text))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static int run_snapshot(qps_t *qps)
 {
     qps_snapshot(qps, NULL, 0, ^(uint32_t i) { });
@@ -5276,6 +5290,36 @@ Z_GROUP_EXPORT(qps) {
 
         Z_CHECK_REOPEN("nr_20120827_2", false);
         Z_CHECK_HANDLE_FILLED(handle1, 36);
+        qps_close(&qps);
+    } Z_TEST_END;
+
+    Z_TEST(check_leaks, "report leaked handles and pages") {
+        qps_handle_t handles[2];
+        qps_pg_t pgs[2];
+        qps_roots_t roots;
+        const qv_t(log_buffer) *logs;
+        int res;
+        qps_t *qps = qps_create(z_tmpdir_g.s, "check_leaks", 0755, NULL, 0);
+
+        Z_ASSERT_P(qps);
+        qps_roots_init(&roots);
+        carray_for_each_pos(i, handles) {
+            Z_CHECK_ALLOC_AND_FILL(handles[i], 32);
+            pgs[i] = qps_pg_map(qps, 1);
+            Z_ASSERT(pgs[i]);
+        }
+
+        /* Missing roots are leaks. */
+        qv_append(&roots.handles, handles[0]);
+        qv_append(&roots.pages, pgs[0]);
+        log_start_buffering(false);
+        res = qps_check_leaks(qps, &roots);
+        logs = log_stop_buffering();
+        Z_ASSERT_NEG(res);
+        Z_ASSERT(z_logs_contain(logs, "leak: 1 handles among 2"));
+        Z_ASSERT(z_logs_contain(logs, "leak: 1 pages among 2"));
+
+        qps_roots_wipe(&roots);
         qps_close(&qps);
     } Z_TEST_END;
     MODULE_RELEASE(qps);
