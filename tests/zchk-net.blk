@@ -693,6 +693,105 @@ Z_GROUP_EXPORT(net_addr) {
     } Z_TEST_END;
 } Z_GROUP_END;
 
+#undef _G
+
+/* }}} */
+/* {{{ net_rate */
+
+static struct {
+    int ready_calls;
+    int fired;
+} z_rctl_g;
+
+static void z_rctl_consume(net_rctl_t *rctl)
+{
+    z_rctl_g.ready_calls++;
+    while (net_rctl_fire(rctl)) {
+        z_rctl_g.fired++;
+    }
+}
+
+/* Run the event loop until the rate controller computes a new slot. */
+static int z_rctl_wait_tick(net_rctl_t *rctl)
+{
+    uint16_t slot = rctl->slot;
+
+    for (int i = 0; i < 50 && rctl->slot == slot; i++) {
+        el_loop_timeout(10);
+    }
+    Z_ASSERT_NE(rctl->slot, slot, "the rate controller did not tick");
+
+    Z_HELPER_END;
+}
+
+Z_GROUP_EXPORT(net_rate) {
+    Z_TEST(init_slots, "the slots spread the rate evenly") {
+        unsigned slots[10];
+        unsigned exp_97[] = {9, 10, 10, 9, 10, 10, 9, 10, 10, 10};
+        unsigned exp_5[] = {0, 1, 0, 1, 0, 1, 0, 1, 0, 1};
+        unsigned exp_0[10] = {0};
+
+        net_rctl_init_slots(97, countof(slots), slots);
+        Z_ASSERT_EQUAL(slots, countof(slots), exp_97, countof(exp_97));
+
+        net_rctl_init_slots(5, countof(slots), slots);
+        Z_ASSERT_EQUAL(slots, countof(slots), exp_5, countof(exp_5));
+
+        net_rctl_init_slots(0, countof(slots), slots);
+        Z_ASSERT_EQUAL(slots, countof(slots), exp_0, countof(exp_0));
+    } Z_TEST_END;
+
+    Z_TEST(fire, "each tick allows the rate of its slot") {
+        net_rctl_t rctl;
+
+        p_clear(&z_rctl_g, 1);
+        net_rctl_init(&rctl, 97, &z_rctl_consume);
+        Z_ASSERT(!net_rctl_can_fire(&rctl));
+        Z_ASSERT(!net_rctl_fire(&rctl));
+
+        /* The first tick computes the second slot. */
+        net_rctl_start(&rctl);
+        Z_HELPER_RUN(z_rctl_wait_tick(&rctl));
+        Z_ASSERT_EQ(rctl.slot, 1);
+        Z_ASSERT_EQ(z_rctl_g.ready_calls, 1);
+        Z_ASSERT_EQ(z_rctl_g.fired, 10);
+        Z_ASSERT(!net_rctl_can_fire(&rctl));
+
+        net_rctl_wipe(&rctl);
+    } Z_TEST_END;
+
+    Z_TEST(slot_wrap, "the slots wrap, and the budget is capped") {
+        net_rctl_t rctl;
+
+        p_clear(&z_rctl_g, 1);
+        net_rctl_init(&rctl, 97, &z_rctl_consume);
+
+        /* Make the next tick wrap to the first slot with an almost full
+         * budget: it gives 9 more requests, capped to 30 (3 slots). */
+        rctl.slot = countof(rctl.rates) - 1;
+        rctl.remains = 25;
+        net_rctl_start(&rctl);
+        Z_HELPER_RUN(z_rctl_wait_tick(&rctl));
+        Z_ASSERT_EQ(rctl.slot, 0);
+        Z_ASSERT_EQ(z_rctl_g.fired, 30);
+
+        net_rctl_stop(&rctl);
+        Z_ASSERT_NULL(rctl.cron);
+        net_rctl_wipe(&rctl);
+    } Z_TEST_END;
+
+    Z_TEST(no_budget, "a tick without budget does not call back") {
+        net_rctl_t rctl;
+
+        p_clear(&z_rctl_g, 1);
+        net_rctl_init(&rctl, 0, &z_rctl_consume);
+        net_rctl_start(&rctl);
+        Z_HELPER_RUN(z_rctl_wait_tick(&rctl));
+        Z_ASSERT_EQ(z_rctl_g.ready_calls, 0);
+        net_rctl_wipe(&rctl);
+    } Z_TEST_END;
+} Z_GROUP_END;
+
 /* }}} */
 /* {{{ net_socket */
 

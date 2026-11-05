@@ -537,4 +537,43 @@ Z_GROUP_EXPORT(el) {
     } Z_TEST_END;
 } Z_GROUP_END;
 
+/* {{{ net_rate_blk */
+
+/* The other tests of the rate controller are in zchk-net.c, a C file that
+ * cannot hold blocks. */
+
+static int z_rctl_blk_fired_g;
+
+static void z_rctl_blk_init(net_rctl_t *rctl, int rate)
+{
+    net_rctl_init_blk(rctl, rate, ^{
+        while (net_rctl_fire(rctl)) {
+            z_rctl_blk_fired_g++;
+        }
+    });
+}
+
+Z_GROUP_EXPORT(net_rate_blk) {
+    Z_TEST(block, "the block callback of the rate controller") {
+        net_rctl_t rctl;
+
+        z_rctl_blk_fired_g = 0;
+        z_rctl_blk_init(&rctl, 97);
+        Z_ASSERT(rctl.is_blk);
+
+        /* The first tick computes the second slot. */
+        net_rctl_start(&rctl);
+        for (int i = 0; i < 50 && rctl.slot == 0; i++) {
+            el_loop_timeout(10);
+        }
+        Z_ASSERT_EQ(rctl.slot, 1, "the rate controller did not tick");
+        Z_ASSERT_EQ(z_rctl_blk_fired_g, 10);
+
+        net_rctl_wipe(&rctl);
+        Z_ASSERT(!rctl.is_blk);
+    } Z_TEST_END;
+} Z_GROUP_END;
+
+/* }}} */
+
 /* LCOV_EXCL_STOP */
