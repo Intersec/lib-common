@@ -12459,6 +12459,108 @@ Z_GROUP_EXPORT(iop) {
         Z_ASSERT_LSTREQUAL(LSTR_SB_V(&buf), expected);
     } Z_TEST_END;
     /* }}} */
+    Z_TEST(wsdl_content, "test the content of the WSDL") { /* {{{ */
+        iop_env_ctx_scope(_G.iop_env, iop_env_ctx);
+        const char *ns = "http://example.com/tstiop";
+        const char *addr = "http://localhost:1080/iop/";
+        qh_t(xwsdl_impl) impl;
+        SB_8k(buf);
+
+#define Z_ASSERT_WSDL_HAS(str)                                               \
+    Z_ASSERT_P(strstr(buf.data, (str)), "missing `%s`", (str))
+#define Z_ASSERT_WSDL_HAS_NOT(str)                                           \
+    Z_ASSERT_NULL(strstr(buf.data, (str)), "unexpected `%s`", (str))
+
+        /* The constraints and the default values of the fields. */
+        iop_xwsdl(
+            &buf, iop_env_ctx, &tstiop_wsdl__checks_mod__mod, NULL, ns, addr,
+            false, false
+        );
+        Z_ASSERT_WSDL_HAS("<minInclusive value=\"-10\" />");
+        Z_ASSERT_WSDL_HAS("<maxInclusive value=\"200\" />");
+        Z_ASSERT_WSDL_HAS("<minInclusive value=\"0\" />");
+        Z_ASSERT_WSDL_HAS(
+            "<minInclusive value=\"-1.50000000000000000e+00\" />"
+        );
+        Z_ASSERT_WSDL_HAS("<minLength value=\"2\" />");
+        Z_ASSERT_WSDL_HAS("<maxLength value=\"10\" />");
+        Z_ASSERT_WSDL_HAS("<pattern value=\"([a-z]*)*\" />");
+        Z_ASSERT_WSDL_HAS("<restriction base=\"base64Binary\">");
+        Z_ASSERT_WSDL_HAS("<minLength value=\"3\" />");
+        /* The WSDL does not show @nonZero yet: see the TODO in
+         * put_type_constraints(). */
+        Z_ASSERT_WSDL_HAS(
+            "<element name=\"nonZero\" "
+            "type=\"tns:intersec.int\" />"
+        );
+        Z_ASSERT_WSDL_HAS(
+            "<element name=\"tab\" minOccurs=\"1\" maxOccurs=\"3\">"
+        );
+        Z_ASSERT_WSDL_HAS_NOT("\"priv\"");
+        Z_ASSERT_WSDL_HAS("<!-- default: b=true -->");
+        Z_ASSERT_WSDL_HAS("<!-- default: i8=-1 -->");
+        Z_ASSERT_WSDL_HAS("<!-- default: u8=1 -->");
+        Z_ASSERT_WSDL_HAS("<!-- default: e=-1 -->");
+        Z_ASSERT_WSDL_HAS("<!-- default: d=1.50000000000000000e+00 -->");
+        Z_ASSERT_WSDL_HAS("<!-- default: s=str -->");
+        /* The WSDL does not show the default value of a bytes field. */
+        Z_ASSERT_WSDL_HAS_NOT("default: data=");
+
+        /* The authentication header, the enums, a union of exceptions and
+         * an asynchronous RPC. */
+        sb_reset(&buf);
+        iop_xwsdl(
+            &buf, iop_env_ctx, &tstiop__my_mod_a__mod, NULL, ns, addr, true,
+            true
+        );
+        Z_ASSERT_WSDL_HAS("<element name=\"callerIdentity\">");
+        Z_ASSERT_WSDL_HAS("<message name=\"identityHeader\">");
+        Z_ASSERT_WSDL_HAS(
+            "<soap:header use=\"literal\" "
+            "message=\"tns:identityHeader\" "
+            "part=\"requestHeader\" />"
+        );
+        Z_ASSERT_WSDL_HAS("<simpleType name=\"tstiop.MyEnumA\">");
+        Z_ASSERT_WSDL_HAS(
+            "<element name=\"k\" type=\"tns:tstiop.MyEnumA\" />"
+        );
+        Z_ASSERT_WSDL_HAS(
+            "<fault message=\"tns:a.funO.aFault\" "
+            "name=\"a.funO.aFault\" />"
+        );
+        Z_ASSERT_WSDL_HAS(
+            "<soap:fault name=\"a.funO.bFault\" "
+            "use=\"literal\" />"
+        );
+        Z_ASSERT_WSDL_HAS("<message name=\"a.funAsyncReq\">");
+        Z_ASSERT_WSDL_HAS_NOT("a.funAsyncRes");
+
+        /* Only the RPCs of the implementation. */
+        qh_init(xwsdl_impl, &impl);
+        xwsdl_register(&impl, tstiop__my_mod_a, a, fun_a);
+        sb_reset(&buf);
+        iop_xwsdl(
+            &buf, iop_env_ctx, &tstiop__my_mod_a__mod, &impl, ns, addr, false,
+            false
+        );
+        qh_wipe(xwsdl_impl, &impl);
+        Z_ASSERT_WSDL_HAS("<operation name=\"a.funA\">");
+        Z_ASSERT_WSDL_HAS_NOT("a.funb");
+
+        /* The aliases of an RPC. */
+        sb_reset(&buf);
+        iop_xwsdl(
+            &buf, iop_env_ctx, &tstiop_dox__my_module__mod, NULL, ns, addr,
+            false, false
+        );
+        Z_ASSERT_WSDL_HAS("<operation name=\"iface.funB\">");
+        Z_ASSERT_WSDL_HAS("<operation name=\"iface.funBal1\">");
+        Z_ASSERT_WSDL_HAS("<operation name=\"iface.funBal2\">");
+
+#undef Z_ASSERT_WSDL_HAS_NOT
+#undef Z_ASSERT_WSDL_HAS
+    } Z_TEST_END;
+    /* }}} */
     Z_TEST(iop_core_obj, "IOP core obj") { /* {{{ */
         Z_HELPER_RUN(test_iop_core_obj());
     } Z_TEST_END;

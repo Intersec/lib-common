@@ -29,3 +29,42 @@ interface I {
 module M {
     I i;
 };
+
+/* Types for the constraints and the default values in the WSDL. */
+
+struct Constraints {
+    @min(-10) @max(10)
+    byte i8;
+    @max(200)
+    ubyte u8;
+    @min(-1.5) @max(1.5)
+    double d;
+    @nonEmpty @minLength(2) @maxLength(10) @pattern("[a-z]*")
+    string s;
+    @minLength(3)
+    bytes data;
+    @nonZero
+    int nonZero;
+    @minOccurs(1) @maxOccurs(3) @min(0)
+    int[] tab;
+    @private
+    int? priv;
+};
+
+struct DefVal {
+    bool b = true;
+    byte i8 = -1;
+    ubyte u8 = 1;
+    E e = E_BAR;
+    double d = 1.5;
+    string s = "str";
+    bytes data = "data";
+};
+
+interface Checks {
+    check in Constraints out DefVal;
+};
+
+module ChecksMod {
+    Checks checks;
+};
