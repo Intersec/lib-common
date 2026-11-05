@@ -19,6 +19,8 @@
 #include <lib-common/iop-json.h>
 #include <lib-common/iop-yaml.h>
 #include <lib-common/iopc/iopc-iopsq.h>
+#include <lib-common/iopc/iopc.h>
+#include <lib-common/unix.h>
 #include <lib-common/z.h>
 
 #include "../iop/tstiop.iop.h"
@@ -542,6 +544,15 @@ static int z_field_index(const iop_struct_t *st, const char *name)
         }
     }
     return -1;
+}
+
+static int z_write_file(const char *name, const char *content)
+{
+    t_scope;
+    const char *path = t_fmt("%s/%s", z_tmpdir_g.s, name);
+
+    Z_ASSERT_N(xwrite_file(path, content, strlen(content)), "%s", path);
+    Z_HELPER_END;
 }
 
 /* }}} */
@@ -1596,6 +1607,60 @@ Z_GROUP_EXPORT(iopsq) {
     /* }}} */
 
     iop_env_delete(&iop_env);
+} Z_GROUP_END;
+
+Z_GROUP_EXPORT(iopc_dso) {
+    MODULE_REQUIRE(iopc_dso);
+
+    Z_TEST(build_json_error, "error on the JSON file of an IOP DSO") {
+        t_scope;
+        SB_1k(err);
+        QM(iopc_env, deps);
+        const qv_t(log_buffer) *logs;
+        DIR *dir;
+        int nb_files = 0;
+        int ret;
+
+        /* A directory has the name of the JSON file */
+        Z_HELPER_RUN(
+            z_write_file("tst.iop", "package tst;\nstruct A { int a; };\n")
+        );
+        Z_ASSERT_N(mkdir(t_fmt("%s/tst.iop.json", z_tmpdir_g.s), 0755));
+
+        /* The build keeps only the errors in its log buffer. If it does not
+         * stop this buffer, the warning after the build does not reach the
+         * outer buffer. */
+        log_start_buffering(false);
+        ret = iopc_dso_build(
+            z_tmpdir_g.s, false, "tst.iop", &deps, z_tmpdir_g.s, &err
+        );
+        e_warning("log after the build");
+        logs = log_stop_buffering();
+        Z_ASSERT_NEG(ret);
+        Z_ASSERT_P(logs);
+        Z_ASSERT_EQ(logs->len, 1);
+        Z_ASSERT_LSTREQUAL(logs->tab[0].msg, LSTR("log after the build"));
+        Z_ASSERT(
+            lstr_startswith(
+                LSTR_SB_V(&err), LSTR("failed to create json file")
+            ),
+            "%*pM", SB_FMT_ARG(&err)
+        );
+
+        /* The build removes its temporary directory */
+        dir = opendir(z_tmpdir_g.s);
+        Z_ASSERT_P(dir);
+        for (struct dirent *de; (de = readdir(dir));) {
+            if (de->d_name[0] != '.') {
+                nb_files++;
+            }
+        }
+        closedir(dir);
+        Z_ASSERT_EQ(nb_files, 2);
+        qm_wipe(iopc_env, &deps);
+    } Z_TEST_END;
+
+    MODULE_RELEASE(iopc_dso);
 } Z_GROUP_END;
 
 /* }}} */

@@ -230,14 +230,6 @@ int iopc_dso_build(
         goto iopc_build_error;
     }
 
-    /* move json to outdir */
-    path_extend(json_path, outdir, "%*pM.json", LSTR_FMT_ARG(pkgpath));
-    path_extend(path, tmppath, "%*pM.json", LSTR_FMT_ARG(pkgpath));
-    if (rename(path, json_path) < 0) {
-        sb_setf(err, "failed to create json file `%s`: %m", json_path);
-        return -1;
-    }
-
     qv_append(&sources, asprintf("-I%s", tmppath));
 
     path_extend(path, tmppath, "%*pM.c", LSTR_FMT_ARG(pkgpath));
@@ -265,6 +257,15 @@ int iopc_dso_build(
         }
     }
     log_stop_buffering();
+
+    /* move json to outdir */
+    path_extend(json_path, outdir, "%*pM.json", LSTR_FMT_ARG(pkgpath));
+    path_extend(path, tmppath, "%*pM.json", LSTR_FMT_ARG(pkgpath));
+    if (rename(path, json_path) < 0) {
+        sb_setf(err, "failed to create json file `%s`: %m", json_path);
+        ret = -1;
+        goto end;
+    }
 
     if (do_compile(&sources, so_path, &local_err) < 0) {
         sb_setf(
