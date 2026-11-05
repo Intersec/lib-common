@@ -10409,6 +10409,16 @@ static int zhttpd_static_query(const char *method, const char *path)
     Z_HELPER_END;
 }
 
+/* Write a file of \p content in the static directory of the server. */
+static int zhttpd_static_add_file(const char *name, lstr_t content)
+{
+    t_scope;
+    const char *path = t_fmt("%*pM/%s", LSTR_FMT_ARG(z_tmpdir_g), name);
+
+    Z_ASSERT_N(xwrite_file(path, content.s, content.len));
+    Z_HELPER_END;
+}
+
 /* Count the file descriptors open in the process. */
 static int z_count_open_fds(void)
 {
@@ -11090,6 +11100,150 @@ Z_GROUP_EXPORT(httpd) {
                                  LSTR("HTTP/1.1 200 OK\r\n")));
         zhttpd_cleanup();
         Z_ASSERT_EQ(z_count_open_fds(), nb_fds);
+    } Z_TEST_END;
+
+    Z_TEST(static_file, "serve a regular file of a static directory") {
+        t_scope;
+        /* Sun, 09 Sep 2001 01:46:40 GMT */
+        const struct timespec old[2] = {{.tv_sec = 1000000000},
+                                        {.tv_sec = 1000000000}};
+        lstr_t answer;
+        char *big;
+
+        Z_HELPER_RUN(zhttpd_static_add_file("hello.txt", LSTR("Hello")));
+
+        Z_HELPER_RUN(zhttpd_static_query("GET", "/hello.txt"));
+        answer = LSTR_SB_V(&zhttpd_g.read_buf);
+        Z_ASSERT(lstr_startswith(answer, LSTR("HTTP/1.1 200 OK\r\n")));
+        Z_ASSERT(
+            lstr_contains(answer, LSTR("\r\nContent-Type: text/plain\r\n")));
+        Z_ASSERT(lstr_contains(answer, LSTR("\r\nContent-Length: 5\r\n")));
+        /* A file modified less than 10 seconds ago may change again within
+         * the same second: its ETag is weak. */
+        Z_ASSERT(lstr_contains(answer, LSTR("\r\nETag: W/\"")));
+        Z_ASSERT(lstr_endswith(answer, LSTR("\r\n\r\nHello")));
+
+        Z_HELPER_RUN(zhttpd_static_query("HEAD", "/hello.txt"));
+        answer = LSTR_SB_V(&zhttpd_g.read_buf);
+        Z_ASSERT(lstr_startswith(answer, LSTR("HTTP/1.1 200 OK\r\n")));
+        Z_ASSERT(lstr_contains(answer, LSTR("\r\nContent-Length: 5\r\n")));
+        Z_ASSERT(lstr_endswith(answer, LSTR("\r\n\r\n")));
+
+        Z_ASSERT_N(utimensat(
+            AT_FDCWD, t_fmt("%*pM/hello.txt", LSTR_FMT_ARG(z_tmpdir_g)), old,
+            0));
+        Z_HELPER_RUN(zhttpd_static_query("GET", "/hello.txt"));
+        answer = LSTR_SB_V(&zhttpd_g.read_buf);
+        Z_ASSERT(lstr_contains(
+            answer,
+            LSTR("\r\nLast-Modified: Sun, 09 Sep 2001 01:46:40 GMT\r\n")));
+        Z_ASSERT(lstr_contains(answer, LSTR("\r\nETag: \"")));
+
+        /* A big file is mapped instead of read. */
+        big = t_new_raw(char, 32 << 10);
+        memset(big, 'b', 32 << 10);
+        Z_HELPER_RUN(
+            zhttpd_static_add_file("big.bin", LSTR_INIT_V(big, 32 << 10)));
+        Z_HELPER_RUN(zhttpd_static_query("GET", "/big.bin"));
+        answer = LSTR_SB_V(&zhttpd_g.read_buf);
+        Z_ASSERT(lstr_startswith(answer, LSTR("HTTP/1.1 200 OK\r\n")));
+        Z_ASSERT(
+            lstr_contains(answer, LSTR("\r\nContent-Length: 32768\r\n")));
+        Z_ASSERT(lstr_endswith(answer, LSTR_INIT_V(big, 32 << 10)));
+
+        zhttpd_cleanup();
+    } Z_TEST_END;
+
+    Z_TEST(static_file_not_found, "reject what is not a regular file") {
+        t_scope;
+        const char *sub = t_fmt("%*pM/sub", LSTR_FMT_ARG(z_tmpdir_g));
+
+        Z_ASSERT_N(mkdir(sub, 0755));
+        Z_ASSERT_N(symlink("/dev/null", t_fmt("%s/null", sub)));
+
+        Z_HELPER_RUN(zhttpd_static_query("GET", "/missing.txt"));
+        Z_ASSERT(lstr_startswith(LSTR_SB_V(&zhttpd_g.read_buf),
+                                 LSTR("HTTP/1.1 404 Not Found\r\n")));
+
+        /* A directory is only listed when its path ends with a slash. */
+        Z_HELPER_RUN(zhttpd_static_query("GET", "/sub"));
+        Z_ASSERT(lstr_startswith(LSTR_SB_V(&zhttpd_g.read_buf),
+                                 LSTR("HTTP/1.1 404 Not Found\r\n")));
+
+        /* A device is not served. */
+        Z_HELPER_RUN(zhttpd_static_query("GET", "/sub/null"));
+        Z_ASSERT(lstr_startswith(LSTR_SB_V(&zhttpd_g.read_buf),
+                                 LSTR("HTTP/1.1 404 Not Found\r\n")));
+
+        zhttpd_cleanup();
+    } Z_TEST_END;
+
+    Z_TEST(static_mime_types, "map the file extensions to a content type") {
+        static const struct {
+            const char *file;
+            const char *hdrs;
+        } tests[] = {
+            {"a.HTML", "Content-Type: text/html\r\n"},
+            {"a.txt.gz",
+             "Content-Encoding: gzip\r\nContent-Type: text/plain\r\n"},
+            {"a.tar.Z", "Content-Encoding: compress\r\n"
+                        "Content-Type: application/x-tar\r\n"},
+            {"a.xml.bz2",
+             "Content-Encoding: bzip2\r\nContent-Type: text/xml\r\n"},
+            {"a.tgz",
+             "Content-Type: application/x-tar\r\nContent-Encoding: gzip\r\n"},
+            /* Only the outer encoding is sent: the bzip2 of the extension is
+             * dropped. */
+            {"a.tbz2.gz",
+             "Content-Encoding: gzip\r\n"
+             "Content-Type: application/x-tar\r\nContent-Length"},
+            {"a.bin", "Content-Type: application/octet-stream\r\n"},
+            {"README", "Content-Type: application/octet-stream\r\n"},
+        };
+
+        carray_for_each_ptr(t, tests) {
+            t_scope;
+
+            Z_HELPER_RUN(zhttpd_static_add_file(t->file, LSTR("data")));
+            Z_HELPER_RUN(zhttpd_static_query("GET", t_fmt("/%s", t->file)));
+            Z_ASSERT(
+                lstr_contains(LSTR_SB_V(&zhttpd_g.read_buf), LSTR(t->hdrs)),
+                "%s: %*pM", t->file, SB_FMT_ARG(&zhttpd_g.read_buf));
+        }
+
+        zhttpd_cleanup();
+    } Z_TEST_END;
+
+    Z_TEST(static_dir_index, "list the content of a static directory") {
+        t_scope;
+        const char *sub = t_fmt("%*pM/sub", LSTR_FMT_ARG(z_tmpdir_g));
+        lstr_t answer;
+
+        Z_ASSERT_N(mkdir(sub, 0755));
+        Z_ASSERT_N(mkdir(t_fmt("%s/inner", sub), 0755));
+        Z_HELPER_RUN(zhttpd_static_add_file("sub/a.txt", LSTR("a")));
+        Z_HELPER_RUN(zhttpd_static_add_file("sub/.hidden", LSTR("h")));
+        Z_ASSERT_N(symlink("a.txt", t_fmt("%s/link", sub)));
+
+        Z_HELPER_RUN(zhttpd_static_query("GET", "/sub/"));
+        answer = LSTR_SB_V(&zhttpd_g.read_buf);
+        Z_ASSERT(lstr_startswith(answer, LSTR("HTTP/1.1 200 OK\r\n")));
+        Z_ASSERT(
+            lstr_contains(answer, LSTR("\r\nContent-Type: text/html\r\n")));
+        Z_ASSERT(
+            lstr_contains(answer, LSTR("<a href=\"a.txt\">a.txt</a><br>")));
+        Z_ASSERT(
+            lstr_contains(answer, LSTR("<a href=\"inner/\">inner/</a><br>")));
+        Z_ASSERT(!lstr_contains(answer, LSTR("hidden")));
+        Z_ASSERT(!lstr_contains(answer, LSTR("link")));
+        Z_ASSERT(lstr_endswith(answer, LSTR("</body></html>\r\n")));
+
+        Z_HELPER_RUN(zhttpd_static_query("HEAD", "/sub/"));
+        answer = LSTR_SB_V(&zhttpd_g.read_buf);
+        Z_ASSERT(lstr_startswith(answer, LSTR("HTTP/1.1 200 OK\r\n")));
+        Z_ASSERT(lstr_endswith(answer, LSTR("\r\n\r\n")));
+
+        zhttpd_cleanup();
     } Z_TEST_END;
 
     zhttpd_cleanup();
