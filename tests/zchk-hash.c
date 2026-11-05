@@ -52,6 +52,82 @@ static int z_test_murmur_hash3_x64_128(const lstr_t str)
     Z_HELPER_END;
 }
 
+/* The MurmurHash3 functions with the signature of SMHasher. The 32-bit
+ * hash is written in the CPU order, like the 128-bit ones. */
+typedef void(z_murmur_hash3_f)(
+    const void *key, size_t len, uint32_t seed, byte *out
+);
+
+static void
+z_murmur_hash3_x86_32(const void *key, size_t len, uint32_t seed, byte *out)
+{
+    put_unaligned_cpu32(out, murmur_hash3_x86_32(key, len, seed));
+}
+
+/* Feed the key one byte at a time: the calls fill the pending tail, and
+ * every fourth call completes it. */
+static void z_murmur_hash3_x86_32_by_byte(
+    const void *key, size_t len, uint32_t seed, byte *out
+)
+{
+    murmur_hash3_x86_32_ctx ctx;
+
+    murmur_hash3_x86_32_starts(&ctx, seed);
+    for (size_t i = 0; i < len; i++) {
+        murmur_hash3_x86_32_update(&ctx, (const byte *)key + i, 1);
+    }
+    murmur_hash3_x86_32_finish(&ctx, out);
+}
+
+static void
+z_murmur_hash3_x86_128(const void *key, size_t len, uint32_t seed, byte *out)
+{
+    murmur_hash3_x86_128(key, len, seed, out);
+}
+
+static void
+z_murmur_hash3_x64_128(const void *key, size_t len, uint32_t seed, byte *out)
+{
+    murmur_hash3_x64_128(key, len, seed, out);
+}
+
+static void z_murmur_hash3_x64_128_by_byte(
+    const void *key, size_t len, uint32_t seed, byte *out
+)
+{
+    murmur_hash3_x64_128_ctx_t ctx;
+
+    murmur_hash3_x64_128_starts(&ctx, seed);
+    for (size_t i = 0; i < len; i++) {
+        murmur_hash3_x64_128_update(&ctx, (const byte *)key + i, 1);
+    }
+    murmur_hash3_x64_128_finish(&ctx, out);
+}
+
+/** Compute the verification value of SMHasher for a MurmurHash3 function.
+ *
+ * SMHasher hashes the keys {}, {0}, {0, 1}, ..., {0, 1, ..., 254}, each one
+ * with the seed 256 minus its length. Then it hashes the concatenation of the
+ * 256 hashes with the seed 0. The verification value is the first four bytes
+ * of this hash, read as a little-endian integer. The reference implementation
+ * gives this value, and the keys cross every length of the tail.
+ */
+static uint32_t z_murmur_hash3_verification(z_murmur_hash3_f *hash, int size)
+{
+    byte key[256];
+    byte hashes[256 * 16];
+    byte final[16];
+
+    assert(size <= 16);
+    for (int i = 0; i < 256; i++) {
+        key[i] = i;
+        (*hash)(key, i, 256 - i, &hashes[i * size]);
+    }
+    (*hash)(hashes, 256 * size, 0, final);
+
+    return get_unaligned_le32(final);
+}
+
 Z_GROUP_EXPORT(hash) {
     Z_TEST(jenkins) {
         lstr_t s = LSTR("hakunamatata");
@@ -64,6 +140,7 @@ Z_GROUP_EXPORT(hash) {
         Z_ASSERT_EQ(
             jenkins_hash_ascii_lower(s_upper.s, s_upper.len), 0xb536a6ee
         );
+        Z_ASSERT_EQ(jenkins_hash_ascii_lower(s_upper.s, -1), 0xb536a6ee);
     } Z_TEST_END;
 
     Z_TEST(murmur_hash3_x86_32) {
@@ -161,6 +238,95 @@ Z_GROUP_EXPORT(hash) {
         TEST("0123456789abcdef0123456789abcdef");
 
 #undef TEST
+    } Z_TEST_END;
+
+    Z_TEST(murmur_hash3_smhasher, "verification values of SMHasher") {
+        Z_ASSERT_EQ(
+            z_murmur_hash3_verification(&z_murmur_hash3_x86_32, 4),
+            0xb0f57ee3u
+        );
+        Z_ASSERT_EQ(
+            z_murmur_hash3_verification(&z_murmur_hash3_x86_32_by_byte, 4),
+            0xb0f57ee3u
+        );
+        Z_ASSERT_EQ(
+            z_murmur_hash3_verification(&z_murmur_hash3_x86_128, 16),
+            0xb3ece62au
+        );
+        Z_ASSERT_EQ(
+            z_murmur_hash3_verification(&z_murmur_hash3_x64_128, 16),
+            0x6384ba69u
+        );
+        Z_ASSERT_EQ(
+            z_murmur_hash3_verification(&z_murmur_hash3_x64_128_by_byte, 16),
+            0x6384ba69u
+        );
+    } Z_TEST_END;
+
+    Z_TEST(jenkins_empty) {
+        jenkins_ctx ctx;
+        byte hash[4];
+
+        /* An update with no data does not change the hash. */
+        jenkins_starts(&ctx);
+        jenkins_update(&ctx, "hakuna", 6);
+        jenkins_update(&ctx, "", 0);
+        jenkins_update_ascii_lower(&ctx, "", 0);
+        jenkins_update(&ctx, "matata", 6);
+        jenkins_finish(&ctx, hash);
+        Z_ASSERT_EQ(get_unaligned_cpu32(hash), 0xb536a6eeu);
+
+        Z_ASSERT_EQ(jenkins_hash("", 0), 0u);
+    } Z_TEST_END;
+
+    Z_TEST(hsieh) {
+        /* The values of the reference SuperFastHash of Paul Hsieh, for every
+         * length of the tail. The input is ASCII: the reference reads the
+         * bytes of the tail as signed, hsieh_hash() as unsigned. */
+        static const uint32_t prefix_hashes[] = {
+            0x00000000, 0x48543605, 0x3beb028b, 0x80cfdef3, 0x626a961c,
+            0xfe8216f9, 0x471ada79, 0x6f466d68, 0xf4caa9ee,
+        };
+        const char *s = "hakunamatata";
+
+        for (int len = 0; len < countof(prefix_hashes); len++) {
+            Z_ASSERT_EQ(
+                hsieh_hash(s, len), prefix_hashes[len], "length %d", len
+            );
+        }
+        Z_ASSERT_EQ(hsieh_hash(s, -1), 0x8a5ff5c2u);
+        Z_ASSERT_EQ(hsieh_hash_64(s, -1), 0x8a5ff5c2u);
+    } Z_TEST_END;
+
+    Z_TEST(mem_hash32) {
+        const char *s = "hakunamatata";
+
+        /* A negative length hashes up to the NUL byte. */
+        Z_ASSERT_EQ(mem_hash32(s, -1), mem_hash32(s, strlen(s)));
+    } Z_TEST_END;
+
+    Z_TEST(hashers_64) {
+        const byte data[] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+        byte murmur[16];
+
+        /* identity_hash_64() reads the first eight bytes of the data, in
+         * the CPU order, and pads shorter data with zeros. */
+        Z_ASSERT_EQ(identity_hash_64(data, 9), get_unaligned_cpu64(data));
+        Z_ASSERT_EQ(identity_hash_64(data, 8), get_unaligned_cpu64(data));
+        Z_ASSERT_EQ(identity_hash_64(data, 2), get_unaligned_cpu16(data));
+        Z_ASSERT_EQ(identity_hash_64(data, 0), 0u);
+
+        /* murmur3_128_hash_64() folds the two halves of the 128-bit hash
+         * with the seed 0. */
+        murmur_hash3_x64_128(data, sizeof(data), 0, murmur);
+        Z_ASSERT_EQ(
+            murmur3_128_hash_64(data, sizeof(data)),
+            get_unaligned_cpu64(murmur) ^ get_unaligned_cpu64(murmur + 8)
+        );
+
+        Z_ASSERT_EQ(
+            crc64_hash_64(data, sizeof(data)), icrc64(0, data, sizeof(data))
+        );
     } Z_TEST_END;
 } Z_GROUP_END;
 
@@ -302,7 +468,8 @@ Z_GROUP_EXPORT(sha1)
 
 /*
  * FIPS-180-2 test vectors
- */ static byte sha2_test_buf[3][57] = {
+ */
+static byte sha2_test_buf[3][57] = {
     {"abc"},
     {"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"},
     {""}
