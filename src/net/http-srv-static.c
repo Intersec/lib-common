@@ -105,6 +105,7 @@ static void httpd_query_reply_make_index_(
     outbuf_t *ob;
 
     if (!dir) {
+        close(dfd);
         httpd_reject(q, NOT_FOUND, "");
         return;
     }
@@ -138,10 +139,10 @@ static void httpd_query_reply_make_index_(
                 );
             }
         }
-        closedir(dir);
 
         ob_adds(ob, "</body></html>\r\n");
     }
+    closedir(dir);
     httpd_reply_done(q);
 }
 
@@ -175,6 +176,7 @@ void httpd_reply_file(httpd_query_t *q, int dfd, const char *file, bool head)
             goto ret404;
         }
         httpd_reply_make_index(q, fd, head);
+        close(fd);
         return;
     }
     if (!S_ISREG(st.st_mode)) {

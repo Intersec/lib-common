@@ -10041,6 +10041,7 @@ enum zhttpd_flags {
     ZHTTPD_REDUCE_NODELAY = (1 << 4),
     ZHTTPD_AUTH_REFUSE = (1 << 5),
     ZHTTPD_AUTH_REPLY = (1 << 6),
+    ZHTTPD_STATIC_DIR = (1 << 7),
 };
 
 static struct {
@@ -10237,6 +10238,12 @@ static int zhttpd_setup(const lstr_t *query, int flags)
 
     httpd_trigger_register(zhttpd_g.cfg, GET, "zchk", trigger);
 
+    if (zhttpd_g.flags & ZHTTPD_STATIC_DIR) {
+        trigger = httpd_trigger__static_dir_new(z_tmpdir_g.s);
+        httpd_trigger_register(zhttpd_g.cfg, GET, "static", trigger);
+        httpd_trigger_register(zhttpd_g.cfg, HEAD, "static", trigger);
+    }
+
     zhttpd_g.httpd_el = httpd_listen(&su, zhttpd_g.cfg);
     Z_ASSERT_P(zhttpd_g.httpd_el);
     el_unref(zhttpd_g.httpd_el);
@@ -10273,6 +10280,35 @@ static int zhttpd_setup(const lstr_t *query, int flags)
     Z_ASSERT(!zhttpd_g.got_io_error);
 
     Z_HELPER_END;
+}
+
+/* Send a query to the static directory of the server. */
+static int zhttpd_static_query(const char *method, const char *path)
+{
+    t_scope;
+    lstr_t query = t_lstr_fmt("%s /static%s HTTP/1.1\r\n"
+                              "Host: 127.0.0.1\r\n"
+                              "Connection: close\r\n"
+                              "\r\n", method, path);
+
+    Z_HELPER_RUN(zhttpd_setup(&query, ZHTTPD_STATIC_DIR));
+    Z_HELPER_END;
+}
+
+/* Count the file descriptors open in the process. */
+static int z_count_open_fds(void)
+{
+    DIR *dir = opendir("/proc/self/fd");
+    int nb_fds = 0;
+
+    if (!dir) {
+        return -1;
+    }
+    while (readdir(dir)) {
+        nb_fds++;
+    }
+    closedir(dir);
+    return nb_fds;
 }
 
 Z_GROUP_EXPORT(httpd) {
@@ -10866,6 +10902,25 @@ Z_GROUP_EXPORT(httpd) {
             match, "ASCII case-insensitive token match must hold under a "
                    "Turkish locale"
         );
+    } Z_TEST_END;
+
+    Z_TEST(static_dir_index_fds, "list a directory without leaking fds") {
+        int nb_fds;
+
+        /* Let a first query open what stays open for good. */
+        Z_HELPER_RUN(zhttpd_static_query("GET", "/missing"));
+        zhttpd_cleanup();
+        nb_fds = z_count_open_fds();
+        Z_ASSERT_N(nb_fds);
+
+        Z_HELPER_RUN(zhttpd_static_query("GET", "/"));
+        Z_ASSERT(lstr_startswith(LSTR_SB_V(&zhttpd_g.read_buf),
+                                 LSTR("HTTP/1.1 200 OK\r\n")));
+        Z_HELPER_RUN(zhttpd_static_query("HEAD", "/"));
+        Z_ASSERT(lstr_startswith(LSTR_SB_V(&zhttpd_g.read_buf),
+                                 LSTR("HTTP/1.1 200 OK\r\n")));
+        zhttpd_cleanup();
+        Z_ASSERT_EQ(z_count_open_fds(), nb_fds);
     } Z_TEST_END;
 
     zhttpd_cleanup();
