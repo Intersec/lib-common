@@ -185,9 +185,11 @@ int time_parse_iso8601_flags(pstream_t *ps, time_t *res, unsigned flags)
             }
             RETHROW(time_parse_iso8601_tok(ps, &nb, &tok));
         }
-        if (tok == 'S') {
-            t.tm_sec += nb;
+        if (tok != 'S' || !ps_done(ps)) {
+            e_debug("invalid time unit in relative date");
+            return -1;
         }
+        t.tm_sec += nb;
 
     end_rel:
         t.tm_isdst = -1;

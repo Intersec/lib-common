@@ -364,6 +364,30 @@ Z_GROUP_EXPORT(time) {
         Z_ASSERT_EQ(t, t2);
     } Z_TEST_END;
 
+    Z_TEST(iso8601_relative_errors, "invalid relative ISO-8601 dates") {
+        const char *errors[] = {
+            "PT1X",
+            "PT1H2X",
+            "PT1M2X",
+            "PT1S2X",
+            "PT1H2S3X",
+            "PT1Sfoo",
+            /* A truncated date is an error. */
+            "P1",
+            "P1Y1",
+            "P1YT",
+            "P3D4",
+            "PT1H1",
+        };
+
+        carray_for_each_ptr(error, errors) {
+            pstream_t ps = ps_initstr(*error);
+            time_t t;
+
+            Z_ASSERT_NEG(time_parse_iso8601_flags(&ps, &t, 0), "%s", *error);
+        }
+    } Z_TEST_END;
+
     Z_TEST(parse_tz) {
 #define CHECK_DATE(str, res)                                                 \
     do {                                                                     \
