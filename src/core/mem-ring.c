@@ -384,8 +384,8 @@ ring_reset_to_prevframe(ring_pool_t *rp, frame_t *fprev, frame_t *frame)
 
     frame_unregister(frame);
     rp->ring = fprev;
-    rp->cblk = fprev->blk;
     fprev->rp &= ~FRAME_IS_FREE;
+    ring_reset_frame(rp, fprev, true);
 }
 
 static ALWAYS_INLINE void

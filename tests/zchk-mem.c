@@ -18,6 +18,24 @@
 
 #include <lib-common/z.h>
 
+/* Allocate memory in a pool, and fill it with a byte. */
+static char *z_alloc_fill(mem_pool_t *mp, size_t size, char c)
+{
+    return memset(mp_new_raw(mp, char, size), c, size);
+}
+
+/* Check that each byte of a memory area equals a given byte. */
+static int z_check_fill(const char *data, size_t size, char c)
+{
+    size_t i = 0;
+
+    while (i < size && data[i] == c) {
+        i++;
+    }
+    Z_ASSERT_EQ(i, size, "unexpected byte at offset %zu", i);
+    Z_HELPER_END;
+}
+
 /*{{{1 Memory Pool Macros */
 
 /* The purpose of these checks is to make sure that:
@@ -212,6 +230,37 @@ Z_GROUP_EXPORT(core_mem_stack) {
 
 Z_GROUP_EXPORT(core_mem_ring) {
     static const size_t alloc_size = 50U << 20;
+
+    Z_TEST(
+        release_active, "release the active frame after the frame before it"
+    ) {
+        mem_pool_t *rp = mem_ring_new("core_mem_ring.release_active", 0);
+        const void *f1;
+        const void *f2;
+        const void *f3;
+        char *data;
+
+        f1 = mem_ring_newframe(rp);
+        data = z_alloc_fill(rp, 16, 'a');
+        mem_ring_seal(rp);
+        f2 = mem_ring_newframe(rp);
+        z_alloc_fill(rp, 16, 'b');
+        mem_ring_seal(rp);
+        f3 = mem_ring_newframe(rp);
+        z_alloc_fill(rp, 16, 'c');
+
+        /* Release the middle frame, then the active one. */
+        mem_ring_release(f2);
+        mem_ring_release(f3);
+
+        /* The pool must accept a new frame. */
+        f3 = mem_ring_newframe(rp);
+        z_alloc_fill(rp, 16, 'c');
+        Z_HELPER_RUN(z_check_fill(data, 16, 'a'));
+        mem_ring_release(f3);
+        mem_ring_release(f1);
+        mem_ring_delete(&rp);
+    } Z_TEST_END;
 
     Z_TEST(big_alloc_mean, "non regression on #39120") {
         mem_pool_t *rp = mem_ring_new("core_mem_ring.big_alloc_mean", 0);
