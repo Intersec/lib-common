@@ -2731,7 +2731,7 @@ static int t_yaml_env_parse_obj(
         yaml_key_data_t *kd;
         uint32_t last_indent;
         yaml_span_t key_span;
-        yaml__presentation_node__t *node;
+        yaml__presentation_node__t *node = NULL;
         bool is_merge_key;
         lstr_t anchor = LSTR_NULL_V;
 

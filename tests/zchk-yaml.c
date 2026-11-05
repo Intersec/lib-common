@@ -3217,6 +3217,31 @@ Z_GROUP_EXPORT(yaml) {
         Z_ASSERT_EQ(field.scalar.d, 1.2);
     } Z_TEST_END;
 
+    Z_TEST(parsing_obj_without_presentation) {
+        t_scope;
+        yaml_parse_t *env = t_yaml_parse_new(0);
+        yaml_data_t data;
+        SB_1k(err);
+
+        /* Without YAML_PARSE_GEN_PRES_DATA, the keys have no presentation.
+         * The packer reads the presentation of a key even when it packs
+         * with no document presentation. */
+        yaml_parse_attach_ps(env, ps_initstr("a: 1\nb: x\nc:\n  d: 2"));
+        Z_ASSERT_N(t_yaml_parse(env, &data, &err), "%pL", &err);
+        Z_ASSERT(data.type == YAML_DATA_OBJ);
+        Z_ASSERT_EQ(data.obj->fields.len, 3);
+        tab_for_each_ptr(kd, &data.obj->fields) {
+            Z_ASSERT_NULL(kd->key_presentation, "key `%pL`", &kd->key);
+        }
+        Z_ASSERT_NULL(
+            data.obj->fields.tab[2].data.obj->fields.tab[0].key_presentation
+        );
+        Z_HELPER_RUN(
+            z_check_yaml_pack(&data, NULL, "a: 1\nb: x\nc:\n  d: 2")
+        );
+        yaml_parse_delete(&env);
+    } Z_TEST_END;
+
     /* }}} */
     /* {{{ Parsing sequences */
 
