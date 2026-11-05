@@ -21,6 +21,7 @@
 #include <lib-common/log.h>
 #include <lib-common/net.h>
 #include <lib-common/thr.h>
+#include <lib-common/unix.h>
 #include <lib-common/z.h>
 
 /* {{{ net_addr */
@@ -497,7 +498,72 @@ Z_GROUP_EXPORT(net_addr) {
 /* }}} */
 /* {{{ sctp */
 
+static sockunion_t z_sctp_loopback(int port)
+{
+    sockunion_t su = {
+        .sin = {
+            .sin_family = AF_INET,
+            .sin_port = htons(port),
+            .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+        },
+    };
+
+    return su;
+}
+
 Z_GROUP_EXPORT(sctp) {
+    Z_TEST(getaddrs_peer, "sctp_getaddrs: peer address") {
+        union {
+            struct sctp_getaddrs ga;
+            byte data
+                [sizeof(struct sctp_getaddrs) + sizeof(struct sockaddr_in) +
+                 32];
+        } buf;
+        const byte *past = buf.data + sizeof(struct sctp_getaddrs) +
+                           sizeof(struct sockaddr_in);
+        sockunion_t su = z_sctp_loopback(0);
+        int srv;
+        int cli;
+        int peer;
+        int res;
+
+        srv = socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP);
+        if (srv < 0) {
+            Z_SKIP("the kernel does not support SCTP");
+        }
+        Z_ASSERT_N(bind(srv, &su.sa, sockunion_len(&su)));
+        Z_ASSERT_N(listen(srv, 1));
+        cli = socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP);
+        Z_ASSERT_N(cli);
+        /* Without a bind, the association gets one address for each
+         * address of the host. */
+        Z_ASSERT_N(bind(cli, &su.sa, sockunion_len(&su)));
+        su = z_sctp_loopback(getsockport(srv, AF_INET));
+        Z_ASSERT_N(connect(cli, &su.sa, sockunion_len(&su)));
+        peer = accept(srv, NULL, NULL);
+        Z_ASSERT_N(peer);
+
+        /* The answer is one IPv4 address. The bytes past the answer must
+         * not move into it. */
+        memset(&buf, 0xaa, sizeof(buf));
+        res = sctp_getaddrs(
+            peer, SCTP_GET_PEER_ADDRS, 0, (struct sockaddr *)&buf, sizeof(buf)
+        );
+        Z_ASSERT_N(res, "%m");
+        Z_ASSERT_EQ(res, 1);
+        Z_ASSERT_EQ(((struct sockaddr_in *)&buf)->sin_family, AF_INET);
+        Z_ASSERT(
+            memcmp(
+                buf.data + sizeof(struct sockaddr_in), past,
+                buf.data + sizeof(buf) - past
+            ) != 0
+        );
+
+        p_close(&peer);
+        p_close(&cli);
+        p_close(&srv);
+    } Z_TEST_END;
+
     Z_TEST(dump_notif_shutdown, "sctp_dump_notif: shutdown notification") {
         union sctp_notification notif;
         const qv_t(log_buffer) *logs;

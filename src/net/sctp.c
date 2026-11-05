@@ -264,6 +264,11 @@ int sctp_getaddrs(
     ga->assoc_id = id;
     RETHROW(getsockopt(fd, SOL_SCTP, optnum, ga, &len));
     res = ga->addr_num;
+    /* The kernel counts the header in the length of the peer addresses,
+     * but not in the length of the local addresses. */
+    if (optnum == SCTP_GET_PEER_ADDRS) {
+        len -= sizeof(*ga);
+    }
     memmove(ga, ga + 1, len);
     return res;
 }
