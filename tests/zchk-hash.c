@@ -331,6 +331,78 @@ Z_GROUP_EXPORT(hash) {
 } Z_GROUP_END;
 
 /* }}} */
+/* {{{ crc64 */
+
+/* A fixed buffer, longer than the 64 bytes threshold of icrc64(). */
+static uint8_t const crc64_test_buf[128] = {
+    0x87, 0x15, 0x48, 0x81, 0x70, 0x29, 0x89, 0xc5, 0xd3, 0x3a, 0x69, 0x4e,
+    0xfc, 0x35, 0x8c, 0xf6, 0xcd, 0xee, 0xe7, 0x40, 0x2d, 0xea, 0x29, 0xcf,
+    0xf7, 0xf4, 0xac, 0xc1, 0xea, 0x4c, 0x0f, 0xf8, 0xc0, 0xcb, 0x97, 0x98,
+    0x84, 0xcf, 0xe5, 0x7a, 0x68, 0xd7, 0x77, 0x44, 0x2c, 0x1c, 0x34, 0x28,
+    0x68, 0x14, 0x96, 0xbe, 0x2d, 0x6f, 0x86, 0xc9, 0x78, 0xbe, 0x23, 0x6a,
+    0xfd, 0xaf, 0xbd, 0x0e, 0x90, 0x6a, 0x74, 0x94, 0x21, 0x86, 0xe5, 0x95,
+    0xa2, 0x7e, 0xec, 0x91, 0x7a, 0x8e, 0x96, 0x16, 0xce, 0xc2, 0x3d, 0x96,
+    0x6b, 0x4d, 0xe6, 0x4e, 0x28, 0xec, 0x1e, 0x09, 0x70, 0x84, 0x4c, 0xfe,
+    0xc4, 0xa0, 0x53, 0xc9, 0xc9, 0x0e, 0x32, 0xdd, 0x51, 0x9c, 0x3f, 0x48,
+    0x4f, 0x02, 0x47, 0x8c, 0x8b, 0xc7, 0x99, 0x80, 0x47, 0x15, 0xc8, 0xc7,
+    0x8d, 0xb0, 0x10, 0xce, 0xdf, 0x66, 0xcc, 0xf6,
+};
+
+/** Compute the CRC64 of the reflected ECMA-182 polynomial
+ * 0xc96c5795d7870f42, one bit at a time.
+ *
+ * This is the definition of the CRC-64/XZ that the table computes.
+ */
+static uint64_t z_crc64_bitwise(uint64_t crc, const uint8_t *buf, size_t len)
+{
+    crc = ~crc;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= buf[i];
+        for (int bit = 0; bit < 8; bit++) {
+            crc = (crc >> 1) ^ (0xc96c5795d7870f42ull & -(crc & 1));
+        }
+    }
+    return ~crc;
+}
+
+Z_GROUP_EXPORT(crc64) {
+    Z_TEST(check_value) {
+        /* The check value of CRC-64/XZ, the CRC of "123456789". */
+        Z_ASSERT_EQ(0x995dc9bbdf1939faull, icrc64(0, "123456789", 9));
+        Z_ASSERT_EQ(0ull, icrc64(0, "", 0));
+    } Z_TEST_END;
+
+    Z_TEST(bitwise) {
+        /* Every length at every alignment. Below 64 bytes, icrc64() reads
+         * one byte at a time. From 64 bytes, it reads the head one byte at a
+         * time until it is aligned, then four bytes at a time, then the
+         * tail one byte at a time. */
+        for (size_t off = 0; off < 8; off++) {
+            for (size_t len = 0; off + len <= countof(crc64_test_buf); len++)
+            {
+                const uint8_t *buf = crc64_test_buf + off;
+
+                Z_ASSERT_EQ(z_crc64_bitwise(0, buf, len), icrc64(0, buf, len),
+                            "offset %zu, length %zu", off, len);
+            }
+        }
+    } Z_TEST_END;
+
+    Z_TEST(chained) {
+        /* Two calls on the two halves give the CRC of the whole buffer. */
+        size_t len = countof(crc64_test_buf);
+        uint64_t whole = icrc64(0, crc64_test_buf, len);
+
+        for (size_t cut = 0; cut <= len; cut++) {
+            uint64_t crc = icrc64(0, crc64_test_buf, cut);
+
+            crc = icrc64(crc, crc64_test_buf + cut, len - cut);
+            Z_ASSERT_EQ(whole, crc, "cut at %zu", cut);
+        }
+    } Z_TEST_END;
+} Z_GROUP_END;
+
+/* }}} */
 /* {{{ sha1 */
 
 /*
