@@ -1523,12 +1523,11 @@ sb_conv_from_ucs2_hex(sb_t *sb, const void *s, int slen, bool is_be)
     char *w, *wend;
     sb_t orig = *sb;
 
-    slen /= 2;
-    if (slen & 1) {
+    if (slen % 4) {
         return -1;
     }
 
-    w = sb_grow(sb, slen / 2);
+    w = sb_grow(sb, slen / 4);
     wend = w + sb_avail(sb);
 
     while (p < end) {

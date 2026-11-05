@@ -3532,6 +3532,30 @@ Z_GROUP_EXPORT(conv) {
             sb_conv_to_gsm7(&sb, 0, long_str, ' ', GSM_EXTENSION_PLAN, -1)
         );
     } Z_TEST_END;
+
+    Z_TEST(ucs2_hex_len, "UCS-2 hex: 4 digits per character") {
+        SB_1k(sb);
+
+        Z_ASSERT_N(sb_conv_from_ucs2be_hex(&sb, "006100620063", 12));
+        Z_ASSERT_N(sb_conv_from_ucs2le_hex(&sb, "610062006300", 12));
+        Z_ASSERT_STREQUAL(sb.data, "abcabc");
+
+        /* The digits after the length are not read. */
+        sb_reset(&sb);
+        for (int len = 1; len < 12; len++) {
+            if (len % 4) {
+                Z_ASSERT_NEG(
+                    sb_conv_from_ucs2be_hex(&sb, "006100620063", len),
+                    "len %d", len
+                );
+                Z_ASSERT_NEG(
+                    sb_conv_from_ucs2le_hex(&sb, "610062006300", len),
+                    "len %d", len
+                );
+            }
+        }
+        Z_ASSERT_EQ(sb.len, 0);
+    } Z_TEST_END;
 } Z_GROUP_END;
 
 /* }}} */
