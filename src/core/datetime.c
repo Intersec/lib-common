@@ -603,6 +603,7 @@ int format_timestamp(
     const char *fmt, time_t ts, const char *locale, char out[], int out_size
 )
 {
+    t_scope;
     struct tm ts_tm;
     const char *lc_time = NULL;
     int len;
@@ -613,7 +614,9 @@ int format_timestamp(
         return len;
     }
     if (locale) {
-        lc_time = setlocale(LC_TIME, NULL);
+        /* XXX: use t_strdup because the next call to setlocale() can free
+         * the name that this call returns. */
+        lc_time = t_strdup(setlocale(LC_TIME, NULL));
         RETHROW_PN(setlocale(LC_TIME, locale));
     }
 

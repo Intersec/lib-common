@@ -19,6 +19,8 @@
 #include <lib-common/datetime.h>
 #include <lib-common/z.h>
 
+#include <locale.h>
+
 static struct tm
 z_create_tm(int year, int month, int day, int hour, int minute, int second)
 {
@@ -199,6 +201,24 @@ Z_GROUP_EXPORT(time) {
         Z_ASSERT_N(strtotm("29-Feb-2000", &t));
         Z_ASSERT_N(strtotm("01-Jun-07", &t));
         Z_ASSERT_NEG(strtotm("31-Jun-07", &t));
+    } Z_TEST_END;
+
+    Z_TEST(format_timestamp_locale, "the locale is restored") {
+        t_scope;
+        char buf[64];
+        const char *lc_time;
+        int len;
+
+        if (!setlocale(LC_TIME, "C.UTF-8")) {
+            Z_SKIP("the locale C.UTF-8 is not available");
+        }
+        len = format_timestamp("%A", 1173180853, "C", buf, sizeof(buf));
+        lc_time = t_strdup(setlocale(LC_TIME, NULL));
+        /* Restore the locale before the assertions: a failed assertion
+         * returns from the test. */
+        setlocale(LC_TIME, "C");
+        Z_ASSERT_EQ(len, 7);
+        Z_ASSERT_STREQUAL(lc_time, "C.UTF-8");
     } Z_TEST_END;
 
     Z_TEST(iso8601_tz, "check that we grok timezone offsets properly") {
