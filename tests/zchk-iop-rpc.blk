@@ -57,6 +57,8 @@ static struct {
     int raw_fd;
     sb_t raw_rbuf;
     bool raw_disconnected;
+    int raw_disconnections;
+    bool raw_noact;
     lstr_t last_hdr_host;
     ic_status__t echo_status;
     int echo_res;
@@ -68,6 +70,14 @@ static struct {
     bool cb_fd_received;
     const qm_t(ic_cbs) *spawn_impl;
 
+    /* Hooks and proxies */
+    lstr_t last_hdr_login;
+    int pre_hook_calls;
+    bool pre_hook_rejects;
+    int post_hook_calls;
+    ic_status__t post_hook_status;
+    ic_dynproxy_t dynproxy;
+    bool wiped;
 } z_iop_rpc_g;
 #define _G z_iop_rpc_g
 
@@ -232,14 +242,21 @@ static void IOP_RPC_IMPL(tstiop_rpc__rpc, test, echo)
 
 /* Values of the argument of echo_or_throw that change its behavior: a
  * negative value throws. */
-#define Z_ECHO_TAKE_FD 1  /* Read a byte from the received fd. */
-#define Z_ECHO_REPLY_FD 2 /* Reply with a fd. */
+#define Z_ECHO_TAKE_FD 1    /* Read a byte from the received fd. */
+#define Z_ECHO_REPLY_FD 2   /* Reply with a fd. */
+#define Z_ECHO_DISCONNECT 4 /* Disconnect the channel, without reply. */
 
 static void IOP_RPC_IMPL(tstiop_rpc__rpc, test, echo_or_throw)
 {
     lstr_wipe(&_G.last_hdr_host);
+    lstr_wipe(&_G.last_hdr_login);
     if (hdr && IOP_UNION_IS(ic__hdr, hdr, simple)) {
         _G.last_hdr_host = lstr_dup(hdr->simple.host);
+        _G.last_hdr_login = lstr_dup(hdr->simple.login);
+    }
+    if (arg->i == Z_ECHO_DISCONNECT) {
+        ic_disconnect(ic);
+        return;
     }
     if (arg->i < 0) {
         ic_throw(
@@ -501,8 +518,16 @@ static int z_connect_ics_from_addr_and_wait(
 
 static void z_raw_on_event(ichannel_t *ic, ic_event_t evt)
 {
-    if (evt == IC_EVT_DISCONNECTED) {
+    switch (evt) {
+    case IC_EVT_DISCONNECTED:
         _G.raw_disconnected = true;
+        _G.raw_disconnections++;
+        break;
+    case IC_EVT_NOACT:
+        _G.raw_noact = true;
+        break;
+    default:
+        break;
     }
 }
 
@@ -956,6 +981,53 @@ static int z_ic_reload(void)
     MODULE_REQUIRE(ic);
 
     Z_HELPER_END;
+}
+
+/* }}} */
+/* {{{ Hooks and proxies */
+
+static void z_pre_hook(
+    ichannel_t *ic, uint64_t slot, ic__hdr__t *hdr, data_t arg,
+    bool *hdr_modified
+)
+{
+    _G.pre_hook_calls++;
+    if (_G.pre_hook_rejects) {
+        ic_reply_err(ic, slot, IC_MSG_INVALID);
+        return;
+    }
+    ic_hook_ctx_new(slot, 0);
+    if (hdr && IOP_UNION_IS(ic__hdr, hdr, simple)) {
+        hdr->simple.login = LSTR("modified");
+        *hdr_modified = true;
+    }
+}
+
+static void z_post_hook(
+    ichannel_t *ic, ic_status__t status, ic_hook_ctx_t *ctx, data_t arg,
+    const iop_struct_t *st, const void *value
+)
+{
+    _G.post_hook_calls++;
+    _G.post_hook_status = status;
+}
+
+static ic_dynproxy_t z_dynproxy(ic__hdr__t *hdr, void *priv)
+{
+    return _G.dynproxy;
+}
+
+static void z_hooks_reset(void)
+{
+    _G.pre_hook_calls = 0;
+    _G.pre_hook_rejects = false;
+    _G.post_hook_calls = 0;
+    _G.post_hook_status = -1;
+}
+
+static void z_on_wipe(ichannel_t *ic)
+{
+    _G.wiped = true;
 }
 
 /* }}} */
@@ -1979,6 +2051,7 @@ Z_GROUP_EXPORT(iop_rpc) {
 
         qm_wipe(ic_cbs, &impl);
         lstr_wipe(&_G.last_hdr_host);
+        lstr_wipe(&_G.last_hdr_login);
     } Z_TEST_END;
 
     Z_TEST(ic_raw_bad_query, "iop-rpc: rejected queries from a raw peer") {
@@ -2031,6 +2104,7 @@ Z_GROUP_EXPORT(iop_rpc) {
 
         qm_wipe(ic_cbs, &impl);
         lstr_wipe(&_G.last_hdr_host);
+        lstr_wipe(&_G.last_hdr_login);
     } Z_TEST_END;
 
     Z_TEST(ic_raw_reply, "iop-rpc: replies from a raw peer") {
@@ -2329,6 +2403,324 @@ Z_GROUP_EXPORT(iop_rpc) {
 
         logger_set_level(LSTR("ic/tracing"), level, 0);
         Z_HELPER_RUN(z_ic_reload());
+    } Z_TEST_END;
+
+    Z_TEST(ic_raw_proxy, "iop-rpc: proxies of the queries of a raw peer") {
+        t_scope;
+        qm_t(ic_cbs) impl = QM_INIT(ic_cbs, impl);
+        qm_t(ic_cbs) aux_impl = QM_INIT(ic_cbs, aux_impl);
+        ichannel_t aux;
+        ichannel_t *aux_p = NULL;
+        ic__hdr__t pxy_hdr = z_simple_hdr(LSTR("proxy"));
+        ic__hdr__t *pxy_hdr_p = &pxy_hdr;
+        ic__hdr__t hdr = z_simple_hdr(LSTR("peer"));
+        lstr_t args = t_z_echo_args(42);
+        lstr_t hdr_args = t_lstr_cat(t_iop_bpack(ic__hdr, &hdr), args);
+
+        ic_init(&aux);
+        aux.iop_env = _G.iop_env;
+        ic_set_local(&aux, false);
+        aux.impl = &aux_impl;
+        ic_register(&aux_impl, tstiop_rpc__rpc, test, echo_or_throw);
+
+        /* A proxy to a channel and a header given by pointers. */
+        ic_register_proxy_hdr_p(
+            &impl, tstiop_rpc__rpc, test, echo_or_throw, &aux_p, &pxy_hdr_p
+        );
+        Z_HELPER_RUN(z_raw_peer_spawn(&impl));
+
+        Z_HELPER_RUN(z_raw_write(1, Z_ECHO_CMD, args, -1));
+        Z_HELPER_RUN(z_raw_read_status(1, IC_MSG_PROXY_ERROR));
+
+        aux_p = &aux;
+        Z_HELPER_RUN(z_raw_write(2, Z_ECHO_CMD, args, -1));
+        Z_HELPER_RUN(z_raw_read_echo_res(2, 42));
+        Z_ASSERT_LSTREQUAL(_G.last_hdr_login, LSTR("proxy"));
+
+        /* The header of the peer is kept. */
+        Z_HELPER_RUN(
+            z_raw_write(3 | IC_MSG_HAS_HDR, Z_ECHO_CMD, hdr_args, -1)
+        );
+        Z_HELPER_RUN(z_raw_read_echo_res(3, 42));
+        Z_ASSERT_LSTREQUAL(_G.last_hdr_login, LSTR("peer"));
+
+        Z_HELPER_RUN(z_raw_write(4, Z_ECHO_CMD, t_z_echo_args(-1), -1));
+        Z_HELPER_RUN(z_raw_read_status(4, IC_MSG_EXN));
+        z_raw_peer_wipe();
+        qm_clear(ic_cbs, &impl);
+
+        /* A dynamic proxy. */
+        ic_register_dynproxy(
+            &impl, tstiop_rpc__rpc, test, echo_or_throw, &z_dynproxy, NULL
+        );
+        Z_HELPER_RUN(z_raw_peer_spawn(&impl));
+
+        _G.dynproxy = IC_DYNPROXY_NULL;
+        Z_HELPER_RUN(z_raw_write(5, Z_ECHO_CMD, args, -1));
+        Z_HELPER_RUN(z_raw_read_status(5, IC_MSG_PROXY_ERROR));
+
+        _G.dynproxy = IC_DYNPROXY_HDR(&aux, &pxy_hdr);
+        Z_HELPER_RUN(
+            z_raw_write(6 | IC_MSG_HAS_HDR, Z_ECHO_CMD, hdr_args, -1)
+        );
+        Z_HELPER_RUN(z_raw_read_echo_res(6, 42));
+        Z_ASSERT_LSTREQUAL(_G.last_hdr_login, LSTR("proxy"));
+
+        _G.dynproxy = IC_DYNPROXY(&aux);
+        Z_HELPER_RUN(z_raw_write(7, Z_ECHO_CMD, args, -1));
+        Z_HELPER_RUN(z_raw_read_echo_res(7, 42));
+        Z_ASSERT_NULL(_G.last_hdr_login.s);
+        z_raw_peer_wipe();
+        qm_clear(ic_cbs, &impl);
+
+        /* The hooks of a proxy: the pre-hook changes the header. */
+        ic_register_proxy_pre_post_hook_p(
+            &impl, tstiop_rpc__rpc, test, echo_or_throw, &aux, &z_pre_hook,
+            &z_post_hook, NULL, NULL
+        );
+        Z_HELPER_RUN(z_raw_peer_spawn(&impl));
+
+        z_hooks_reset();
+        Z_HELPER_RUN(
+            z_raw_write(8 | IC_MSG_HAS_HDR, Z_ECHO_CMD, hdr_args, -1)
+        );
+        Z_HELPER_RUN(z_raw_read_echo_res(8, 42));
+        Z_ASSERT_LSTREQUAL(_G.last_hdr_login, LSTR("modified"));
+        Z_ASSERT_EQ(_G.pre_hook_calls, 1);
+        Z_ASSERT_EQ(_G.post_hook_calls, 1);
+        Z_ASSERT_EQ(_G.post_hook_status, (ic_status__t)IC_MSG_OK);
+
+        z_hooks_reset();
+        _G.pre_hook_rejects = true;
+        Z_HELPER_RUN(z_raw_write(9, Z_ECHO_CMD, args, -1));
+        Z_HELPER_RUN(z_raw_read_status(9, IC_MSG_INVALID));
+        Z_ASSERT_EQ(_G.post_hook_calls, 0);
+        z_raw_peer_wipe();
+        qm_clear(ic_cbs, &impl);
+
+        /* The hooks of an implementation. */
+        ic_register_pre_post_hook_p(
+            &impl, tstiop_rpc__rpc, test, echo_or_throw, &z_pre_hook,
+            &z_post_hook, NULL, NULL
+        );
+        Z_HELPER_RUN(z_raw_peer_spawn(&impl));
+
+        z_hooks_reset();
+        Z_HELPER_RUN(z_raw_write(10, Z_ECHO_CMD, t_z_echo_args(-1), -1));
+        Z_HELPER_RUN(z_raw_read_status(10, IC_MSG_EXN));
+        Z_ASSERT_EQ(_G.post_hook_status, (ic_status__t)IC_MSG_EXN);
+
+        z_hooks_reset();
+        _G.pre_hook_rejects = true;
+        Z_HELPER_RUN(z_raw_write(11, Z_ECHO_CMD, args, -1));
+        Z_HELPER_RUN(z_raw_read_status(11, IC_MSG_INVALID));
+        Z_ASSERT_EQ(_G.pre_hook_calls, 1);
+        Z_ASSERT_EQ(_G.post_hook_calls, 0);
+        z_raw_peer_wipe();
+
+        z_hooks_reset();
+        ic_wipe(&aux);
+        qm_wipe(ic_cbs, &impl);
+        qm_wipe(ic_cbs, &aux_impl);
+        lstr_wipe(&_G.last_hdr_host);
+        lstr_wipe(&_G.last_hdr_login);
+    } Z_TEST_END;
+
+    Z_TEST(ic_queue, "iop-rpc: queue of the queries") {
+        t_scope;
+        ichannel_t ic;
+        ev_priority_t prios[] = {
+            EV_PRIORITY_NORMAL, EV_PRIORITY_LOW,  EV_PRIORITY_HIGH,
+            EV_PRIORITY_NORMAL, EV_PRIORITY_HIGH,
+        };
+        uint32_t exp_slots[] = {3, 5, 1, 4, 2};
+        bool tls_disabled = ic_set_tls_disabled(true);
+        uint32_t slot;
+        int32_t cmd;
+
+        /* The queries wait for the connection, sorted by priority. */
+        Z_HELPER_RUN(z_raw_tcp_connect(&ic));
+        carray_for_each_entry(prio, prios) {
+            ic_msg_t *msg = ic_msg_set_priority(ic_msg_new(0), prio);
+
+            ic_query2(&ic, msg, tstiop_rpc__rpc, test, echo_or_throw, .i = 1);
+        }
+        Z_HELPER_RUN(
+            z_raw_write(Z_SC_VERSION, Z_SC_CMD, t_z_version(1, 0), -1)
+        );
+        Z_ASSERT(ic.is_connected);
+        carray_for_each_entry(exp_slot, exp_slots) {
+            Z_HELPER_RUN(t_z_raw_read(&slot, &cmd, NULL));
+            Z_ASSERT_EQ(slot & IC_MSG_SLOT_MASK, exp_slot);
+        }
+        z_raw_tcp_wipe(&ic);
+
+        /* A query times out while it waits for the connection. */
+        Z_HELPER_RUN(z_raw_tcp_connect(&ic));
+        z_echo_query(&ic, ic_msg_set_timeout(ic_msg_new(0), 1), 1);
+        z_echo_query(&ic, ic_msg_new(0), 2);
+        z_echo_query(&ic, ic_msg_set_timeout(ic_msg_new(0), 1), 3);
+        Z_ASSERT_EQ(ic_queue_len(&ic), 3);
+        for (int i = 0; i < 100 && ic_queue_len(&ic) > 1; i++) {
+            el_loop_timeout(10);
+        }
+        Z_ASSERT_EQ(ic_queue_len(&ic), 1);
+        Z_ASSERT_EQ(_G.echo_status, (ic_status__t)IC_MSG_TIMEDOUT);
+
+        /* Only the query without timeout is sent. */
+        Z_HELPER_RUN(
+            z_raw_write(Z_SC_VERSION, Z_SC_CMD, t_z_version(1, 0), -1)
+        );
+        Z_HELPER_RUN(t_z_raw_read(&slot, &cmd, NULL));
+        Z_ASSERT_EQ(slot & IC_MSG_SLOT_MASK, 2U);
+
+        /* A synchronous query is written at once. */
+        ic_query_sync(
+            &ic, ic_msg_new(0),
+            &IOP_RPC_NAME(tstiop_rpc__rpc, test, echo_or_throw, cb),
+            tstiop_rpc__rpc, test, echo_or_throw, .i = 1
+        );
+        Z_ASSERT_GT(sb_read(&_G.raw_rbuf, _G.raw_fd, 0), 0);
+        Z_HELPER_RUN(t_z_raw_read(&slot, &cmd, NULL));
+        Z_ASSERT_EQ(slot & IC_MSG_SLOT_MASK, 4U);
+        z_raw_tcp_wipe(&ic);
+
+        ic_set_tls_disabled(tls_disabled);
+    } Z_TEST_END;
+
+    Z_TEST(ic_delete_in_callback, "iop-rpc: deletion in a callback") {
+        t_scope;
+        qm_t(ic_cbs) impl = QM_INIT(ic_cbs, impl);
+        ichannel_t *ic;
+
+        ic_register(&impl, tstiop_rpc__rpc, test, echo_or_throw);
+
+        /* The implementation disconnects its spawned channel: it is deleted
+         * once the callback returns. */
+        Z_HELPER_RUN(z_raw_peer_spawn(&impl));
+        ic = _G.raw_ic;
+        ic->no_autodel = false;
+        ic->owner = &_G.raw_ic;
+        ic->on_wipe = &z_on_wipe;
+        _G.wiped = false;
+        Z_HELPER_RUN(
+            z_raw_write(1, Z_ECHO_CMD, t_z_echo_args(Z_ECHO_DISCONNECT), -1)
+        );
+        Z_ASSERT(_G.wiped);
+        Z_ASSERT_NULL(_G.raw_ic);
+        z_raw_peer_wipe();
+
+        qm_wipe(ic_cbs, &impl);
+    } Z_TEST_END;
+
+    Z_TEST(ic_api, "iop-rpc: helpers of the channels") {
+        ic__hdr__t hdr = IOP_UNION_VA(ic__hdr, simple);
+        ichannel_t ic;
+        const qv_t(log_buffer) *logs;
+        bool summary = false;
+
+        /* The dealias flag of the header. */
+        Z_ASSERT(!OPT_ISSET(ic_hdr_get_dealias(NULL)));
+        Z_ASSERT_NEG(ic_hdr_set_dealias(NULL, true));
+        Z_ASSERT(!OPT_ISSET(ic_hdr_get_dealias(&hdr)));
+        Z_ASSERT_N(ic_hdr_set_dealias(&hdr, true));
+        Z_ASSERT(OPT_ISSET(ic_hdr_get_dealias(&hdr)));
+        Z_ASSERT(OPT_VAL(ic_hdr_get_dealias(&hdr)));
+
+        /* A channel is found by its identifier. */
+        ic_init(&ic);
+        ic.iop_env = _G.iop_env;
+        Z_ASSERT(ic_get_by_id(ic.id) == &ic);
+        Z_ASSERT_NULL(ic_get_by_id(ic.id + 1));
+
+        /* A bye on a channel that is not connected. */
+        ic_bye(&ic);
+        Z_ASSERT(ic.is_closing);
+        Z_ASSERT(!ic.auto_reconn);
+        ic_wipe(&ic);
+
+        /* The state of the channels is printed. */
+        Z_HELPER_RUN(z_raw_peer_spawn(NULL));
+        ic_watch_activity(_G.raw_ic, 1000, 2000);
+        ic_init(&ic);
+        ic.iop_env = _G.iop_env;
+        ic_set_local(&ic, false);
+        log_start_buffering(false);
+        MODULE_METHOD_RUN_VOID(print_state);
+        logs = log_stop_buffering();
+        tab_for_each_ptr(log, logs) {
+            summary |= lstr_startswith(log->msg, LSTR("ichannels summary"));
+        }
+        Z_ASSERT(summary);
+        ic_wipe(&ic);
+        z_raw_peer_wipe();
+    } Z_TEST_END;
+
+    Z_TEST(ic_watch_activity, "iop-rpc: activity of the channels") {
+        t_scope;
+        ichannel_t ic;
+
+        /* The soft timer starts at the first read: the peer writes a NOP.
+         * Without activity for the soft timeout, the channel is notified
+         * and stays open. */
+        Z_HELPER_RUN(z_raw_peer_spawn(NULL));
+        _G.raw_noact = false;
+        ic_watch_activity(_G.raw_ic, 20, 0);
+        Z_HELPER_RUN(
+            z_raw_write_data(t_z_frame(Z_SC_NOP, Z_SC_CMD, LSTR_EMPTY_V))
+        );
+        for (int i = 0; i < 100 && !_G.raw_noact; i++) {
+            el_loop_timeout(5);
+        }
+        Z_ASSERT(_G.raw_noact);
+        Z_ASSERT(_G.raw_ic->is_connected);
+
+        /* Without activity for the hard timeout, the channel is closed. */
+        ic_watch_activity(_G.raw_ic, 0, 20);
+        for (int i = 0; i < 100 && !_G.raw_disconnected; i++) {
+            el_loop_timeout(5);
+        }
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_peer_wipe();
+
+        /* A local channel is not watched. */
+        ic_init(&ic);
+        ic.iop_env = _G.iop_env;
+        ic_set_local(&ic, false);
+        ic_watch_activity(&ic, 20, 20);
+        Z_ASSERT_ZERO(ic.wa_soft);
+        ic_wipe(&ic);
+    } Z_TEST_END;
+
+    Z_TEST(ic_reconnect, "iop-rpc: reconnection of a client") {
+        ichannel_t ic;
+        sockunion_t su = {
+            .sin = {
+                .sin_family = AF_INET,
+                .sin_addr = {.s_addr = htonl(INADDR_LOOPBACK)},
+            }
+        };
+        int sock;
+
+        /* Get a port on which nothing listens. The socket stays bound to
+         * it, so that no other process can take it. */
+        sock = bindx(-1, &su, 1, SOCK_STREAM, IPPROTO_TCP, 0);
+        Z_ASSERT_N(sock);
+        sockunion_setport(&su, getsockport(sock, AF_INET));
+
+        _G.raw_disconnections = 0;
+        ic_init(&ic);
+        ic.iop_env = _G.iop_env;
+        ic.on_event = &z_raw_on_event;
+        ic.su = su;
+        ic.retry_delay = 1;
+        Z_ASSERT_N(ic_connect(&ic));
+        for (int i = 0; i < 100 && _G.raw_disconnections < 3; i++) {
+            el_loop_timeout(5);
+        }
+        Z_ASSERT_GE(_G.raw_disconnections, 3);
+        ic_wipe(&ic);
+        p_close(&sock);
     } Z_TEST_END;
 
     MODULE_RELEASE(ic);
