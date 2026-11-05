@@ -78,6 +78,10 @@ static struct {
     ic_status__t post_hook_status;
     ic_dynproxy_t dynproxy;
     bool wiped;
+    uint64_t deferred_slot;
+    int creds_calls;
+    int accept_calls;
+    ic_creds_t creds;
 } z_iop_rpc_g;
 #define _G z_iop_rpc_g
 
@@ -245,6 +249,7 @@ static void IOP_RPC_IMPL(tstiop_rpc__rpc, test, echo)
 #define Z_ECHO_TAKE_FD 1    /* Read a byte from the received fd. */
 #define Z_ECHO_REPLY_FD 2   /* Reply with a fd. */
 #define Z_ECHO_DISCONNECT 4 /* Disconnect the channel, without reply. */
+#define Z_ECHO_DEFER 6      /* Keep the slot, without reply. */
 
 static void IOP_RPC_IMPL(tstiop_rpc__rpc, test, echo_or_throw)
 {
@@ -256,6 +261,10 @@ static void IOP_RPC_IMPL(tstiop_rpc__rpc, test, echo_or_throw)
     }
     if (arg->i == Z_ECHO_DISCONNECT) {
         ic_disconnect(ic);
+        return;
+    }
+    if (arg->i == Z_ECHO_DEFER) {
+        _G.deferred_slot = slot;
         return;
     }
     if (arg->i < 0) {
@@ -531,23 +540,33 @@ static void z_raw_on_event(ichannel_t *ic, ic_event_t evt)
     }
 }
 
-/* Spawn an ichannel on a UNIX socket, with a raw peer. */
-static int z_raw_peer_spawn(qm_t(ic_cbs) *nullable impl)
+/* Spawn an ichannel on a UNIX socket, with a raw peer. The ichannel checks
+ * the credentials of the peer with `creds_fn`. */
+static int z_raw_peer_spawn_creds(
+    qm_t(ic_cbs) *nullable impl, ic_creds_f *nullable creds_fn
+)
 {
     int sv[2];
 
     Z_ASSERT_N(socketpairx(AF_UNIX, SOCK_STREAM, 0, O_NONBLOCK, sv));
     _G.raw_disconnected = false;
     _G.raw_ic = ic_new();
+    _G.raw_ic->iop_env = _G.iop_env;
     _G.raw_ic->on_event = &z_raw_on_event;
     _G.raw_ic->impl = impl;
     _G.raw_ic->no_autodel = true;
-    ic_spawn(_G.raw_ic, sv[0], NULL);
+    ic_spawn(_G.raw_ic, sv[0], creds_fn);
     _G.raw_fd = sv[1];
     sb_init(&_G.raw_rbuf);
     Z_ASSERT(_G.raw_ic->is_connected);
 
     Z_HELPER_END;
+}
+
+/* Spawn an ichannel on a UNIX socket, with a raw peer. */
+static int z_raw_peer_spawn(qm_t(ic_cbs) *nullable impl)
+{
+    return z_raw_peer_spawn_creds(impl, NULL);
 }
 
 static void z_raw_peer_wipe(void)
@@ -1028,6 +1047,77 @@ static void z_hooks_reset(void)
 static void z_on_wipe(ichannel_t *ic)
 {
     _G.wiped = true;
+}
+
+static int z_on_creds(ichannel_t *ic, const ic_creds_t *creds)
+{
+    _G.creds_calls++;
+    _G.creds = *creds;
+    return 0;
+}
+
+static int z_on_accept_refuse(el_t ev, int fd)
+{
+    _G.accept_calls++;
+    return -1;
+}
+
+/* Register an implementation of echo_or_throw that is a block. The map does
+ * not release the block: unregister it with z_unregister_echo_blk(). */
+static void z_register_echo_blk(qm_t(ic_cbs) *impl)
+{
+    ic_cb_entry_t e = {
+        .cb_type = IC_CB_NORMAL_BLK,
+        .rpc = IOP_RPC(tstiop_rpc__rpc, test, echo_or_throw),
+    };
+
+    e.u.blk.cb = Block_copy(
+        ^(ichannel_t *ic, uint64_t slot, void *arg, const ic__hdr__t *hdr) {
+            IOP_RPC_T(tstiop_rpc__rpc, test, echo_or_throw, args) *echo_arg =
+                arg;
+
+            ic_reply(
+                ic, slot, tstiop_rpc__rpc, test, echo_or_throw,
+                .i = echo_arg->i + 1
+            );
+        }
+    );
+    qm_add(ic_cbs, impl, Z_ECHO_CMD, e);
+}
+
+static void z_unregister_echo_blk(qm_t(ic_cbs) *impl)
+{
+    int pos = qm_find(ic_cbs, impl, Z_ECHO_CMD);
+
+    Block_release(impl->values[pos].u.blk.cb);
+    qm_del_at(ic_cbs, impl, pos);
+}
+
+/* Run a raw server in a child process: it accepts a connection on `lfd`,
+ * sends its version, and waits for the client to close. The child dies
+ * after 5 seconds, so that it does not outlive a failed test. */
+static pid_t z_fork_raw_server(int lfd)
+{
+    pid_t pid = ifork();
+
+    if (pid == 0) {
+        t_scope;
+        char buf[BUFSIZ];
+        lstr_t version;
+        int fd;
+
+        alarm(5);
+        version = t_z_frame(Z_SC_VERSION, Z_SC_CMD, t_z_version(1, 0));
+        fd = accept(lfd, NULL, NULL);
+
+        if (fd < 0 || write(fd, version.s, version.len) < 0) {
+            _exit(1);
+        }
+        while (read(fd, buf, sizeof(buf)) > 0) {
+        }
+        _exit(0);
+    }
+    return pid;
 }
 
 /* }}} */
@@ -2721,6 +2811,212 @@ Z_GROUP_EXPORT(iop_rpc) {
         Z_ASSERT_GE(_G.raw_disconnections, 3);
         ic_wipe(&ic);
         p_close(&sock);
+    } Z_TEST_END;
+
+    Z_TEST(ic_local_more, "iop-rpc: more queries on local channels") {
+        qm_t(ic_cbs) impl = QM_INIT(ic_cbs, impl);
+        ic__hdr__t hdr = z_simple_hdr(LSTR("l"));
+        ichannel_t ic;
+        ic_msg_t *msg;
+
+        ic_init(&ic);
+        ic.iop_env = _G.iop_env;
+        ic_set_local(&ic, false);
+        ic.impl = &impl;
+
+        /* A query with a header that the channel duplicates. */
+        ic_register(&impl, tstiop_rpc__rpc, test, echo_or_throw);
+        msg = ic_msg_new(0);
+        msg->hdr = &hdr;
+        msg->force_dup = true;
+        z_echo_query(&ic, msg, 7);
+        Z_ASSERT_EQ(_G.echo_status, (ic_status__t)IC_MSG_OK);
+        Z_ASSERT_LSTREQUAL(_G.last_hdr_login, LSTR("l"));
+
+        /* An implementation that is a block. */
+        qm_clear(ic_cbs, &impl);
+        z_register_echo_blk(&impl);
+        z_echo_query(&ic, ic_msg_new(0), 7);
+        Z_ASSERT_EQ(_G.echo_status, (ic_status__t)IC_MSG_OK);
+        Z_ASSERT_EQ(_G.echo_res, 8);
+
+        z_unregister_echo_blk(&impl);
+
+        /* A flush does nothing on a local channel. */
+        ic_flush(&ic);
+
+        ic_wipe(&ic);
+        qm_wipe(ic_cbs, &impl);
+        lstr_wipe(&_G.last_hdr_host);
+        lstr_wipe(&_G.last_hdr_login);
+    } Z_TEST_END;
+
+    Z_TEST(ic_raw_more, "iop-rpc: more queries from a raw peer") {
+        t_scope;
+        qm_t(ic_cbs) impl = QM_INIT(ic_cbs, impl);
+        lstr_t args = t_z_echo_args(1);
+        const qv_t(log_buffer) *logs;
+        int level;
+
+        IOP_REGISTER_PACKAGES(_G.iop_env, &tstiop_rpc__pkg);
+        ic_register(&impl, tstiop_rpc__rpc, test, echo_or_throw);
+
+        /* The query of an unimplemented RPC of a known package. */
+        Z_HELPER_RUN(z_raw_peer_spawn(&impl));
+        level = logger_set_level(LSTR("ic"), LOG_TRACE, 0);
+        log_start_buffering(false);
+        Z_HELPER_RUN(
+            z_raw_write(1, IOP_RPC_CMD(tstiop_rpc__rpc, test, echo), args, -1)
+        );
+        logs = log_stop_buffering();
+        logger_set_level(LSTR("ic"), level, 0);
+        Z_HELPER_RUN(z_raw_read_status(1, IC_MSG_UNIMPLEMENTED));
+        /* The report is a trace. */
+        Z_ASSERT_EQ(logs->len, 1);
+        Z_ASSERT(lstr_endswith(
+            logs->tab[0].msg, LSTR("tstiop_rpc.Rpc::test::echo)")
+        ));
+
+        /* A reply after the end of the channel is dropped. */
+        _G.deferred_slot = 0;
+        Z_HELPER_RUN(
+            z_raw_write(2, Z_ECHO_CMD, t_z_echo_args(Z_ECHO_DEFER), -1)
+        );
+        Z_ASSERT(_G.deferred_slot);
+        z_raw_peer_wipe();
+        ic_reply(
+            NULL, _G.deferred_slot, tstiop_rpc__rpc, test, echo_or_throw,
+            .i = 1
+        );
+        ic_reply_err(NULL, _G.deferred_slot, IC_MSG_RETRY);
+
+        /* A synchronous query on a closed socket. */
+        Z_HELPER_RUN(z_raw_peer_spawn(&impl));
+        p_close(&_G.raw_fd);
+        _G.echo_status = -1;
+        ic_query_sync(
+            _G.raw_ic, ic_msg_new(0),
+            &IOP_RPC_NAME(tstiop_rpc__rpc, test, echo_or_throw, cb),
+            tstiop_rpc__rpc, test, echo_or_throw, .i = 1
+        );
+        Z_ASSERT(_G.raw_disconnected);
+        Z_ASSERT_EQ(_G.echo_status, (ic_status__t)IC_MSG_ABORT);
+        z_raw_peer_wipe();
+
+        /* A server that checks the credentials of its peer. */
+        _G.creds_calls = 0;
+        Z_HELPER_RUN(z_raw_peer_spawn_creds(NULL, &z_on_creds));
+        Z_ASSERT_EQ(_G.creds_calls, 1);
+        Z_ASSERT_EQ(_G.creds.uid, getuid());
+        Z_ASSERT_EQ(_G.creds.pid, getpid());
+        z_raw_peer_wipe();
+
+        qm_wipe(ic_cbs, &impl);
+        IOP_UNREGISTER_PACKAGES(_G.iop_env, &tstiop_rpc__pkg);
+        lstr_wipe(&_G.last_hdr_host);
+        lstr_wipe(&_G.last_hdr_login);
+    } Z_TEST_END;
+
+    Z_TEST(ic_connect_more, "iop-rpc: more connections") {
+        t_scope;
+        sockunion_t su = {
+            .sin = {
+                .sin_family = AF_INET,
+                .sin_addr = {.s_addr = htonl(INADDR_LOOPBACK)},
+            }
+        };
+        sockunion_t su_unix = {.sunix = {.sun_family = AF_UNIX}};
+        bool tls_disabled = ic_set_tls_disabled(true);
+        ichannel_t ic;
+        el_t server_ev;
+        int lfd;
+        int sock;
+        char c;
+        pid_t pid;
+        int status;
+        int res;
+
+        /* A UNIX socket on which nothing listens. */
+        snprintf(
+            su_unix.sunix.sun_path + 1, sizeof(su_unix.sunix.sun_path) - 1,
+            "zchk-iop-rpc-none-%d", getpid()
+        );
+        z_init_client_ic(&ic);
+        ic.su = su_unix;
+        Z_ASSERT_NEG(ic_connect(&ic));
+        ic_wipe(&ic);
+
+        /* The server refuses a connection. */
+        _G.accept_calls = 0;
+        server_ev =
+            ic_listento(&su, SOCK_STREAM, IPPROTO_TCP, &z_on_accept_refuse);
+        Z_ASSERT_P(server_ev);
+        sockunion_setport(&su, getsockport(el_fd_get_fd(server_ev), AF_INET));
+        sock = connectx_as(-1, &su, 1, NULL, SOCK_STREAM, IPPROTO_TCP, 0, 1);
+        Z_ASSERT_N(sock);
+        for (int i = 0; i < 100 && !_G.accept_calls; i++) {
+            el_loop_timeout(5);
+        }
+        Z_ASSERT_EQ(_G.accept_calls, 1);
+        Z_ASSERT_ZERO(read(sock, &c, 1));
+        p_close(&sock);
+        el_unregister(&server_ev);
+
+        /* A blocking connection, to a server in a child process. */
+        sockunion_setport(&su, 0);
+        lfd = listenx(-1, &su, 1, SOCK_STREAM, IPPROTO_TCP, 0);
+        Z_ASSERT_N(lfd);
+        sockunion_setport(&su, getsockport(lfd, AF_INET));
+        pid = z_fork_raw_server(lfd);
+        Z_ASSERT_N(pid);
+        p_close(&lfd);
+
+        z_init_client_ic(&ic);
+        ic.su = su;
+        Z_ASSERT_N(ic_connect_blocking(&ic, 0));
+        Z_ASSERT(ic.is_connected);
+        Z_ASSERT_LSTREQUAL(
+            t_get_peer_address(el_fd_get_fd(ic.elh)), t_addr_fmt_lstr(&su)
+        );
+        ic_wipe(&ic);
+        Z_ASSERT_EQ(waitpid(pid, &status, 0), pid);
+        Z_ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+        /* A remote address, resolved synchronously. */
+        sockunion_setport(&su, 0);
+        server_ev =
+            ic_listento(&su, SOCK_STREAM, IPPROTO_TCP, &z_ic_on_accept);
+        Z_ASSERT_P(server_ev);
+        sockunion_setport(&su, getsockport(el_fd_get_fd(server_ev), AF_INET));
+        z_init_client_ic(&ic);
+        ic.remote_addr = t_lstr_dup(t_addr_fmt_lstr(&su));
+        Z_ASSERT_N(ic_connect(&ic));
+        ic_delete(&_G.ic_spawned);
+        z_wait_connect(&ic, lp_getsec());
+        Z_ASSERT(ic.is_connected);
+        Z_ASSERT_P(_G.ic_spawned);
+        {
+            lstr_t addr = ic_get_client_addr(_G.ic_spawned);
+
+            Z_ASSERT(lstr_startswith(addr, LSTR("127.0.0.1:")));
+            lstr_wipe(&addr);
+        }
+        ic.remote_addr = LSTR_NULL_V;
+        ic_wipe(&ic);
+        ic_delete(&_G.ic_spawned);
+
+        /* An invalid remote address. */
+        z_init_client_ic(&ic);
+        ic.remote_addr = LSTR("[::1");
+        log_start_buffering(false);
+        res = ic_connect(&ic);
+        log_stop_buffering();
+        Z_ASSERT_NEG(res);
+        ic.remote_addr = LSTR_NULL_V;
+        ic_wipe(&ic);
+
+        el_unregister(&server_ev);
+        ic_set_tls_disabled(tls_disabled);
     } Z_TEST_END;
 
     MODULE_RELEASE(ic);
