@@ -540,15 +540,13 @@ void murmur_hash3_x64_128_update(
     ctx->h1 = h1;
     ctx->h2 = h2;
 
-    /* Save tail */
+    /* Save the tail. Clear it when it is empty: it can still hold the block
+     * that the head completed, and murmur_hash3_x64_128_finish() processes
+     * the tail in any case. */
     ctx->tail_len = len & 15;
-    if (ctx->tail_len) {
-        const uint8_t *tail = (const uint8_t *)(data + nblocks * 16);
-
-        ctx->tail = __murmur_hash3_x64_128_push_block(
-            (murmur_128_blk_t){{0}}, 0, tail, ctx->tail_len
-        );
-    }
+    ctx->tail = __murmur_hash3_x64_128_push_block(
+        (murmur_128_blk_t){{0}}, 0, data + nblocks * 16, ctx->tail_len
+    );
 }
 
 static ALWAYS_INLINE void __murmur_hash3_x64_128_finalize(

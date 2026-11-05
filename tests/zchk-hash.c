@@ -156,6 +156,10 @@ Z_GROUP_EXPORT(hash) {
             "Cras placerat lorem nec nulla aenean."
         );
 
+        /* Test a string that fills two blocks exactly: the first update
+         * leaves a tail that the second one completes. */
+        TEST("0123456789abcdef0123456789abcdef");
+
 #undef TEST
     } Z_TEST_END;
 } Z_GROUP_END;
