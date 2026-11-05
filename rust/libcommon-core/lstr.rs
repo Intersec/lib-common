@@ -43,9 +43,11 @@
 //! * Bytes → UTF-8: Fallible via `TryFrom` (validates UTF-8)
 //! * Higher ownership → Lower ownership: Via `From` (loses safety guarantees)
 
+use std::borrow::Borrow;
 use std::convert::TryFrom;
 use std::ffi::CStr;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::ops::{Deref, Drop};
@@ -495,6 +497,22 @@ macro_rules! lstr_safe_bytes_impl {
         }
 
         impl $( < $lt > )? Eq for $name $( < $lt > )? {}
+
+        // Hash what `eq()` compares, so that the type can be the key of a hash table.
+        impl $( < $lt > )? Hash for $name $( < $lt > )? {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                self.as_bytes().hash(state);
+            }
+        }
+
+        // A hash table keyed by the type finds an entry from a `&[u8]`, with no copy. `Hash` and
+        // `eq()` give the same results as on `[u8]`, as `Borrow` requires.
+        impl $( < $lt > )? Borrow<[u8]> for $name $( < $lt > )? {
+            #[inline]
+            fn borrow(&self) -> &[u8] {
+                self.as_bytes()
+            }
+        }
     };
 }
 
@@ -586,6 +604,22 @@ macro_rules! lstr_safe_utf8_impl {
         }
 
         impl $( < $lt > )? Eq for $name $( < $lt > )? {}
+
+        // Hash what `eq()` compares, so that the type can be the key of a hash table.
+        impl $( < $lt > )? Hash for $name $( < $lt > )? {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                self.as_str().hash(state);
+            }
+        }
+
+        // A hash table keyed by the type finds an entry from a `&str`, with no copy. There is no
+        // `Borrow<[u8]>`: `str` and `[u8]` hash the same bytes differently.
+        impl $( < $lt > )? Borrow<str> for $name $( < $lt > )? {
+            #[inline]
+            fn borrow(&self) -> &str {
+                self.as_str()
+            }
+        }
     };
 }
 
@@ -979,6 +1013,7 @@ pub const fn empty_raw() -> lstr_t {
 #[cfg(test)]
 #[allow(clippy::redundant_test_prefix)]
 mod tests {
+    use std::collections::{HashMap, HashSet};
     use std::convert::TryFrom as _;
 
     use super::*;
@@ -1708,6 +1743,48 @@ mod tests {
 
         assert!(borrowed.equals(&owned));
         assert!(owned.equals(&borrowed));
+    }
+
+    // }}}
+    // {{{ Hash tests
+
+    #[test]
+    fn test_hash_owned_bytes_key() {
+        let mut map = HashMap::new();
+
+        map.insert(from_bytes(TEST_BYTES).dup(), 1);
+        map.insert(from_bytes(b"different").dup(), 2);
+
+        // An equal value from another buffer finds the entry.
+        assert_eq!(map.get(&from_bytes(TEST_BYTES).dup()), Some(&1));
+        assert_eq!(map.get(&from_bytes(b"missing").dup()), None);
+        assert_eq!(map.len(), 2);
+
+        // A byte slice finds the entry with no copy.
+        assert_eq!(map.get(TEST_BYTES), Some(&1));
+        assert_eq!(map.get(&b"missing"[..]), None);
+    }
+
+    #[test]
+    fn test_hash_owned_utf8_key() {
+        let mut set = HashSet::new();
+
+        assert!(set.insert(from_str(TEST_STR).dup()));
+        assert!(!set.insert(from_str(TEST_STR).dup()));
+        assert!(set.contains(&from_str(TEST_STR).dup()));
+        assert!(!set.contains(&from_str("different").dup()));
+        assert!(set.contains(TEST_STR));
+        assert!(!set.contains("different"));
+    }
+
+    #[test]
+    fn test_hash_borrowed_bytes_key() {
+        let buffer = TEST_BYTES.to_vec();
+        let set = HashSet::from([from_bytes(TEST_BYTES)]);
+
+        assert!(set.contains(&from_bytes(&buffer)));
+        assert!(!set.contains(&from_bytes(b"different")));
+        assert!(set.contains(buffer.as_slice()));
     }
 
     // }}}
