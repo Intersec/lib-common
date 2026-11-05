@@ -110,7 +110,10 @@ static void xmlr_fmt_loc(xml_reader_t xr, sb_t *sb)
     }
     sb_addf(sb, "%ld", xmlGetLineNo(n[0]));
     if (nlen) {
-        if (nlen == countof(n) && n[nlen - 1]->parent) {
+        /* n[nlen] is the first ancestor out of the path, or NULL. If it is
+         * the document node, which prints nothing, the path is complete.
+         */
+        if (n[nlen] && n[nlen]->parent) {
             sb_adds(sb, ": near ...");
         } else {
             sb_adds(sb, ": near ");

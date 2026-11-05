@@ -21,6 +21,24 @@
 #include <lib-common/xmlr.h>
 #include <lib-common/z.h>
 
+/* Set up the reader on `xml`, and enter its root node. */
+static int z_xmlr_enter_root(const char *xml)
+{
+    Z_ASSERT_N(xmlr_setup(&xmlr_g, xml, strlen(xml)));
+    Z_ASSERT_EQ(xmlr_node_enter_s(xmlr_g, "root", 0), 1);
+
+    Z_HELPER_END;
+}
+
+static int z_xmlr_check_err(int res, const char *err)
+{
+    Z_ASSERT_EQ(res, XMLR_ERROR);
+    Z_ASSERT_P(xmlr_get_err());
+    Z_ASSERT_P(strstr(xmlr_get_err(), err), "%s", xmlr_get_err());
+
+    Z_HELPER_END;
+}
+
 Z_GROUP_EXPORT(xmlr) {
     Z_TEST(xmlr_node_get_xmlns) {
         lstr_t body = LSTR("<ns:elt xmlns:ns=\"ns_uri\" />");
@@ -120,6 +138,55 @@ Z_GROUP_EXPORT(xmlr) {
         Z_ASSERT_EQ(xmlr_node_is_s(xmlr_g, "child"), 1);
         Z_ASSERT_ZERO(xmlr_node_skip_s(xmlr_g, "child", XMLR_ENTER_EMPTY_OK));
         Z_ASSERT_ZERO(xmlr_node_close(xmlr_g));
+    } Z_TEST_END;
+
+    Z_TEST(error_location, "xmlr: the error gives the path of the node") {
+        SB_1k(xml);
+
+        for (int i = 0; i < 40; i++) {
+            sb_adds(&xml, "<root>");
+        }
+        sb_adds(&xml, "<leaf/>");
+        for (int i = 0; i < 40; i++) {
+            sb_adds(&xml, "</root>");
+        }
+
+        Z_ASSERT_N(xmlr_setup(&xmlr_g, xml.data, xml.len));
+        for (int i = 0; i < 40; i++) {
+            Z_ASSERT_EQ(xmlr_node_enter_s(xmlr_g, "root", 0), 1);
+        }
+        Z_HELPER_RUN(z_xmlr_check_err(
+            xmlr_node_enter_s(xmlr_g, "other", 0),
+            "1: near .../root/root/root/"
+        ));
+        Z_ASSERT(lstr_endswith(
+            LSTR(xmlr_get_err()), LSTR("/root/leaf: expecting tag <other>")
+        ));
+        xmlr_close(&xmlr_g);
+
+        /* At depth 31, the path holds the whole document. */
+        sb_reset(&xml);
+        for (int i = 0; i < 30; i++) {
+            sb_adds(&xml, "<root>");
+        }
+        sb_adds(&xml, "<leaf/>");
+        for (int i = 0; i < 30; i++) {
+            sb_adds(&xml, "</root>");
+        }
+        Z_ASSERT_N(xmlr_setup(&xmlr_g, xml.data, xml.len));
+        for (int i = 0; i < 30; i++) {
+            Z_ASSERT_EQ(xmlr_node_enter_s(xmlr_g, "root", 0), 1);
+        }
+        Z_HELPER_RUN(z_xmlr_check_err(
+            xmlr_node_enter_s(xmlr_g, "other", 0), "1: near /root/root/"
+        ));
+        xmlr_close(&xmlr_g);
+
+        Z_HELPER_RUN(z_xmlr_enter_root("<root><a>text</a></root>"));
+        Z_HELPER_RUN(z_xmlr_check_err(
+            xmlr_get_bool(xmlr_g, &(bool){false}), "1: near /root/a/text(): "
+        ));
+        xmlr_close(&xmlr_g);
     } Z_TEST_END;
 } Z_GROUP_END;
 
