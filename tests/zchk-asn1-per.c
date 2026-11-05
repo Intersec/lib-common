@@ -1708,6 +1708,7 @@ Z_GROUP_EXPORT(asn1_aper) {
 
         p_clear(&seqof_ptr_before, 1);
         seqof_ptr_before.s.seqof.data = t_new_raw(z_basic_struct_t *, len);
+        seqof_ptr_before.s.seqof.len = len;
         for (int i = 0; i < len; i++) {
             z_basic_struct_t *item;
 

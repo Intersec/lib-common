@@ -982,10 +982,15 @@ static int aper_encode_seq_of_field(
     int end
 )
 {
-    size_t field_sz = field->pointed ? sizeof(const void *) : field->size;
-
     for (int i = start; i < end; i++) {
-        if (aper_encode_field(bb, tab + i * field_sz, field) < 0) {
+        const void *v;
+
+        if (field->pointed) {
+            v = ((const void *const *)tab)[i];
+        } else {
+            v = tab + i * field->size;
+        }
+        if (aper_encode_field(bb, v, field) < 0) {
             e_error(
                 "failed to encode array value [%d] %s:%s", i,
                 field->oc_t_name, field->name
