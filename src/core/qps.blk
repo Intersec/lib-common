@@ -1595,6 +1595,7 @@ qps_load_meta(qps_t *qps, bool ro, bool load_whole_spool, sb_t *out)
             map->hdr.remaining = u32[1];
             if (u32[1] == 0) {
                 qps_map_recycle(qps, map, no, true);
+                continue;
             }
         } else if (!(u32[0] & QPS_META_MAP_PAGED)) {
             logger_error(&qps->logger, "[meta] inconsistent meta.qps [6]");
@@ -5051,6 +5052,76 @@ z_logs_contain(const qv_t(log_buffer) *nullable logs, const char *text)
     return false;
 }
 
+static bool z_mem_is(const void *mem, int c, size_t len)
+{
+    const uint8_t *bytes = mem;
+
+    for (size_t i = 0; i < len; i++) {
+        if (bytes[i] != c) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Create a spool in \p path, snapshot it and close it. In the spool,
+ * \p handle references 100 bytes in a TLSF map, and \p pg references two
+ * pages in a page map. */
+static int z_build_spool(const char *path, qps_handle_t *handle, qps_pg_t *pg)
+{
+    qps_t *qps = qps_create(path, "spool", 0755, NULL, 0);
+    void *data;
+
+    Z_ASSERT_P(qps);
+    data = qps_alloc(qps, handle, 100);
+    Z_ASSERT_P(data);
+    memset(data, 'h', 100);
+    *pg = qps_pg_map(qps, 2);
+    Z_ASSERT(*pg);
+    memset(qps_pg_deref(qps, *pg), 'p', 2 * QPS_PAGE_SIZE);
+    qps_snapshot(qps, "priv", 4, ^(uint32_t gen) { });
+    qps_close(&qps);
+    Z_HELPER_END;
+}
+
+/* Read the generation and the table of meta.qps. */
+static int z_meta_read(const char *path, uint32_t *gen, qv_t(u32) *t)
+{
+    struct qps_meta *meta;
+    size_t size;
+    int dfd = open(path, O_RDONLY);
+    qps_t *qps;
+    int res;
+
+    Z_ASSERT_N(dfd);
+    qps = qps_new(dfd, "meta");
+    Z_ASSERT_N(qps_map_meta(qps, &meta, &size));
+    *gen = meta->generation;
+    qv_clear(t);
+    res = qps_unlzo_data(
+        qps, meta->data, meta->csize, meta->osize,
+        qv_growlen(t, meta->osize / 4)
+    );
+    munmap(meta, size);
+    qps_close(&qps);
+    Z_ASSERT_N(res);
+    Z_HELPER_END;
+}
+
+/* Write meta.qps from a generation and a table. */
+static int z_meta_write(const char *path, uint32_t gen, qv_t(u32) t)
+{
+    int dfd = open(path, O_RDONLY);
+    qps_t *qps;
+
+    Z_ASSERT_N(dfd);
+    qps = qps_new(dfd, "meta");
+    x_write_meta(qps, gen, t, "priv", 4);
+    x_renameat(qps->dfd, "meta.qpt", qps->dfd, "meta.qps");
+    qps_close(&qps);
+    Z_HELPER_END;
+}
+
 static int run_snapshot(qps_t *qps)
 {
     qps_snapshot(qps, NULL, 0, ^(uint32_t i) { });
@@ -5320,6 +5391,48 @@ Z_GROUP_EXPORT(qps) {
         Z_ASSERT(z_logs_contain(logs, "leak: 1 pages among 2"));
 
         qps_roots_wipe(&roots);
+        qps_close(&qps);
+    } Z_TEST_END;
+
+    Z_TEST(open_empty_tlsf_map, "load a TLSF map without live data") {
+        t_scope;
+        const char *path = t_fmt("%*pM/spool", LSTR_FMT_ARG(z_tmpdir_g));
+        struct qps_stats st;
+        qps_handle_t handle;
+        uint32_t tlsf_rec;
+        qv_t(u32) t;
+        uint32_t gen;
+        qps_t *qps;
+        qps_pg_t pg;
+
+        t_qv_init(&t, 16);
+        Z_HELPER_RUN(z_build_spool(path, &handle, &pg));
+        Z_HELPER_RUN(z_meta_read(path, &gen, &t));
+        tlsf_rec = t.tab[t.len - 2];
+        Z_ASSERT(tlsf_rec & QPS_META_MAP_TLSF);
+
+        /* Free the only handle of the TLSF map. The next snapshot writes
+         * no record for the map, because the map holds no live data. */
+        qps = qps_open(path, "spool", NULL);
+        Z_ASSERT_P(qps);
+        qps_free(qps, handle);
+        Z_HELPER_RUN(run_snapshot(qps));
+        qps_close(&qps);
+
+        /* Older versions wrote a record with no live data for such a map.
+         * Add this record at the end of the table. */
+        Z_HELPER_RUN(z_meta_read(path, &gen, &t));
+        Z_ASSERT_LT((uint16_t)t.tab[t.len - 2], (uint16_t)tlsf_rec);
+        t.tab[2 + DIV_ROUND_UP(t.tab[0], QPS_HANDLES_COUNT)]++;
+        qv_append(&t, tlsf_rec);
+        qv_append(&t, 0);
+        Z_HELPER_RUN(z_meta_write(path, gen, t));
+
+        qps = qps_open(path, "spool", NULL);
+        Z_ASSERT_P(qps);
+        qps_get_usage(qps, &st);
+        Z_ASSERT_EQ(st.n_maps, 1UL);
+        Z_ASSERT(z_mem_is(qps_pg_deref(qps, pg), 'p', 2 * QPS_PAGE_SIZE));
         qps_close(&qps);
     } Z_TEST_END;
     MODULE_RELEASE(qps);
