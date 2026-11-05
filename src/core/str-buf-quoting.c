@@ -461,19 +461,14 @@ void sb_urldecode(sb_t *sb)
     }
 
     for (;;) {
-        int c;
+        int c = end - r < 3 ? -1 : hexdecode(r + 1);
 
-        if (end - r < 3) {
-            *w++ = *r++;
-            continue;
-        }
-        c = hexdecode(r + 1);
         if (c < 0) {
             *w++ = *r++;
-            continue;
+        } else {
+            *w++ = c;
+            r += 3;
         }
-        *w++ = c;
-        r += 3;
 
         r = memchr(tmp = r, '%', end - r);
         if (!r) {

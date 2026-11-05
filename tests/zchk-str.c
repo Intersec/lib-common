@@ -199,6 +199,30 @@ Z_GROUP_EXPORT(str) {
         );
     } Z_TEST_END;
 
+    Z_TEST(sb_urldecode, "decode a buffer in place, as sb_adds_urldecode() "
+           "does; keep a '%' without two hexadecimal digits after it") {
+        static const struct {
+            const char *input;
+            const char *expected;
+        } cases[] = {
+            {"", ""},         {"abc", "abc"},     {"a%20b", "a b"},
+            {"%41%42", "AB"}, {"%zz41", "%zz41"}, {"%%41", "%A"},
+            {"%4%41", "%4A"}, {"a%2", "a%2"},     {"abc%", "abc%"},
+        };
+
+        carray_for_each_ptr(c, cases) {
+            SB_1k(sb);
+            SB_1k(added);
+
+            sb_sets(&sb, c->input);
+            sb_urldecode(&sb);
+            Z_ASSERT_STREQUAL(sb.data, c->expected, "%s", c->input);
+
+            sb_adds_urldecode(&added, c->input);
+            Z_ASSERT_STREQUAL(added.data, c->expected, "%s", c->input);
+        }
+    } Z_TEST_END;
+
     Z_TEST(strconv_hexdecode) {
         const char *encoded = "30313233";
         const char *decoded = "0123";
