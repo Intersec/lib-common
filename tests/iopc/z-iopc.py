@@ -327,8 +327,28 @@ class IopcTest(z.TestCase):
             with open(path, 'w') as f:
                 f.write(content)
 
-    def run_iopc_src(self, src, errors=None, *, args=('-lc',), deps=None,
-                     cwd=None):
+    @staticmethod
+    def run_iopc_cmd(
+        *args: str, cwd: str | None = None, stdin: str = ''
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [os.path.realpath(IOPC)] + list(args),
+            cwd=cwd,
+            input=stdin,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def run_iopc_src(
+        self,
+        src: str,
+        errors: str | list[str] | None = None,
+        *,
+        args: tuple[str, ...] = ('-lc',),
+        deps: dict[str, str] | None = None,
+        cwd: str | None = None,
+    ) -> None:
         """
         Run iopc on an inline source.
 
@@ -347,14 +367,7 @@ class IopcTest(z.TestCase):
             return
 
         self.write_files(cwd, {'tst.iop': src, **(deps or {})})
-        res = subprocess.run(
-            [os.path.realpath(IOPC)] + list(args) + ['tst.iop'],
-            cwd=cwd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            universal_newlines=True,
-            check=False,
-        )
+        res = self.run_iopc_cmd(*args, 'tst.iop', cwd=cwd)
 
         if errors is None:
             self.assertEqual(res.returncode, 0, res.stderr)
@@ -2198,6 +2211,150 @@ class IopcTest(z.TestCase):
 
         self.assertNotIn(' O ', ts)
         self.assertIn('export namespace interfaces {\n}', ts)
+
+    # }}}
+    # {{{ Command line
+
+    def test_cmdline_usage(self) -> None:
+        res = self.run_iopc_cmd('-V')
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(res.stdout.strip())
+
+        res = self.run_iopc_cmd('-h')
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('Usage: iopc [options] <iop file>', res.stdout)
+
+        res = self.run_iopc_cmd('--foo')
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("unknown option `foo'", res.stderr)
+
+    def test_cmdline_errors(self) -> None:
+        src = 'package tst;\nstruct A { int a; };\n'
+
+        cases = (
+            ((), 'no language specified'),
+            (('-lfoo',), 'unsupported language `foo`'),
+            (
+                ('-lc', '--c-output-path', 'tst.iop/out'),
+                'cannot create output directory `tst.iop/out`',
+            ),
+            (
+                ('-lc', '-o', 'out', '--c-resolve-includes'),
+                'outdir and --c-resolve-includes are incompatible',
+            ),
+        )
+        for args, error in cases:
+            self.run_iopc_src(src, error, args=args)
+
+        # An empty class id range does not restrict the class ids
+        src = 'package tst;\nclass A : 5 { int a; };\n'
+        self.run_iopc_src(
+            src,
+            'id is too large (must be <= 2, got 5)',
+            args=('-lc', '--class-id-range', '1-2'),
+        )
+        self.run_iopc_src(src, args=('-lc', '--class-id-range', ''))
+
+    def test_cmdline_stdin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            res = self.run_iopc_cmd(
+                '-lc',
+                cwd=tmpdir,
+                stdin='package tst;\nstruct A { 1 int a; };\n',
+            )
+            self.assertEqual(res.returncode, 255)
+            self.assertIn('<stdin>:2:', res.stderr)
+
+    def test_cmdline_include_path(self) -> None:
+        src = 'package tst;\nstruct A { dep.B b; };\n'
+        deps = {'inc/dep.iop': 'package dep;\nstruct B { int b; };\n'}
+
+        self.run_iopc_src(
+            src,
+            'unable to find file `dep.iop` in the include path',
+            deps=deps,
+        )
+        # The include path is a list of directories separated by `:`, where
+        # an empty item is the working directory
+        for incpath in ('inc', 'unknown::inc', ':inc:'):
+            self.run_iopc_src(src, args=('-lc', '-I', incpath), deps=deps)
+
+        # The standard input has no directory: iopc looks for its imports
+        # in the include path only, where an empty item is the working
+        # directory
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.write_files(tmpdir, {'dep.iop': deps['inc/dep.iop']})
+            res = self.run_iopc_cmd(
+                '-lc', '-I', 'unknown', cwd=tmpdir, stdin=src
+            )
+            self.assertEqual(res.returncode, 255)
+            self.assertIn('unable to find file `dep.iop`', res.stderr)
+
+            for incpath in (':unknown', 'unknown:'):
+                res = self.run_iopc_cmd(
+                    '-lc', '-I', incpath, cwd=tmpdir, stdin=src
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_cmdline_depends(self) -> None:
+        src = (
+            'package tst;\n'
+            'struct A { dep.B b; weak.C? c; };\n'
+            'interface I { f in rpc.D out void; };\n'
+        )
+        deps = {
+            'inc/dep.iop': 'package dep;\nstruct B { int b; };\n',
+            'inc/weak.iop': 'package weak;\nstruct C { int c; };\n',
+            'inc/rpc.iop': 'package rpc;\nstruct D { int d; };\n',
+        }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.run_iopc_src(
+                src,
+                args=('-I', 'inc', '-d', 'out/tst.dep'),
+                deps=deps,
+                cwd=tmpdir,
+            )
+            with open(os.path.join(tmpdir, 'out/tst.dep'), 'r') as f:
+                self.assertEqual(
+                    f.read(), 'inc/dep.iop\ninc/weak.iop\ninc/rpc.iop\n'
+                )
+
+        cases = (
+            ('tst.iop/tst.dep', 'cannot create directory `tst.iop`'),
+            ('inc', 'cannot write file `inc`'),
+        )
+        for depends, error in cases:
+            self.run_iopc_src(
+                src, error, args=('-I', 'inc', '-d', depends), deps=deps
+            )
+
+    def test_cmdline_output_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.write_files(
+                tmpdir,
+                {
+                    'a/tst.iop': 'package a.tst;\nstruct A { int a; };\n',
+                    'out/a': '',
+                },
+            )
+            os.mkdir(os.path.join(tmpdir, 'out/tst.iop.c'))
+
+            # The JSON backend writes the file in the directory of the package
+            res = self.run_iopc_cmd(
+                '-ljson', '-o', 'out', 'a/tst.iop', cwd=tmpdir
+            )
+            self.assertEqual(res.returncode, 255)
+            self.assertIn('cannot create directory `out/a`', res.stderr)
+
+            # A directory has the name of the C file
+            res = self.run_iopc_cmd(
+                '-lc', '-o', 'out', 'a/tst.iop', cwd=tmpdir
+            )
+            self.assertEqual(res.returncode, 255)
+            self.assertIn(
+                'unable to remove existing file `out/tst.iop.c`', res.stderr
+            )
 
     # }}}
 
