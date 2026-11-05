@@ -19,6 +19,7 @@
 /* LCOV_EXCL_START */
 
 #include <lib-common/hash.h>
+#include <lib-common/unix.h>
 #include <lib-common/z.h>
 
 /* {{{ hash */
@@ -77,12 +78,6 @@ static void z_murmur_hash3_x86_32_by_byte(
         murmur_hash3_x86_32_update(&ctx, (const byte *)key + i, 1);
     }
     murmur_hash3_x86_32_finish(&ctx, out);
-}
-
-static void
-z_murmur_hash3_x86_128(const void *key, size_t len, uint32_t seed, byte *out)
-{
-    murmur_hash3_x86_128(key, len, seed, out);
 }
 
 static void
@@ -250,10 +245,6 @@ Z_GROUP_EXPORT(hash) {
             0xb0f57ee3u
         );
         Z_ASSERT_EQ(
-            z_murmur_hash3_verification(&z_murmur_hash3_x86_128, 16),
-            0xb3ece62au
-        );
-        Z_ASSERT_EQ(
             z_murmur_hash3_verification(&z_murmur_hash3_x64_128, 16),
             0x6384ba69u
         );
@@ -382,8 +373,10 @@ Z_GROUP_EXPORT(crc64) {
             {
                 const uint8_t *buf = crc64_test_buf + off;
 
-                Z_ASSERT_EQ(z_crc64_bitwise(0, buf, len), icrc64(0, buf, len),
-                            "offset %zu, length %zu", off, len);
+                Z_ASSERT_EQ(
+                    z_crc64_bitwise(0, buf, len), icrc64(0, buf, len),
+                    "offset %zu, length %zu", off, len
+                );
             }
         }
     } Z_TEST_END;
@@ -481,11 +474,7 @@ static const byte sha1_hmac_test_sum[7][20] = {
      0xBA, 0xA7, 0x96, 0x5C, 0x78, 0x08, 0xBB, 0xFF, 0x1A, 0x91}
 };
 
-/*
- * Checkup routine
- */
-Z_GROUP_EXPORT(sha1)
-{
+Z_GROUP_EXPORT(sha1) {
     Z_TEST(hash) {
         byte buf[1024];
         byte sha1sum[20];
@@ -532,6 +521,49 @@ Z_GROUP_EXPORT(sha1)
                 Z_ASSERT_EQUAL(sha1sum, 20, sha1_hmac_test_sum[i], 20);
             }
         }
+    } Z_TEST_END;
+
+    Z_TEST(variants, "hexadecimal, one-shot, 64-bit and file variants") {
+        t_scope;
+        const char *abc_hex = "a9993e364706816aba3e25717850c26c9cd0d89d";
+        char *path = t_fmt("%*pM/abc", LSTR_FMT_ARG(z_tmpdir_g));
+        char *missing = t_fmt("%*pM/missing", LSTR_FMT_ARG(z_tmpdir_g));
+        sha1_ctx ctx;
+        byte sum[SHA1_DIGEST_SIZE];
+        char hex[SHA1_HEX_DIGEST_SIZE];
+
+        /* An update with no data does not change the digest. */
+        sha1_starts(&ctx);
+        sha1_update(&ctx, "ab", 2);
+        sha1_update(&ctx, "", 0);
+        sha1_update(&ctx, "c", 1);
+        sha1_finish_hex(&ctx, hex);
+        Z_ASSERT_STREQUAL(hex, abc_hex);
+
+        sha1_hex("abc", 3, hex);
+        Z_ASSERT_STREQUAL(hex, abc_hex);
+
+        sha1("abc", 3, sum);
+        Z_ASSERT_EQUAL(sum, 20, sha1_test_sum[0], 20);
+        Z_ASSERT_EQ(
+            sha1_hash_64("abc", 3),
+            get_unaligned_cpu64(sum) ^ get_unaligned_cpu64(sum + 8)
+        );
+
+        sha1_hmac(
+            sha1_hmac_test_key[1], sha1_hmac_test_keylen[1],
+            sha1_hmac_test_buf[1], sha1_hmac_test_buflen[1], sum
+        );
+        Z_ASSERT_EQUAL(sum, 20, sha1_hmac_test_sum[1], 20);
+
+        Z_ASSERT_N(xwrite_file(path, "abc", 3));
+        Z_ASSERT_ZERO(sha1_file(path, sum));
+        Z_ASSERT_EQUAL(sum, 20, sha1_test_sum[0], 20);
+        Z_ASSERT_EQ(sha1_file(missing, sum), 1, "missing file");
+        Z_ASSERT_EQ(
+            sha1_file(t_fmt("%*pM", LSTR_FMT_ARG(z_tmpdir_g)), sum), 2,
+            "read error on a directory"
+        );
     } Z_TEST_END;
 } Z_GROUP_END;
 
@@ -854,6 +886,75 @@ Z_GROUP_EXPORT(sha2) {
         );
 
 #undef CHECK_FAIL
+    } Z_TEST_END;
+
+    Z_TEST(variants, "hexadecimal, one-shot, 64-bit and file variants") {
+        t_scope;
+        const char *abc224 =
+            "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7";
+        const char *abc256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9"
+                             "cb410ff61f20015ad";
+        const char *path = t_fmt("%*pM/abc", LSTR_FMT_ARG(z_tmpdir_g));
+        const char *missing = t_fmt("%*pM/missing", LSTR_FMT_ARG(z_tmpdir_g));
+        sha2_ctx ctx;
+        byte sum[SHA256_DIGEST_SIZE];
+        char hex[SHA256_HEX_DIGEST_SIZE];
+
+        /* An update with no data does not change the digest. */
+        sha2_starts(&ctx, true);
+        sha2_update(&ctx, "ab", 2);
+        sha2_update(&ctx, "", 0);
+        sha2_update(&ctx, "c", 1);
+        sha2_finish_hex(&ctx, hex);
+        Z_ASSERT_STREQUAL(hex, abc224);
+
+        sha2_hex("abc", 3, hex, true);
+        Z_ASSERT_STREQUAL(hex, abc224);
+        sha2_hex("abc", 3, hex, false);
+        Z_ASSERT_STREQUAL(hex, abc256);
+
+        sha2("abc", 3, sum, false);
+        Z_ASSERT_LSTREQUAL(
+            t_lstr_hexencode(LSTR_DATA_V(sum, SHA256_DIGEST_SIZE)),
+            LSTR(abc256)
+        );
+        Z_ASSERT_EQ(
+            sha2_hash_64("abc", 3),
+            get_unaligned_cpu64(sum) ^ get_unaligned_cpu64(sum + 8) ^
+                get_unaligned_cpu64(sum + 16) ^ get_unaligned_cpu64(sum + 24)
+        );
+
+        sha2_hmac(
+            sha2_hmac_test_key[1], sha2_hmac_test_keylen[1],
+            sha2_hmac_test_buf[1], sha2_hmac_test_buflen[1], sum, true
+        );
+        Z_ASSERT_EQUAL(
+            sum, SHA224_DIGEST_SIZE, sha2_hmac_test_sum[1], SHA224_DIGEST_SIZE
+        );
+        sha2_hmac(
+            sha2_hmac_test_key[1], sha2_hmac_test_keylen[1],
+            sha2_hmac_test_buf[1], sha2_hmac_test_buflen[1], sum, false
+        );
+        Z_ASSERT_EQUAL(
+            sum, SHA256_DIGEST_SIZE, sha2_hmac_test_sum[8], SHA256_DIGEST_SIZE
+        );
+
+        Z_ASSERT_N(xwrite_file(path, "abc", 3));
+        Z_ASSERT_ZERO(sha2_file(path, sum, true));
+        Z_ASSERT_LSTREQUAL(
+            t_lstr_hexencode(LSTR_DATA_V(sum, SHA224_DIGEST_SIZE)),
+            LSTR(abc224)
+        );
+        Z_ASSERT_ZERO(sha2_file(path, sum, false));
+        Z_ASSERT_LSTREQUAL(
+            t_lstr_hexencode(LSTR_DATA_V(sum, SHA256_DIGEST_SIZE)),
+            LSTR(abc256)
+        );
+        Z_ASSERT_EQ(sha2_file(missing, sum, false), 1, "missing file");
+        Z_ASSERT_EQ(
+            sha2_file(t_fmt("%*pM", LSTR_FMT_ARG(z_tmpdir_g)), sum, false), 2,
+            "read error on a directory"
+        );
     } Z_TEST_END;
 } Z_GROUP_END;
 
@@ -1253,6 +1354,64 @@ Z_GROUP_EXPORT(sha4) {
 #undef CHECK_FAIL
 #undef HASH
     } Z_TEST_END;
+
+    Z_TEST(variants, "one-shot and file variants") {
+        t_scope;
+        const char *abc384 =
+            "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded163"
+            "1a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7";
+        const char *abc512 =
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea2"
+            "0a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd"
+            "454d4423643ce80e2a9ac94fa54ca49f";
+        const char *path = t_fmt("%*pM/abc", LSTR_FMT_ARG(z_tmpdir_g));
+        const char *missing = t_fmt("%*pM/missing", LSTR_FMT_ARG(z_tmpdir_g));
+        sha4_ctx ctx;
+        byte sum[SHA512_DIGEST_SIZE];
+
+        /* An update with no data does not change the digest. */
+        sha4_starts(&ctx, false);
+        sha4_update(&ctx, "ab", 2);
+        sha4_update(&ctx, "", 0);
+        sha4_update(&ctx, "c", 1);
+        sha4_finish(&ctx, sum);
+        Z_ASSERT_LSTREQUAL(
+            t_lstr_hexencode(LSTR_DATA_V(sum, SHA512_DIGEST_SIZE)),
+            LSTR(abc512)
+        );
+
+        sha4_hmac(
+            sha4_hmac_test_key[1], sha4_hmac_test_keylen[1],
+            sha4_hmac_test_buf[1], sha4_hmac_test_buflen[1], sum, true
+        );
+        Z_ASSERT_EQUAL(
+            sum, SHA384_DIGEST_SIZE, sha4_hmac_test_sum[1], SHA384_DIGEST_SIZE
+        );
+        sha4_hmac(
+            sha4_hmac_test_key[1], sha4_hmac_test_keylen[1],
+            sha4_hmac_test_buf[1], sha4_hmac_test_buflen[1], sum, false
+        );
+        Z_ASSERT_EQUAL(
+            sum, SHA512_DIGEST_SIZE, sha4_hmac_test_sum[8], SHA512_DIGEST_SIZE
+        );
+
+        Z_ASSERT_N(xwrite_file(path, "abc", 3));
+        Z_ASSERT_ZERO(sha4_file(path, sum, true));
+        Z_ASSERT_LSTREQUAL(
+            t_lstr_hexencode(LSTR_DATA_V(sum, SHA384_DIGEST_SIZE)),
+            LSTR(abc384)
+        );
+        Z_ASSERT_ZERO(sha4_file(path, sum, false));
+        Z_ASSERT_LSTREQUAL(
+            t_lstr_hexencode(LSTR_DATA_V(sum, SHA512_DIGEST_SIZE)),
+            LSTR(abc512)
+        );
+        Z_ASSERT_EQ(sha4_file(missing, sum, false), 1, "missing file");
+        Z_ASSERT_EQ(
+            sha4_file(t_fmt("%*pM", LSTR_FMT_ARG(z_tmpdir_g)), sum, false), 2,
+            "read error on a directory"
+        );
+    } Z_TEST_END;
 } Z_GROUP_END;
 
 /* }}} */
@@ -1483,6 +1642,50 @@ Z_GROUP_EXPORT(md5) {
                 Z_ASSERT_EQUAL(md5sum, 16, md5_hmac_test_sum[i], 16);
             }
         }
+    } Z_TEST_END;
+
+    Z_TEST(variants, "hexadecimal, one-shot, 64-bit and file variants") {
+        t_scope;
+        const char *abc_hex = "900150983cd24fb0d6963f7d28e17f72";
+        char *path = t_fmt("%*pM/abc", LSTR_FMT_ARG(z_tmpdir_g));
+        char *missing = t_fmt("%*pM/missing", LSTR_FMT_ARG(z_tmpdir_g));
+        md5_ctx ctx;
+        byte sum[MD5_DIGEST_SIZE];
+        char hex[MD5_HEX_DIGEST_SIZE];
+
+        /* An update with no data does not change the digest. */
+        md5_starts(&ctx);
+        md5_update(&ctx, "ab", 2);
+        md5_update(&ctx, "", 0);
+        md5_update(&ctx, "c", 1);
+        md5_finish_hex(&ctx, hex);
+        Z_ASSERT_STREQUAL(hex, abc_hex);
+
+        md5_hex("abc", 3, hex);
+        Z_ASSERT_STREQUAL(hex, abc_hex);
+
+        md5("abc", 3, sum);
+        Z_ASSERT_EQ(
+            md5_hash_64("abc", 3),
+            get_unaligned_cpu64(sum) ^ get_unaligned_cpu64(sum + 8)
+        );
+
+        md5_hmac(
+            md5_hmac_test_key[1], md5_hmac_test_keylen[1],
+            md5_hmac_test_buf[1], md5_hmac_test_buflen[1], sum
+        );
+        Z_ASSERT_EQUAL(sum, 16, md5_hmac_test_sum[1], 16);
+
+        Z_ASSERT_N(xwrite_file(path, "abc", 3));
+        Z_ASSERT_ZERO(md5_file(path, sum));
+        Z_ASSERT_LSTREQUAL(
+            t_lstr_hexencode(LSTR_DATA_V(sum, 16)), LSTR(abc_hex)
+        );
+        Z_ASSERT_EQ(md5_file(missing, sum), 1, "missing file");
+        Z_ASSERT_EQ(
+            md5_file(t_fmt("%*pM", LSTR_FMT_ARG(z_tmpdir_g)), sum), 2,
+            "read error on a directory"
+        );
     } Z_TEST_END;
 } Z_GROUP_END;
 
