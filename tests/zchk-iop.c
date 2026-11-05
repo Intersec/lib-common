@@ -5967,6 +5967,28 @@ Z_GROUP_EXPORT(iop) {
     } Z_TEST_END;
     /* }}} */
     Z_TEST(
+        iop_sort_invalid, "test the IOP sorts without a valid key"
+    ) { /* {{{ */
+        t_scope;
+        iop_env_ctx_scope(_G.iop_env, iop_env_ctx);
+        const iop_struct_t *st = &tstiop__z_iop_get_field_values__s;
+        tstiop__z_iop_get_field_values__t vals[2];
+        qv_t(iop_sort) params;
+        SB_1k(err);
+
+        p_clear(vals, countof(vals));
+        t_qv_init(&params, 1);
+        Z_ASSERT_N(iop_msort_desc(
+            iop_env_ctx, st, vals, countof(vals), &params, &err
+        ));
+
+        Z_ASSERT_NEG(iop_sort_desc(
+            iop_env_ctx, st, vals, countof(vals), LSTR("v"), 0, &err
+        ));
+        Z_ASSERT_STREQUAL(err.data, "cannot sort on void required field `v'");
+    } Z_TEST_END;
+    /* }}} */
+    Z_TEST(
         iop_msort_class_array, "test IOP multi sorting on a class array"
     ) { /* {{{ */
         t_scope;
@@ -6047,6 +6069,7 @@ Z_GROUP_EXPORT(iop) {
     /* }}} */
     Z_TEST(iop_filter, "test IOP structures filtering") { /* {{{ */
         t_scope;
+        iop_env_ctx_scope(_G.iop_env, iop_env_ctx);
         tstiop__filtered_struct__t first;
         tstiop__filtered_struct__t second;
         tstiop__filtered_struct__t third;
@@ -6102,6 +6125,13 @@ Z_GROUP_EXPORT(iop) {
 
 #undef CHECK_FILTER
 
+        /* The SQL "LIKE" matching applies only to strings. */
+        Z_IOP_FILTER_CHECK_FILTER(
+            int, tstiop__filtered_struct__t, &tstiop__filtered_struct__s,
+            (first, second, third), IOP_FILTER_SQL_LIKE, "a", (1),
+            (first, third)
+        );
+
         /* iop_filter_bitmap. */
 #define T_ADD_BITMAP(_field, _values_args, _op)                              \
     T_Z_IOP_FILTER_ADD_BITMAP(                                               \
@@ -6132,6 +6162,39 @@ Z_GROUP_EXPORT(iop) {
 
 #undef APPLY_BITMAP
 #undef T_ADD_BITMAP
+
+        /* Invalid filters. */
+        {
+            const iop_struct_t *st = &tstiop__z_iop_get_field_values__s;
+            tstiop__z_iop_get_field_values__t zval;
+            int one = 1;
+            void *values[] = {&one};
+            int len = 1;
+            SB_1k(err);
+
+            p_clear(&zval, 1);
+            Z_ASSERT_NEG(iop_filter_opt(
+                iop_env_ctx, st, &zval, &len, LSTR("integer"), true, &err
+            ));
+            Z_ASSERT_STREQUAL(
+                err.data, "field `integer' in the structure "
+                          "`tstiop.ZIopGetFieldValues' is neither optional "
+                          "nor repeated"
+            );
+            sb_reset(&err);
+            Z_ASSERT_NEG(iop_filter(
+                iop_env_ctx, st, &zval, &len, LSTR("st"), values, 1, 0, &err
+            ));
+            Z_ASSERT_STREQUAL(
+                err.data, "cannot filter on sub-structure `st'"
+            );
+            sb_reset(&err);
+            Z_ASSERT_NEG(iop_filter(
+                iop_env_ctx, st, &zval, &len, LSTR("v"), values, 1, 0, &err
+            ));
+            Z_ASSERT_STREQUAL(err.data, "cannot filter on void field `v'");
+            Z_ASSERT_EQ(len, 1);
+        }
     } Z_TEST_END;
     /* }}} */
     Z_TEST(iop_filter_class, "test IOP classes filtering") { /* {{{ */
@@ -6520,6 +6583,7 @@ Z_GROUP_EXPORT(iop) {
         iop_field_path_compile, "test iop_field_path compilation"
     ) { /* {{{ */
         t_scope;
+        iop_env_ctx_scope(_G.iop_env, iop_env_ctx);
         tstiop__my_struct_f__t msf;
         tstiop__my_class3__t mc;
         tstiop__my_class3__t mc2;
@@ -6603,6 +6667,12 @@ Z_GROUP_EXPORT(iop) {
         );
 
         iop_init(tstiop__my_struct_f, &msf);
+        TEST_ERROR(
+            tstiop__my_struct_f, "f.int2", &msf,
+            "the path up to the field `int2` is not valid for the "
+            "provided value: missing data on indirection"
+        );
+
         iop_init(tstiop__my_class3, &mc);
         msf.f = &mc.super.super;
 
@@ -6715,6 +6785,20 @@ Z_GROUP_EXPORT(iop) {
         Z_ASSERT_NULL(iop_field_path_compile(
             iop_env_ctx, &tstiop__my_struct_f__s, LSTR("f.int9"), NULL
         ));
+
+        /* A field path on the heap. Deleting a NULL field path does
+         * nothing. */
+        {
+            const iop_field_path_t *fp;
+
+            fp = iop_field_path_compile(
+                iop_env_ctx, &tstiop__my_struct_f__s, LSTR("f.int1"), NULL
+            );
+            Z_ASSERT_P(fp);
+            iop_field_path_delete(&fp);
+            Z_ASSERT_NULL(fp);
+            iop_field_path_delete(&fp);
+        }
 
 #undef TEST_SCALAR
 #undef TEST_ST
