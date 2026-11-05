@@ -1410,4 +1410,40 @@ Z_GROUP_EXPORT(http2_raw_frames)
 
 /* }}} */
 
+Z_GROUP_EXPORT(http_def) {
+    Z_TEST(code_to_str, "every HTTP code has a reason phrase") {
+        for (int i = 0; i < http_code__e.enum_len; i++) {
+            int code = http_code__e.values[i];
+
+            Z_ASSERT(
+                !lstr_equal(http_code_to_str(code), LSTR("<unknown>")),
+                "no reason phrase for the code %d", code
+            );
+        }
+        Z_ASSERT_LSTREQUAL(
+            http_code_to_str(HTTP_CODE_NOT_FOUND), LSTR("Not Found")
+        );
+        Z_ASSERT_LSTREQUAL(http_code_to_str(299), LSTR("<unknown>"));
+    } Z_TEST_END;
+
+    Z_TEST(status_to_str, "every client status has a description") {
+        static const struct {
+            httpc_status_t status;
+            lstr_t str;
+        } tests[] = {
+            {HTTPC_STATUS_OK, LSTR_IMMED("Ok")},
+            {HTTPC_STATUS_INVALID, LSTR_IMMED("Invalid")},
+            {HTTPC_STATUS_ABORT, LSTR_IMMED("Abort")},
+            {HTTPC_STATUS_TOOLARGE, LSTR_IMMED("Too large")},
+            {HTTPC_STATUS_TIMEOUT, LSTR_IMMED("Time out")},
+            {HTTPC_STATUS_EXP100CONT, LSTR_IMMED("Exp 100 cont")},
+            {(httpc_status_t)-42, LSTR_IMMED("<unknown>")},
+        };
+
+        carray_for_each_ptr(t, tests) {
+            Z_ASSERT_LSTREQUAL(httpc_status_to_str(t->status), t->str);
+        }
+    } Z_TEST_END;
+} Z_GROUP_END;
+
 /* }}} */
