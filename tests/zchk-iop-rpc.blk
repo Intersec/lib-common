@@ -22,6 +22,7 @@
 #include <lib-common/iop-rpc.h>
 #include <lib-common/core/core.iop.h>
 #include <lib-common/datetime.h>
+#include <lib-common/log.h>
 #include <lib-common/thr.h>
 
 #include "iop/tstiop_rpc.iop.h"
@@ -40,6 +41,17 @@ static struct {
     ichannel_t *ic_aux;
     ichannel_t *ic_spawned;
     int mode;
+
+    /* Raw peer */
+    ichannel_t *raw_ic;
+    int raw_fd;
+    sb_t raw_rbuf;
+    bool raw_disconnected;
+    lstr_t last_hdr_host;
+    ic_status_t echo_status;
+    int echo_res;
+    lstr_t echo_status_err;
+    lstr_t echo_err;
     ic_status__t status;
     core__log_level__t level;
     ctx_t ctx;
@@ -210,6 +222,35 @@ static void IOP_RPC_IMPL(tstiop_rpc__rpc, test, echo)
 {
     ic_reply(ic, slot, tstiop_rpc__rpc, test, echo, arg->i);
     _G.echo_rpc_answered++;
+}
+
+static void IOP_RPC_IMPL(tstiop_rpc__rpc, test, echo_or_throw)
+{
+    lstr_wipe(&_G.last_hdr_host);
+    if (hdr && IOP_UNION_IS(ic__hdr, hdr, simple)) {
+        _G.last_hdr_host = lstr_dup(hdr->simple.host);
+    }
+    if (arg->i < 0) {
+        ic_throw(
+            ic, slot, tstiop_rpc__rpc, test, echo_or_throw,
+            .desc = LSTR("negative")
+        );
+        return;
+    }
+    ic_reply(ic, slot, tstiop_rpc__rpc, test, echo_or_throw, .i = arg->i);
+}
+
+static void IOP_RPC_CB(tstiop_rpc__rpc, test, echo_or_throw)
+{
+    _G.echo_status = status;
+    _G.echo_res = res ? res->i : INT32_MIN;
+    lstr_wipe(&_G.echo_err);
+    lstr_wipe(&_G.echo_status_err);
+    if (status == IC_MSG_EXN) {
+        _G.echo_err = lstr_dup(exn->desc);
+    } else if (status != IC_MSG_OK) {
+        _G.echo_status_err = lstr_dup(iop_get_err_lstr());
+    }
 }
 
 /* }}} */
@@ -408,6 +449,214 @@ static int z_connect_ics_from_addr_and_wait(
     }
 
     Z_ASSERT_P(_G.ic_spawned);
+    Z_HELPER_END;
+}
+
+/* }}} */
+/* {{{ Raw peer */
+
+/* A raw peer is the other end of the socket of an ichannel. The tests write
+ * frames on it by hand, to send partial or malformed frames. */
+
+#define Z_ECHO_CMD                                                           \
+    ((int32_t)(IOP_RPC_CMD(tstiop_rpc__rpc, test, echo_or_throw)))
+/* The stream control frames of the protocol (see rpc-channel.blk). */
+#define Z_SC_CMD INT32_MIN
+#define Z_SC_BYE 1
+#define Z_SC_NOP 2
+#define Z_SC_VERSION 3
+
+static void z_raw_on_event(ichannel_t *ic, ic_event_t evt)
+{
+    if (evt == IC_EVT_DISCONNECTED) {
+        _G.raw_disconnected = true;
+    }
+}
+
+/* Spawn an ichannel on a UNIX socket, with a raw peer. */
+static int z_raw_peer_spawn(qm_t(ic_cbs) *nullable impl)
+{
+    int sv[2];
+
+    Z_ASSERT_N(socketpairx(AF_UNIX, SOCK_STREAM, 0, O_NONBLOCK, sv));
+    _G.raw_disconnected = false;
+    _G.raw_ic = ic_new();
+    _G.raw_ic->on_event = &z_raw_on_event;
+    _G.raw_ic->impl = impl;
+    _G.raw_ic->no_autodel = true;
+    ic_spawn(_G.raw_ic, sv[0], NULL);
+    _G.raw_fd = sv[1];
+    sb_init(&_G.raw_rbuf);
+    Z_ASSERT(_G.raw_ic->is_connected);
+
+    Z_HELPER_END;
+}
+
+static void z_raw_peer_wipe(void)
+{
+    ic_delete(&_G.raw_ic);
+    p_close(&_G.raw_fd);
+    sb_wipe(&_G.raw_rbuf);
+}
+
+static void z_raw_process(void)
+{
+    for (int i = 0; i < 5; i++) {
+        el_loop_timeout(1);
+    }
+}
+
+static lstr_t t_z_frame(uint32_t slot, int32_t cmd, lstr_t payload)
+{
+    char *buf = t_new_raw(char, IC_MSG_HDR_LEN + payload.len);
+
+    put_unaligned_le32(buf, slot);
+    put_unaligned_le32(buf + IC_MSG_CMD_OFFSET, cmd);
+    put_unaligned_le32(buf + IC_MSG_DLEN_OFFSET, payload.len);
+    p_copy(buf + IC_MSG_HDR_LEN, payload.s, payload.len);
+    return LSTR_INIT_V(buf, IC_MSG_HDR_LEN + payload.len);
+}
+
+/* Write data on the raw peer, and let the ichannel process it. */
+static int z_raw_write_data(lstr_t data)
+{
+    Z_ASSERT_EQ(write(_G.raw_fd, data.s, data.len), data.len);
+    z_raw_process();
+
+    Z_HELPER_END;
+}
+
+/* Write the first `len` bytes of a frame, or the whole frame if `len` is
+ * negative, and let the ichannel process them. */
+static int z_raw_write(uint32_t slot, int32_t cmd, lstr_t payload, int len)
+{
+    t_scope;
+    lstr_t frame = t_z_frame(slot, cmd, payload);
+
+    if (len < 0) {
+        len = frame.len;
+    }
+    Z_HELPER_RUN(z_raw_write_data(LSTR_INIT_V(frame.s, len)));
+
+    Z_HELPER_END;
+}
+
+/* Write only the header of a frame, and let the ichannel process it. */
+static int z_raw_write_hdr(uint32_t slot, int32_t cmd, int32_t dlen)
+{
+    char hdr[IC_MSG_HDR_LEN];
+
+    put_unaligned_le32(hdr, slot);
+    put_unaligned_le32(hdr + IC_MSG_CMD_OFFSET, cmd);
+    put_unaligned_le32(hdr + IC_MSG_DLEN_OFFSET, dlen);
+    Z_ASSERT_EQ(write(_G.raw_fd, hdr, sizeof(hdr)), ssizeof(hdr));
+    z_raw_process();
+
+    Z_HELPER_END;
+}
+
+/* Read the next frame that the ichannel sent to the raw peer, skip the
+ * NOPs. */
+static int
+t_z_raw_read(uint32_t *slot, int32_t *cmd, lstr_t *nullable payload)
+{
+    sb_t *buf = &_G.raw_rbuf;
+
+    for (int i = 0; i < 100; i++) {
+        while (buf->len >= IC_MSG_HDR_LEN) {
+            uint32_t dlen =
+                get_unaligned_le32(buf->data + IC_MSG_DLEN_OFFSET);
+
+            if (buf->len < IC_MSG_HDR_LEN + (int)dlen) {
+                break;
+            }
+            *slot = get_unaligned_le32(buf->data);
+            *cmd = get_unaligned_le32(buf->data + IC_MSG_CMD_OFFSET);
+            if (payload) {
+                *payload =
+                    t_lstr_dup(LSTR_INIT_V(buf->data + IC_MSG_HDR_LEN, dlen));
+            }
+            sb_skip(buf, IC_MSG_HDR_LEN + dlen);
+            if (*cmd != Z_SC_CMD || *slot != Z_SC_NOP) {
+                return 0;
+            }
+        }
+        z_raw_process();
+        sb_read(buf, _G.raw_fd, 0);
+    }
+    Z_ASSERT(false, "no frame received from the ichannel");
+
+    Z_HELPER_END;
+}
+
+static lstr_t t_z_echo_args(int i)
+{
+    IOP_RPC_T(tstiop_rpc__rpc, test, echo_or_throw, args) arg = {.i = i};
+
+    return t_iop_bpack(tstiop_rpc__test__echo_or_throw_args, &arg);
+}
+
+/* Build a simple header with only a login. A partial initializer of the
+ * union does not build with the gcc of CentOS 7. */
+static ic__hdr__t z_simple_hdr(lstr_t login)
+{
+    ic__hdr__t hdr = IOP_UNION_VA(ic__hdr, simple);
+
+    hdr.simple.login = login;
+    return hdr;
+}
+
+/* Read a reply to an echo_or_throw query, and check its value. */
+static int z_raw_read_echo_res(uint32_t exp_slot, int exp_i)
+{
+    t_scope;
+    uint32_t slot;
+    int32_t cmd;
+    lstr_t payload;
+    IOP_RPC_T(tstiop_rpc__rpc, test, echo_or_throw, res) res;
+    iop_env_ctx_scope(_G.iop_env, iop_env_ctx);
+
+    Z_HELPER_RUN(t_z_raw_read(&slot, &cmd, &payload));
+    Z_ASSERT_EQ(slot & IC_MSG_SLOT_MASK, exp_slot);
+    Z_ASSERT_EQ(cmd, -IC_MSG_OK);
+    Z_ASSERT_N(iop_bunpack(
+        t_pool(), iop_env_ctx, &tstiop_rpc__test__echo_or_throw_res__s, &res,
+        ps_initlstr(&payload), false
+    ));
+    Z_ASSERT_EQ(res.i, exp_i);
+
+    Z_HELPER_END;
+}
+
+/* Read a reply, and check its status. */
+static int z_raw_read_status(uint32_t exp_slot, ic_status__t exp_status)
+{
+    t_scope;
+    uint32_t slot;
+    int32_t cmd;
+
+    Z_HELPER_RUN(t_z_raw_read(&slot, &cmd, NULL));
+    Z_ASSERT_EQ(slot & IC_MSG_SLOT_MASK, exp_slot);
+    Z_ASSERT_EQ(cmd, -(int32_t)exp_status);
+
+    Z_HELPER_END;
+}
+
+/* Send an echo_or_throw query from the ichannel, and read it on the raw peer.
+ */
+static int z_raw_send_query(uint32_t *slot)
+{
+    t_scope;
+    int32_t cmd;
+
+    _G.echo_status = -1;
+    ic_query2(
+        _G.raw_ic, ic_msg_new(0), tstiop_rpc__rpc, test, echo_or_throw, .i = 7
+    );
+    Z_HELPER_RUN(t_z_raw_read(slot, &cmd, NULL));
+    Z_ASSERT_EQ(cmd, (int32_t)Z_ECHO_CMD);
+    *slot &= IC_MSG_SLOT_MASK;
+
     Z_HELPER_END;
 }
 
@@ -1338,6 +1587,280 @@ Z_GROUP_EXPORT(iop_rpc) {
         ic_wipe(&ic);
         p_close(&peer_fd);
         ic_set_tls_disabled(tls_disabled);
+    } Z_TEST_END;
+
+    Z_TEST(ic_raw_query, "iop-rpc: queries from a raw peer") {
+        t_scope;
+        qm_t(ic_cbs) impl = QM_INIT(ic_cbs, impl);
+        ic__hdr__t hdr = z_simple_hdr(LSTR("l"));
+        lstr_t args = t_z_echo_args(42);
+        lstr_t hdr_args;
+        const qv_t(log_buffer) *logs;
+
+        ic_register(&impl, tstiop_rpc__rpc, test, echo_or_throw);
+        Z_HELPER_RUN(z_raw_peer_spawn(&impl));
+
+        /* A complete query. */
+        Z_HELPER_RUN(z_raw_write(1, Z_ECHO_CMD, args, -1));
+        Z_HELPER_RUN(z_raw_read_echo_res(1, 42));
+
+        /* A query in two parts: the header is checked first. */
+        Z_HELPER_RUN(z_raw_write(2, Z_ECHO_CMD, args, IC_MSG_HDR_LEN + 1));
+        Z_ASSERT(_G.raw_ic->is_connected);
+        Z_HELPER_RUN(z_raw_write_data(LSTR_INIT_V(args.s + 1, args.len - 1)));
+        Z_HELPER_RUN(z_raw_read_echo_res(2, 42));
+
+        /* A big query: only its header is sent. */
+        Z_HELPER_RUN(z_raw_write_hdr(3, Z_ECHO_CMD, 10 << 20));
+        Z_ASSERT(_G.raw_ic->is_connected);
+        z_raw_peer_wipe();
+        Z_HELPER_RUN(z_raw_peer_spawn(&impl));
+
+        /* A query that throws. */
+        Z_HELPER_RUN(z_raw_write(4, Z_ECHO_CMD, t_z_echo_args(-1), -1));
+        Z_HELPER_RUN(z_raw_read_status(4, IC_MSG_EXN));
+
+        /* A query with a header: the host is resolved, or dropped. */
+        hdr_args = t_lstr_cat(t_iop_bpack(ic__hdr, &hdr), args);
+        Z_HELPER_RUN(
+            z_raw_write(5 | IC_MSG_HAS_HDR, Z_ECHO_CMD, hdr_args, -1)
+        );
+        Z_HELPER_RUN(z_raw_read_echo_res(5, 42));
+        Z_ASSERT_LSTREQUAL(_G.last_hdr_host, LSTR("127.0.0.1"));
+
+        hdr.simple.host = LSTR("127.0.0.1:80");
+        hdr_args = t_lstr_cat(t_iop_bpack(ic__hdr, &hdr), args);
+        Z_HELPER_RUN(
+            z_raw_write(6 | IC_MSG_HAS_HDR, Z_ECHO_CMD, hdr_args, -1)
+        );
+        Z_HELPER_RUN(z_raw_read_echo_res(6, 42));
+        Z_ASSERT_LSTREQUAL(_G.last_hdr_host, LSTR("127.0.0.1:80"));
+
+        hdr.simple.host = LSTR("[::1");
+        hdr_args = t_lstr_cat(t_iop_bpack(ic__hdr, &hdr), args);
+        Z_HELPER_RUN(
+            z_raw_write(7 | IC_MSG_HAS_HDR, Z_ECHO_CMD, hdr_args, -1)
+        );
+        Z_HELPER_RUN(z_raw_read_echo_res(7, 42));
+        Z_ASSERT_NULL(_G.last_hdr_host.s);
+
+        /* An unimplemented query. */
+        log_start_buffering(false);
+        Z_HELPER_RUN(z_raw_write(8, Z_ECHO_CMD + 100, args, -1));
+        log_stop_buffering();
+        Z_HELPER_RUN(z_raw_read_status(8, IC_MSG_UNIMPLEMENTED));
+        Z_ASSERT(_G.raw_ic->is_connected);
+
+        z_raw_peer_wipe();
+
+        /* A truncated argument: the channel is closed. */
+        Z_HELPER_RUN(z_raw_peer_spawn(&impl));
+        log_start_buffering(false);
+        Z_HELPER_RUN(
+            z_raw_write(10, Z_ECHO_CMD, LSTR_INIT_V(args.s, args.len - 1), -1)
+        );
+        logs = log_stop_buffering();
+        Z_ASSERT(_G.raw_disconnected);
+        Z_ASSERT_EQ(logs->len, 1);
+        Z_ASSERT(lstr_endswith(logs->tab[0].msg, LSTR("invalid encoding")));
+        z_raw_peer_wipe();
+
+        /* An invalid header: the channel is closed. */
+        Z_HELPER_RUN(z_raw_peer_spawn(&impl));
+        log_start_buffering(false);
+        Z_HELPER_RUN(z_raw_write(
+            11 | IC_MSG_HAS_HDR, Z_ECHO_CMD, LSTR("\xff\xff\xff"), -1
+        ));
+        logs = log_stop_buffering();
+        Z_ASSERT(_G.raw_disconnected);
+        Z_ASSERT_EQ(logs->len, 1);
+        Z_ASSERT(
+            lstr_endswith(logs->tab[0].msg, LSTR("invalid header encoding"))
+        );
+        z_raw_peer_wipe();
+
+        qm_wipe(ic_cbs, &impl);
+        lstr_wipe(&_G.last_hdr_host);
+    } Z_TEST_END;
+
+    Z_TEST(ic_raw_bad_query, "iop-rpc: rejected queries from a raw peer") {
+        t_scope;
+        qm_t(ic_cbs) impl = QM_INIT(ic_cbs, impl);
+        lstr_t args = t_z_echo_args(42);
+
+        ic_register(&impl, tstiop_rpc__rpc, test, echo_or_throw);
+
+        /* An unknown flag. */
+        Z_HELPER_RUN(z_raw_peer_spawn(&impl));
+        Z_HELPER_RUN(z_raw_write(1 | (1U << 31), Z_ECHO_CMD, args, -1));
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_peer_wipe();
+
+        /* An unknown flag, in a partial query. */
+        Z_HELPER_RUN(z_raw_peer_spawn(&impl));
+        Z_HELPER_RUN(z_raw_write(1 | (1U << 31), Z_ECHO_CMD, args, 13));
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_peer_wipe();
+
+        /* A too long query. */
+        Z_HELPER_RUN(z_raw_peer_spawn(&impl));
+        Z_HELPER_RUN(z_raw_write_hdr(1, Z_ECHO_CMD, INT32_MAX));
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_peer_wipe();
+
+        /* A partial query, and no implementation. */
+        Z_HELPER_RUN(z_raw_peer_spawn(NULL));
+        Z_HELPER_RUN(z_raw_write(1, Z_ECHO_CMD, args, 13));
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_peer_wipe();
+
+        /* A big partial query, not implemented. */
+        Z_HELPER_RUN(z_raw_peer_spawn(&impl));
+        Z_HELPER_RUN(z_raw_write_hdr(1, Z_ECHO_CMD + 100, 10 << 20));
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_peer_wipe();
+
+        /* A query after a BYE is refused. */
+        Z_HELPER_RUN(z_raw_peer_spawn(&impl));
+        Z_HELPER_RUN(z_raw_write_data(t_lstr_cat(
+            t_z_frame(Z_SC_BYE, Z_SC_CMD, LSTR_EMPTY_V),
+            t_z_frame(2, Z_ECHO_CMD, args)
+        )));
+        Z_HELPER_RUN(z_raw_read_status(2, IC_MSG_RETRY));
+        z_raw_process();
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_peer_wipe();
+
+        qm_wipe(ic_cbs, &impl);
+        lstr_wipe(&_G.last_hdr_host);
+    } Z_TEST_END;
+
+    Z_TEST(ic_raw_reply, "iop-rpc: replies from a raw peer") {
+        t_scope;
+        IOP_RPC_T(tstiop_rpc__rpc, test, echo_or_throw, res) res = {.i = 7};
+        IOP_RPC_T(tstiop_rpc__rpc, test, echo_or_throw, exn)
+        exn = {
+            .desc = LSTR("error"),
+        };
+        lstr_t res_data =
+            t_iop_bpack(tstiop_rpc__test__echo_or_throw_res, &res);
+        uint32_t slot;
+
+        Z_HELPER_RUN(z_raw_peer_spawn(NULL));
+
+        /* A reply in two parts. */
+        Z_HELPER_RUN(z_raw_send_query(&slot));
+        Z_HELPER_RUN(z_raw_write(slot, -IC_MSG_OK, res_data, 13));
+        Z_ASSERT(_G.raw_ic->is_connected);
+        Z_ASSERT_EQ(_G.echo_status, (ic_status__t)-1);
+        Z_HELPER_RUN(
+            z_raw_write_data(LSTR_INIT_V(res_data.s + 1, res_data.len - 1))
+        );
+        Z_ASSERT_EQ(_G.echo_status, (ic_status__t)IC_MSG_OK);
+        Z_ASSERT_EQ(_G.echo_res, 7);
+
+        /* An exception. */
+        Z_HELPER_RUN(z_raw_send_query(&slot));
+        Z_HELPER_RUN(z_raw_write(
+            slot, -IC_MSG_EXN, t_iop_bpack(tstiop_rpc__echo_error, &exn), -1
+        ));
+        Z_ASSERT_EQ(_G.echo_status, (ic_status__t)IC_MSG_EXN);
+        Z_ASSERT_LSTREQUAL(_G.echo_err, LSTR("error"));
+
+        /* An invalid result. */
+        Z_HELPER_RUN(z_raw_send_query(&slot));
+        Z_HELPER_RUN(z_raw_write(slot, -IC_MSG_OK, LSTR("\xff\xff"), -1));
+        Z_ASSERT_EQ(_G.echo_status, (ic_status__t)IC_MSG_INVALID);
+
+        /* An error status, with and without a message. */
+        Z_HELPER_RUN(z_raw_send_query(&slot));
+        Z_HELPER_RUN(
+            z_raw_write(slot, -IC_MSG_INVALID, LSTR_INIT_V("bad\0", 4), -1)
+        );
+        Z_ASSERT_EQ(_G.echo_status, (ic_status__t)IC_MSG_INVALID);
+        Z_ASSERT_LSTREQUAL(_G.echo_status_err, LSTR("bad"));
+
+        Z_HELPER_RUN(z_raw_send_query(&slot));
+        Z_HELPER_RUN(z_raw_write(slot, -IC_MSG_RETRY, LSTR_EMPTY_V, -1));
+        Z_ASSERT_EQ(_G.echo_status, (ic_status__t)IC_MSG_RETRY);
+        Z_ASSERT_NULL(_G.echo_status_err.s);
+        Z_ASSERT(_G.raw_ic->is_connected);
+
+        /* A big partial reply, to a pending query. */
+        Z_HELPER_RUN(z_raw_send_query(&slot));
+        Z_HELPER_RUN(z_raw_write_hdr(slot, -IC_MSG_OK, 10 << 20));
+        Z_ASSERT(_G.raw_ic->is_connected);
+        z_raw_peer_wipe();
+        Z_ASSERT_EQ(_G.echo_status, (ic_status__t)IC_MSG_ABORT);
+
+        /* A big partial reply, to an unknown query. */
+        Z_HELPER_RUN(z_raw_peer_spawn(NULL));
+        Z_HELPER_RUN(z_raw_write_hdr(1000, -IC_MSG_OK, 10 << 20));
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_peer_wipe();
+
+        /* A reply to an unknown query. */
+        Z_HELPER_RUN(z_raw_peer_spawn(NULL));
+        Z_HELPER_RUN(z_raw_write(1000, -IC_MSG_OK, res_data, -1));
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_peer_wipe();
+
+        /* An unknown status. */
+        Z_HELPER_RUN(z_raw_peer_spawn(NULL));
+        Z_HELPER_RUN(z_raw_write(1, -1000, res_data, 13));
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_peer_wipe();
+
+        /* An error status with a payload. */
+        Z_HELPER_RUN(z_raw_peer_spawn(NULL));
+        Z_HELPER_RUN(z_raw_write(1, -IC_MSG_RETRY, res_data, 13));
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_peer_wipe();
+
+        lstr_wipe(&_G.echo_err);
+        lstr_wipe(&_G.echo_status_err);
+    } Z_TEST_END;
+
+    Z_TEST(ic_raw_stream_control, "iop-rpc: stream control from a raw peer") {
+        t_scope;
+        /* Longer than the longest valid version payload. */
+        int data_len = IC_MSG_VERSION_DLEN_MAX + 1;
+        lstr_t data = LSTR_INIT_V(t_new(char, data_len), data_len);
+
+        /* A partial BYE with a payload. */
+        Z_HELPER_RUN(z_raw_peer_spawn(NULL));
+        Z_HELPER_RUN(z_raw_write(Z_SC_BYE, Z_SC_CMD, data, 13));
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_peer_wipe();
+
+        /* A partial version, too short or too long. */
+        Z_HELPER_RUN(z_raw_peer_spawn(NULL));
+        Z_HELPER_RUN(
+            z_raw_write(Z_SC_VERSION, Z_SC_CMD, LSTR_INIT_V(data.s, 2), 13)
+        );
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_peer_wipe();
+
+        Z_HELPER_RUN(z_raw_peer_spawn(NULL));
+        Z_HELPER_RUN(z_raw_write(Z_SC_VERSION, Z_SC_CMD, data, 13));
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_peer_wipe();
+
+        /* A valid version in two parts is ignored. */
+        Z_HELPER_RUN(z_raw_peer_spawn(NULL));
+        Z_HELPER_RUN(
+            z_raw_write(Z_SC_VERSION, Z_SC_CMD, LSTR_INIT_V(data.s, 4), 13)
+        );
+        Z_ASSERT(_G.raw_ic->is_connected);
+        Z_HELPER_RUN(z_raw_write_data(LSTR_INIT_V(data.s, 3)));
+        Z_ASSERT(_G.raw_ic->is_connected);
+        z_raw_peer_wipe();
+
+        /* An unknown stream control. */
+        Z_HELPER_RUN(z_raw_peer_spawn(NULL));
+        Z_HELPER_RUN(z_raw_write(99, Z_SC_CMD, data, 13));
+        Z_ASSERT(_G.raw_disconnected);
+        z_raw_peer_wipe();
     } Z_TEST_END;
 
     MODULE_RELEASE(ic);
