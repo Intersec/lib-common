@@ -237,6 +237,7 @@ static int z_iop_http_create_server(const iop_env_t *iop_env, sockunion_t *su)
     _G.itcb->on_query_done = &z_iop_httpd_on_query_done;
     _G.itcb->on_reply_http_headers = &z_iop_httpd_on_reply_http_headers;
     _G.itcb->on_reply = &z_iop_httpd_on_reply;
+    httpd_trigger_set_anonymous(&_G.itcb->cb);
     httpd_trigger_register(cfg, POST, "iop", &_G.itcb->cb);
     ichttp_register_pre_post_hook(
         _G.itcb, tstiop__t, iface, f, &z_iop_httpd_pre_hook,

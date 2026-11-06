@@ -326,6 +326,11 @@ typedef int(httpd_trigger_bearer_auth_f)(
  * registered under with #httpd_trigger_register. Unless there is a better
  * match for the query path.
  *
+ * A trigger must get its authentication callbacks before its registration,
+ * with #httpd_trigger_set_auth or #httpd_trigger_set_anonymous. The
+ * registration of a trigger without authentication callbacks is a
+ * programming error: it panics.
+ *
  * Note that an httpd_trigger are meant to be allocated then registered into
  * one or more httpd trigger trees. Once registered at least once, the trigger
  * is owned by all those trees.
@@ -462,6 +467,16 @@ static inline void httpd_trigger_set_auth(
     cb->basic_auth = basic_auth;
     cb->bearer_auth = bearer_auth;
 }
+
+/** Make a trigger serve its queries without credentials.
+ *
+ * It sets basic and bearer authentication callbacks that accept every
+ * query that reaches them. The server checks the Authorization header
+ * before it calls them. It serves a query without that header, with an
+ * empty one, or with a well-formed Basic or Bearer one. It rejects any
+ * other Authorization header with 400 Bad Request.
+ */
+void httpd_trigger_set_anonymous(httpd_trigger_t *nonnull cb);
 
 #  define httpd_trigger_register2(cfg, m, p, cb, fl)                         \
       do {                                                                   \

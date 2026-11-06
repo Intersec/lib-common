@@ -60,6 +60,7 @@ int main(int argc, char **argv)
     const char *arg0 = NEXTARG(argc, argv);
     iop_env_t *iop_env;
     httpd_cfg_t *cfg;
+    httpd_trigger_t *boot_dir;
     sockunion_t su = {
         .sin = {
             .sin_family = AF_INET,
@@ -90,16 +91,15 @@ int main(int argc, char **argv)
     }
 
     cfg = httpd_cfg_new();
-    httpd_trigger_register(
-        cfg, GET, "t", httpd_trigger__static_dir_new("/boot")
-    );
-    httpd_trigger_register(
-        cfg, HEAD, "t", httpd_trigger__static_dir_new("/boot")
-    );
+    boot_dir = httpd_trigger__static_dir_new("/boot");
+    httpd_trigger_set_anonymous(boot_dir);
+    httpd_trigger_register(cfg, GET, "t", boot_dir);
+    httpd_trigger_register(cfg, HEAD, "t", boot_dir);
 
     _G.itcb =
         httpd_trigger__ic_new(iop_env, &tstiop__t__mod, SCHEMA, 2 << 20);
     _G.itcb->query_max_size = 2 << 20;
+    httpd_trigger_set_anonymous(&_G.itcb->cb);
     httpd_trigger_register(cfg, POST, "iop", &_G.itcb->cb);
     ichttp_register_(_G.itcb, tstiop__t, iface, f, f_cb);
 

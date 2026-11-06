@@ -121,6 +121,29 @@ void httpd_trigger_loose(httpd_trigger_t *cb)
     httpd_trigger_destroy(cb, cb->refcnt & 1);
 }
 
+static int httpd_trigger_basic_auth_anonymous(
+    httpd_trigger_t *nonnull cb, httpd_query_t *nonnull q, pstream_t user,
+    pstream_t pw
+)
+{
+    return 0;
+}
+
+static int httpd_trigger_bearer_auth_anonymous(
+    httpd_trigger_t *nonnull cb, httpd_query_t *nonnull q, pstream_t token
+)
+{
+    return 0;
+}
+
+void httpd_trigger_set_anonymous(httpd_trigger_t *cb)
+{
+    httpd_trigger_set_auth(
+        cb, &httpd_trigger_basic_auth_anonymous,
+        &httpd_trigger_bearer_auth_anonymous, NULL
+    );
+}
+
 /* zlib helpers {{{ */
 
 #define HTTP_ZLIB_BUFSIZ (64 << 10)
@@ -1067,6 +1090,15 @@ bool httpd_trigger_register_flags(
     bool overwrite
 )
 {
+    if (!cb->basic_auth && !cb->bearer_auth) {
+        logger_panic(
+            &_G.logger,
+            "trigger `%s` registered without authentication callbacks: call "
+            "httpd_trigger_set_auth() or httpd_trigger_set_anonymous() first",
+            path
+        );
+    }
+
     while (*path == '/') {
         path++;
     }
@@ -2233,11 +2265,6 @@ static int httpd_check_credentials(httpd_query_t *q, httpd_qinfo_t *req)
     pstream_t auth, user, pw, token;
     httpd_trigger_t *cb = q->trig_cb;
     int res;
-
-    /* Nothing to check if no authentication callbacks. */
-    if (!cb->basic_auth && !cb->bearer_auth) {
-        return 0;
-    }
 
     /* Find the authentication header in HTTP header. */
     httpd_get_auth_header(req, &auth);
@@ -10143,6 +10170,8 @@ static int zhttpd_setup(const lstr_t *query, int flags)
                                                 : NULL,
             NULL
         );
+    } else {
+        httpd_trigger_set_anonymous(trigger);
     }
 
     httpd_trigger_register(zhttpd_g.cfg, GET, "zchk", trigger);
@@ -10573,6 +10602,56 @@ Z_GROUP_EXPORT(httpd) {
             !lstr_contains(LSTR_SB_V(&zhttpd_g.read_buf), LSTR("ZHTTPD OK"))
         );
         zhttpd_cleanup();
+    } Z_TEST_END;
+
+    Z_TEST(anonymous, "test the queries of an anonymous trigger") {
+        /* The trigger serves a query without credentials, or with valid
+         * Basic or Bearer ones. Any other Authorization header is invalid.
+         */
+        static const struct {
+            const char *auth_hdr;
+            bool served;
+        } cases[] = {
+            {"", true},
+            {"Authorization: \r\n", true},
+            {"Authorization: Basic dXNlcjpwdw==\r\n", true},
+            {"Authorization: Bearer blabla\r\n", true},
+            {"Authorization: Basic !!!\r\n", false},
+            /* "user", without a colon */
+            {"Authorization: Basic dXNlcg==\r\n", false},
+            {"Authorization: Bearer \r\n", false},
+            {"Authorization: Digest username=\"user\"\r\n", false},
+        };
+
+        carray_for_each_ptr(c, cases) {
+            t_scope;
+            lstr_t query = t_lstr_fmt(
+                "GET /zchk HTTP/1.1\r\n"
+                "Host: 127.0.0.1\r\n"
+                "%s"
+                "Content-Length: 0\r\n"
+                "\r\n",
+                c->auth_hdr
+            );
+            lstr_t status = c->served ? LSTR("HTTP/1.1 200 OK")
+                                      : LSTR("HTTP/1.1 400 Bad Request");
+            lstr_t reply;
+
+            Z_HELPER_RUN(
+                zhttpd_setup(&query, c->served ? 0 : ZHTTPD_REDUCE_NODELAY),
+                "header `%s`", c->auth_hdr
+            );
+            reply = LSTR_SB_V(&zhttpd_g.read_buf);
+            Z_ASSERT(
+                lstr_startswith(reply, status), "header `%s`: %pL",
+                c->auth_hdr, &reply
+            );
+            Z_ASSERT_EQ(
+                lstr_contains(reply, LSTR("ZHTTPD OK")), c->served,
+                "header `%s`", c->auth_hdr
+            );
+            zhttpd_cleanup();
+        }
     } Z_TEST_END;
 
     Z_TEST(

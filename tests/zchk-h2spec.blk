@@ -58,6 +58,7 @@ static el_t z_h2spec_setup_server(void)
      * then forbids the RST_STREAM that h2spec expects for a malformed body,
      * and the result depends on the timing of the frames. */
     post->cb = &z_h2spec_post_hook;
+    httpd_trigger_set_anonymous(post);
     httpd_trigger_register(cfg, POST, "/", post);
 
     addr_resolve("test", LSTR("127.0.0.1:1"), &su);

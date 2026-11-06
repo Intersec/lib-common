@@ -33,11 +33,14 @@
  * This is done as follows:
  *  - create a httpd_trigger__ic_t (subclassed from httpd_trigger) using
  *    httpd_trigger__ic_new.
+ *  - set its authentication callbacks using httpd_trigger_set_auth, or
+ *    httpd_trigger_set_anonymous to serve queries without credentials.
  *  - register the trigger for the server url using httpd_trigger_register.
  *  - register the IoP RPCs.
  *  <code>
  *  ...
  *    hrpc_trigger = httpd_trigger__ic_new(&iop_mod, api_schema, MAX_REQ_SZ);
+ *    httpd_trigger_set_auth(&hrpc_trigger->cb, &basic_auth, NULL, NULL);
  *    httpd_trigger_register(httpd_cfg, POST, server_url, &hrpc_trigger->cb);
  *    ichttp_register(hrpc_trigger, iop_mod_name, iop_interface, rpc1);
  *    ichttp_register(hrpc_trigger, iop_mod_name, iop_interface, rpc2);

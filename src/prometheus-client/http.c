@@ -105,6 +105,8 @@ int prom_http_start_server(const core__httpd_cfg__t *cfg, sb_t *nullable err)
     /* Register "metrics/" trigger */
     trigger = httpd_trigger_new();
     trigger->cb = metrics_query_hook;
+    /* Prometheus scrapes the metrics without credentials. */
+    httpd_trigger_set_anonymous(trigger);
     httpd_trigger_register(_G.httpd_cfg, GET, "/metrics", trigger);
 
     logger_notice(

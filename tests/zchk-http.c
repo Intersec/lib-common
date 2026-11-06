@@ -211,10 +211,12 @@ static void z_http_default_httpd_cfg(unsigned max_queries)
 
     _G.hello = httpd_trigger_new();
     _G.hello->cb = z_http_hello_query_hook;
+    httpd_trigger_set_anonymous(_G.hello);
     httpd_trigger_register(cfg, GET, "hello", _G.hello);
 
     _G.post = httpd_trigger_new();
     _G.post->cb = z_http_post_query_hook;
+    httpd_trigger_set_anonymous(_G.post);
     httpd_trigger_register(cfg, POST, "post", _G.post);
 
     httpd_cfg_delete(&_G.server_cfg);
