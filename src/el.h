@@ -216,13 +216,9 @@ void el_child_set_hook(el_t nonnull, el_child_f *nonnull) __attr_leaf__;
 /** Unregister an event whatever its type. */
 data_t el_unregister(el_t nullable *nonnull);
 
-/*----- idle related -----*/
-void el_idle_unpark(el_t nonnull) __attr_leaf__;
-
 /*----- child related -----*/
 pid_t el_child_getpid(el_t nonnull) __attr_leaf__ __attribute__((pure));
 int el_child_get_status(el_t nonnull) __attr_leaf__;
-el_t nullable el_child_get_el(pid_t pid);
 
 /*----- proxy related -----*/
 el_t nonnull el_proxy_register_d(el_proxy_f *nonnull, data_t) __attr_leaf__;

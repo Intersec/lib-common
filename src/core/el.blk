@@ -469,12 +469,6 @@ void el_idle_set_hook(el_t ev, el_cb_f *cb)
     ev->cb.cb = cb;
 }
 
-void el_idle_unpark(ev_t *ev)
-{
-    CHECK_EV_TYPE(ev, EV_IDLE);
-    dlist_move(&_G.idle, &ev->ev_list);
-}
-
 static void el_idle_process(uint64_t now)
 {
     static uint64_t last_run = UINT64_MAX;
@@ -874,13 +868,6 @@ int el_child_get_status(el_t ev)
 {
     CHECK_EV_TYPE(ev, EV_CHILD);
     return ev->child.status;
-}
-
-el_t el_child_get_el(pid_t pid)
-{
-    thr_assert_is_main_thread();
-
-    return qm_get_def(ev_assoc, &_G.childs, pid, NULL);
 }
 
 pid_t el_spawn_child(

@@ -135,23 +135,6 @@ void __bb_grow(bb_t *bb, size_t extra)
     bb->size = newsz;
 }
 
-void bb_add_bs(bb_t *bb, const bit_stream_t *b)
-{
-    bit_stream_t bs = *b;
-    pstream_t ps;
-
-    while (!bs_done(&bs) && !bs_is_aligned(&bs)) {
-        bb_add_bit(bb, __bs_get_bit(&bs));
-    }
-
-    ps = __bs_get_bytes(&bs, bs_len(&bs) / 8);
-    bb_add_bytes(bb, ps.b, ps_len(&ps));
-
-    while (!bs_done(&bs)) {
-        bb_add_bit(bb, __bs_get_bit(&bs));
-    }
-}
-
 void bb_be_add_bs(bb_t *bb, const bit_stream_t *b)
 {
     bit_stream_t bs = *b;

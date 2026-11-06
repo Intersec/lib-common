@@ -208,11 +208,6 @@ static inline void bb_add_bits(bb_t *bb, uint64_t bits, uint8_t blen)
     }
 }
 
-static inline void bb_add_byte(bb_t *bb, uint8_t b)
-{
-    bb_add_bits(bb, b, 8);
-}
-
 static inline void
 __bb_add_unaligned_bytes(bb_t *bb, const byte *b, size_t len)
 {
@@ -309,8 +304,6 @@ static inline void bb_add1s(bb_t *bb, size_t len)
         bb->bytes[b] = BITMASK_LT(uint64_t, len % 8);
     }
 }
-
-void bb_add_bs(bb_t *bb, const struct bit_stream_t *bs) __attr_leaf__;
 
 /* }}} */
 /* Write bit, big endian {{{ */
