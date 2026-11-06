@@ -81,7 +81,8 @@
 //! - [`QVector::from_c`] and [`QVector::into_c`] do the same by value, for a `qv_t` held by value.
 //!
 //! A Rust `Vec` reaches C without a copy too: [`QVector::from_vec`] takes its buffer, and
-//! [`QVector::into_vec`] gives a buffer of the libc pool back to a `Vec`.
+//! [`QVector::into_vec`] gives a buffer of the libc pool back to a `Vec`. [`QVector::view`] gives
+//! C a read-only vector of the elements of any slice.
 
 use std::fmt;
 use std::iter::FusedIterator;
@@ -870,6 +871,32 @@ impl<'a, T> QVector<'a, T> {
     // }}}
     // {{{ Rust Vec interoperability
 
+    /// Give C a read-only vector of the elements of `slice`, without a copy.
+    ///
+    /// The view only holds a C descriptor of the slice: it never grows, drops or frees the
+    /// elements. It borrows the slice, so a `Vec`, an array or a part of one can be given to a C
+    /// function that takes a `const qv_t(...) *`.
+    ///
+    /// # Panics
+    ///
+    /// The length of `slice` does not fit in a C `int`.
+    pub fn view(slice: &'a [T]) -> QVectorView<'a, T> {
+        // Check the length first: a panic must not drop a vector that holds the slice.
+        let len = Self::to_c_int(slice.len());
+        let mut vec = Self::new();
+
+        // An empty slice has a dangling pointer: keep the null `tab` of a vector with no buffer.
+        if !slice.is_empty() {
+            vec.qv.tab = slice.as_ptr().cast_mut().cast::<u8>();
+        }
+        vec.qv.len = len;
+        vec.qv.size = len;
+        QVectorView {
+            vec: ManuallyDrop::new(vec),
+            _slice: PhantomData,
+        }
+    }
+
     /// Create a vector on the buffer of `vec`, without a copy.
     ///
     /// The global allocator of Rust is the `malloc()` of the libc pool (see the crate root), so
@@ -1159,6 +1186,52 @@ impl<'a, T> IntoIterator for QVector<'a, T> {
 }
 
 // }}}
+// {{{ QVectorView
+
+/// A read-only [`QVector`] over the elements of a slice: see [`QVector::view()`].
+///
+/// It gives only shared access, so nothing can grow the vector. Its drop releases nothing: the
+/// slice keeps its elements and its buffer.
+///
+/// It moves to another thread only if the slice is `'static` and its elements are `Send` and
+/// `Sync`. A view of a shorter borrow cannot move, even to a scoped thread. A view of elements
+/// that are not `Sync` cannot move either:
+///
+/// ```compile_fail
+/// use std::cell::Cell;
+/// use libcommon_core::qvector::QVector;
+///
+/// fn send<T: Send>(_: T) {}
+///
+/// let cells: &'static [Cell<u32>] = Box::leak(Box::new([Cell::new(0)]));
+/// send(QVector::view(cells)); // `Cell` is not `Sync`
+/// ```
+///
+/// ```no_run
+/// use libcommon_core::qvector::QVector;
+///
+/// fn send<T: Send>(_: T) {}
+///
+/// let ids: &'static [u32] = Box::leak(Box::new([1, 2]));
+/// send(QVector::view(ids));
+/// ```
+pub struct QVectorView<'a, T> {
+    vec: ManuallyDrop<QVector<'a, T>>,
+
+    /// A `QVector<'static, T>` is `Send`, but the view shares the slice: add the `T: Sync` bound
+    /// of `&'a [T]`.
+    _slice: PhantomData<&'a [T]>,
+}
+
+impl<'a, T> Deref for QVectorView<'a, T> {
+    type Target = QVector<'a, T>;
+
+    fn deref(&self) -> &QVector<'a, T> {
+        &self.vec
+    }
+}
+
+// }}}
 // {{{ IntoIter
 
 /// Owning iterator over the elements of a [`QVector`].
@@ -1390,6 +1463,7 @@ impl<T> Drop for Drain<'_, '_, T> {
 #[allow(clippy::redundant_test_prefix)]
 mod tests {
     use std::cell::Cell;
+    use std::iter;
     use std::mem;
     use std::os::raw::c_char;
     use std::ptr;
@@ -2414,6 +2488,59 @@ mod tests {
         // Dropping the borrow must not release the buffer.
         assert_eq!(vec.as_slice(), &[1, 2, 3, 4]);
         assert!(ptr::eq(vec.as_ptr(), tab));
+    }
+
+    /// C reads a `Vec`, an array or a part of one through a view, without a copy.
+    #[test]
+    fn test_view_of_a_slice_to_c_without_copy() {
+        let vec = vec![1u32, 2, 3];
+        let array = [4u32, 5];
+        let view = QVector::view(&vec);
+
+        assert!(ptr::eq(view.as_ptr(), vec.as_ptr()));
+        assert_eq!(view.len(), 3);
+        assert_eq!(unsafe { sum_like_c(view.as_c_ptr()) }, 6);
+        assert_eq!(unsafe { sum_like_c(QVector::view(&array).as_c_ptr()) }, 9);
+        assert_eq!(
+            unsafe { sum_like_c(QVector::view(&vec[1..]).as_c_ptr()) },
+            5
+        );
+
+        let empty = QVector::<u32>::view(&[]);
+
+        assert!(empty.as_ptr().is_null());
+        assert_eq!(unsafe { sum_like_c(empty.as_c_ptr()) }, 0);
+    }
+
+    /// The drop of a view releases nothing: the slice keeps its elements and its buffer.
+    #[test]
+    fn test_view_drops_nothing() {
+        let counter = Cell::new(0);
+        let vec: Vec<_> = iter::repeat_with(|| DropCounter { counter: &counter })
+            .take(3)
+            .collect();
+
+        {
+            let _view = QVector::view(&vec);
+        }
+        assert_eq!(counter.get(), 0);
+        drop(vec);
+        assert_eq!(counter.get(), 3);
+    }
+
+    /// C reads a vector of owned values through a view of their slice.
+    #[test]
+    fn test_view_of_owned_lstr_to_c() {
+        let strings: Vec<OwnedUtf8Lstr> =
+            ["a", "bc"].into_iter().map(|s| from_str(s).dup()).collect();
+        let view = QVector::view(&strings);
+        let c_vec = unsafe { &*view.as_c_ptr::<qv_lstr_t>() };
+        let lens: Vec<i32> = unsafe { QVector::<lstr_t>::borrow_c(c_vec) }
+            .iter()
+            .map(|s| s.len)
+            .collect();
+
+        assert_eq!(lens, [1, 2]);
     }
 
     /// A Rust `Vec` gives its buffer to C without a copy.
