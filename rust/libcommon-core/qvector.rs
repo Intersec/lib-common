@@ -77,7 +77,7 @@ use crate::bindings::{
     qvector_splice, qvector_t, qvector_wipe, t_pool,
 };
 use crate::helpers::{slice_from_nullable_raw_parts, slice_from_nullable_raw_parts_mut};
-use crate::mem_stack::{TFromIterator, TScope};
+use crate::mem_stack::{TCollect as _, TFromIterator, TScope};
 
 // {{{ QVectorType
 
@@ -158,6 +158,21 @@ impl<'a, T> QVector<'a, T> {
 
         vec.reserve(capacity);
         vec
+    }
+
+    /// Clone the vector on the `t_pool` of `t_scope`.
+    ///
+    /// [`Clone::clone()`] always clones with libc.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, `t_scope` is not the innermost `t_scope` currently active.
+    #[track_caller]
+    pub fn t_clone<'b>(&self, t_scope: &'b TScope) -> QVector<'b, T>
+    where
+        T: Clone,
+    {
+        self.iter().cloned().t_collect(t_scope)
     }
 
     /// Create an empty vector using a caller-provided buffer.
@@ -935,14 +950,13 @@ impl<T: PartialEq<U>, U, const N: usize> PartialEq<[U; N]> for QVector<'_, T> {
     }
 }
 
-/// Clone the vector, keeping the allocator of the source.
+/// Clone the vector with libc, whatever the pool of the source.
+///
+/// A clone that kept the pool of its source could outlive that pool, for example the `t_scope`
+/// of a borrowed C vector. [`QVector::t_clone()`] clones on the `t_pool`.
 impl<T: Clone> Clone for QVector<'_, T> {
     fn clone(&self) -> Self {
-        let mut vec = Self::with_mp(self.qv.mp);
-
-        vec.reserve(self.len());
-        vec.extend(self.as_slice().iter().cloned());
-        vec
+        self.iter().cloned().collect()
     }
 }
 
@@ -1282,7 +1296,6 @@ mod tests {
     use super::*;
     use crate::bindings::{ctype_isspace, lstr_t, ps_split, qv_lstr_t, qv_str_t, qv_u32_t};
     use crate::lstr::{self, OwnedUtf8Lstr, from_str};
-    use crate::mem_stack::TCollect as _;
     use crate::pstream::pstream_t;
 
     // {{{ Test helpers
@@ -1659,6 +1672,29 @@ mod tests {
             assert!(vec.capacity() >= 128);
             vec.extend_from_slice(&[1, 2, 3]);
             assert_eq!(vec.as_slice(), &[1, 2, 3]);
+        });
+    }
+
+    #[test]
+    fn test_clone_uses_libc() {
+        TScope::scope(|t_scope| {
+            let vec: QVector<'_, u32> = (0..4).t_collect(t_scope);
+            let clone = vec.clone();
+
+            assert!(clone.qv.mp.is_null());
+            assert_eq!(clone.as_slice(), vec.as_slice());
+        });
+    }
+
+    #[test]
+    fn test_t_clone() {
+        let vec: QVector<'_, u32> = (0..4).collect();
+
+        TScope::scope(|t_scope| {
+            let clone = vec.t_clone(t_scope);
+
+            assert!(ptr::eq(clone.qv.mp, unsafe { t_pool() }));
+            assert_eq!(clone.as_slice(), vec.as_slice());
         });
     }
 
