@@ -185,37 +185,37 @@ mod iop_tests {
     #[test]
     fn generic_struct_union_new() {
         let env = setup_env_with_packages();
-        let t_scope = TScope::new_scope();
+        TScope::scope(|t_scope| {
+            let desc = env
+                .get_struct_desc("ic.Tracer")
+                .expect("ic.Tracer should exist");
+            let json = r#"{"token": 123, "epoch": 456}"#;
 
-        let desc = env
-            .get_struct_desc("ic.Tracer")
-            .expect("ic.Tracer should exist");
-        let json = r#"{"token": 123, "epoch": 456}"#;
-
-        let obj = env
-            .t_junpack_desc(&t_scope, json, desc, 0)
-            .expect("valid JSON should unpack");
-        assert_eq!(obj.get_cdesc(), desc);
-        assert!(!obj.get_cptr().is_null());
+            let obj = env
+                .t_junpack_desc(t_scope, json, desc, 0)
+                .expect("valid JSON should unpack");
+            assert_eq!(obj.get_cdesc(), desc);
+            assert!(!obj.get_cptr().is_null());
+        });
     }
 
     #[test]
     fn generic_struct_union_get_cptr_mut() {
         let env = setup_env_with_packages();
-        let t_scope = TScope::new_scope();
+        TScope::scope(|t_scope| {
+            let desc = env
+                .get_struct_desc("ic.Tracer")
+                .expect("ic.Tracer should exist");
+            let json = r#"{"token": 1, "epoch": 2}"#;
 
-        let desc = env
-            .get_struct_desc("ic.Tracer")
-            .expect("ic.Tracer should exist");
-        let json = r#"{"token": 1, "epoch": 2}"#;
+            let mut obj = env
+                .t_junpack_desc(t_scope, json, desc, 0)
+                .expect("valid JSON should unpack");
+            let cptr = obj.get_cptr();
+            let cptr_mut = obj.get_cptr_mut();
 
-        let mut obj = env
-            .t_junpack_desc(&t_scope, json, desc, 0)
-            .expect("valid JSON should unpack");
-        let cptr = obj.get_cptr();
-        let cptr_mut = obj.get_cptr_mut();
-
-        assert_eq!(cptr, cptr_mut.cast_const());
+            assert_eq!(cptr, cptr_mut.cast_const());
+        });
     }
 
     #[test]
@@ -225,20 +225,20 @@ mod iop_tests {
         // source ctx is dropped. Exercises EnvCtx::clone + the dup/release
         // balance (ASAN-checked).
         let ctx = setup_env_with_packages();
-        let t_scope = TScope::new_scope();
+        TScope::scope(|t_scope| {
+            let desc = ctx
+                .get_struct_desc("ic.Tracer")
+                .expect("ic.Tracer should exist");
+            let obj = ctx
+                .t_junpack_desc(t_scope, r#"{"token": 1, "epoch": 2}"#, desc, 0)
+                .expect("valid JSON should unpack");
 
-        let desc = ctx
-            .get_struct_desc("ic.Tracer")
-            .expect("ic.Tracer should exist");
-        let obj = ctx
-            .t_junpack_desc(&t_scope, r#"{"token": 1, "epoch": 2}"#, desc, 0)
-            .expect("valid JSON should unpack");
+            // Drop the ctx we resolved `desc` from; `obj` holds its own clone.
+            drop(ctx);
 
-        // Drop the ctx we resolved `desc` from; `obj` holds its own clone.
-        drop(ctx);
-
-        // `obj`'s descriptor is still valid (read by `as_json`).
-        assert_eq!(obj.as_json(), "{\n    \"token\": 1,\n    \"epoch\": 2\n}\n");
+            // `obj`'s descriptor is still valid (read by `as_json`).
+            assert_eq!(obj.as_json(), "{\n    \"token\": 1,\n    \"epoch\": 2\n}\n");
+        });
     }
 
     // }}}
@@ -247,49 +247,49 @@ mod iop_tests {
     #[test]
     fn junpack() {
         let env = setup_env_with_packages();
-        let t_scope = TScope::new_scope();
+        TScope::scope(|t_scope| {
+            let desc = env
+                .get_struct_desc("ic.Tracer")
+                .expect("ic.Tracer should exist");
+            let json = r#"{"token": 999, "epoch": 888}"#;
 
-        let desc = env
-            .get_struct_desc("ic.Tracer")
-            .expect("ic.Tracer should exist");
-        let json = r#"{"token": 999, "epoch": 888}"#;
-
-        env.t_junpack_desc(&t_scope, json, desc, 0)
-            .expect("valid JSON should unpack");
+            env.t_junpack_desc(t_scope, json, desc, 0)
+                .expect("valid JSON should unpack");
+        });
     }
 
     #[test]
     fn junpack_invalid_json() {
         let env = setup_env_with_packages();
-        let t_scope = TScope::new_scope();
+        TScope::scope(|t_scope| {
+            let desc = env
+                .get_struct_desc("ic.Tracer")
+                .expect("ic.Tracer should exist");
+            let invalid_json = r#"{"token": "not_a_number"}"#;
 
-        let desc = env
-            .get_struct_desc("ic.Tracer")
-            .expect("ic.Tracer should exist");
-        let invalid_json = r#"{"token": "not_a_number"}"#;
-
-        let Err(err) = env.t_junpack_desc(&t_scope, invalid_json, desc, 0) else {
-            panic!("expected error for invalid JSON");
-        };
-        assert_eq!(err, "1:11: cannot parse number `\"not_a_number\"'");
+            let Err(err) = env.t_junpack_desc(t_scope, invalid_json, desc, 0) else {
+                panic!("expected error for invalid JSON");
+            };
+            assert_eq!(err, "1:11: cannot parse number `\"not_a_number\"'");
+        });
     }
 
     #[test]
     fn json_roundtrip() {
         let env = setup_env_with_packages();
-        let t_scope = TScope::new_scope();
+        TScope::scope(|t_scope| {
+            let desc = env
+                .get_struct_desc("ic.Tracer")
+                .expect("ic.Tracer should exist");
+            let json = r#"{"token": 111, "epoch": 222}"#;
 
-        let desc = env
-            .get_struct_desc("ic.Tracer")
-            .expect("ic.Tracer should exist");
-        let json = r#"{"token": 111, "epoch": 222}"#;
+            let obj = env
+                .t_junpack_desc(t_scope, json, desc, 0)
+                .expect("valid JSON should unpack");
+            let output = obj.as_json();
 
-        let obj = env
-            .t_junpack_desc(&t_scope, json, desc, 0)
-            .expect("valid JSON should unpack");
-        let output = obj.as_json();
-
-        assert_eq!(output, "{\n    \"token\": 111,\n    \"epoch\": 222\n}\n");
+            assert_eq!(output, "{\n    \"token\": 111,\n    \"epoch\": 222\n}\n");
+        });
     }
 
     // }}}
@@ -298,49 +298,49 @@ mod iop_tests {
     #[test]
     fn yunpack() {
         let env = setup_env_with_packages();
-        let t_scope = TScope::new_scope();
+        TScope::scope(|t_scope| {
+            let desc = env
+                .get_struct_desc("ic.Tracer")
+                .expect("ic.Tracer should exist");
+            let yaml = "token: 123\nepoch: 456\n";
 
-        let desc = env
-            .get_struct_desc("ic.Tracer")
-            .expect("ic.Tracer should exist");
-        let yaml = "token: 123\nepoch: 456\n";
-
-        env.t_yunpack_desc(&t_scope, yaml, desc, 0)
-            .expect("valid YAML should unpack");
+            env.t_yunpack_desc(t_scope, yaml, desc, 0)
+                .expect("valid YAML should unpack");
+        });
     }
 
     #[test]
     fn yunpack_invalid_yaml() {
         let env = setup_env_with_packages();
-        let t_scope = TScope::new_scope();
+        TScope::scope(|t_scope| {
+            let desc = env
+                .get_struct_desc("ic.Tracer")
+                .expect("ic.Tracer should exist");
+            let invalid_yaml = "token: not_a_number\n";
 
-        let desc = env
-            .get_struct_desc("ic.Tracer")
-            .expect("ic.Tracer should exist");
-        let invalid_yaml = "token: not_a_number\n";
-
-        let Err(err) = env.t_yunpack_desc(&t_scope, invalid_yaml, desc, 0) else {
-            panic!("expected error for invalid YAML");
-        };
-        assert!(err.contains("cannot set a string value in a field of type ulong"));
+            let Err(err) = env.t_yunpack_desc(t_scope, invalid_yaml, desc, 0) else {
+                panic!("expected error for invalid YAML");
+            };
+            assert!(err.contains("cannot set a string value in a field of type ulong"));
+        });
     }
 
     #[test]
     fn yaml_roundtrip() {
         let env = setup_env_with_packages();
-        let t_scope = TScope::new_scope();
+        TScope::scope(|t_scope| {
+            let desc = env
+                .get_struct_desc("ic.Tracer")
+                .expect("ic.Tracer should exist");
+            let json = r#"{"token": 333, "epoch": 444}"#;
 
-        let desc = env
-            .get_struct_desc("ic.Tracer")
-            .expect("ic.Tracer should exist");
-        let json = r#"{"token": 333, "epoch": 444}"#;
+            let obj = env
+                .t_junpack_desc(t_scope, json, desc, 0)
+                .expect("valid JSON should unpack");
+            let output = obj.as_yaml();
 
-        let obj = env
-            .t_junpack_desc(&t_scope, json, desc, 0)
-            .expect("valid JSON should unpack");
-        let output = obj.as_yaml();
-
-        assert_eq!(output, "token: 333\nepoch: 444");
+            assert_eq!(output, "token: 333\nepoch: 444");
+        });
     }
 
     // }}}
@@ -1031,16 +1031,17 @@ mod iop_tests {
         // handle, its `t_scope`, and the ctx it was resolved from are gone.
         let owned = {
             let ctx = setup_env_with_packages();
-            let t_scope = TScope::new_scope();
-            let desc = ctx
-                .get_struct_desc("ic.Tracer")
-                .expect("ic.Tracer should exist");
-            let obj = ctx
-                .t_junpack_desc(&t_scope, r#"{"token": 1, "epoch": 2}"#, desc, 0)
-                .expect("valid JSON should unpack");
+            TScope::scope(|t_scope| {
+                let desc = ctx
+                    .get_struct_desc("ic.Tracer")
+                    .expect("ic.Tracer should exist");
+                let obj = ctx
+                    .t_junpack_desc(t_scope, r#"{"token": 1, "epoch": 2}"#, desc, 0)
+                    .expect("valid JSON should unpack");
 
-            obj.dup()
-            // `obj`, `t_scope` and `ctx` are all dropped here.
+                // `obj` and `t_scope` are dropped here, and `ctx` at the end of the block.
+                obj.dup()
+            })
         };
 
         // Descriptor kept alive through the cloned ctx: still packable, and its

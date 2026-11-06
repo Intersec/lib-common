@@ -232,13 +232,14 @@ mod tests {
     fn test_get_disjoint_mut_refuses_equal_keys() {
         // The test aborts inside the panic, so nothing is dropped: the map borrows the `t_pool`
         // rather than libc, and the leak checker stays quiet.
-        let t_scope = TScope::new_scope();
-        let mut map = Map::t_new(&t_scope);
+        TScope::scope(|t_scope| {
+            let mut map = Map::t_new(t_scope);
 
-        map.insert(key("a"), value(1));
+            map.insert(key("a"), value(1));
 
-        // Two equal keys would give two mutable references to one value.
-        map.get_disjoint_mut([&key("a"), &key("a")]);
+            // Two equal keys would give two mutable references to one value.
+            map.get_disjoint_mut([&key("a"), &key("a")]);
+        });
     }
 
     #[test]
@@ -468,22 +469,24 @@ mod tests {
 
     #[test]
     fn test_t_pool() {
-        let t_scope = TScope::new_scope();
-        let mut map = Map::t_new(&t_scope);
+        TScope::scope(|t_scope| {
+            let mut map = Map::t_new(t_scope);
 
-        map.insert(key("a"), value(1));
-        map.insert(key("b"), value(2));
+            map.insert(key("a"), value(1));
+            map.insert(key("b"), value(2));
 
-        assert_eq!(sorted_entries(&map), [("a", 1), ("b", 2)]);
+            assert_eq!(sorted_entries(&map), [("a", 1), ("b", 2)]);
+        });
     }
 
     #[test]
     fn test_t_with_capacity() {
-        let t_scope = TScope::new_scope();
-        let mut map = Map::t_with_capacity(&t_scope, 64);
+        TScope::scope(|t_scope| {
+            let mut map = Map::t_with_capacity(t_scope, 64);
 
-        map.insert(key("a"), value(1));
-        assert_eq!(map.len(), 1);
+            map.insert(key("a"), value(1));
+            assert_eq!(map.len(), 1);
+        });
     }
 
     // }}}
@@ -827,15 +830,15 @@ mod tests {
 
     #[test]
     fn test_t_collect_a_map() {
-        let t_scope = TScope::new_scope();
+        TScope::scope(|t_scope| {
+            // The map lives on the `t_pool` of the scope, like a `Map::t_new` one.
+            let map: QMap<'_, qm_iop_struct_t> = [("a", 1), ("b", 2)]
+                .into_iter()
+                .map(|(name, address)| (key(name), value(address)))
+                .t_collect(t_scope);
 
-        // The map lives on the `t_pool` of the scope, like a `Map::t_new` one.
-        let map: QMap<'_, qm_iop_struct_t> = [("a", 1), ("b", 2)]
-            .into_iter()
-            .map(|(name, address)| (key(name), value(address)))
-            .t_collect(&t_scope);
-
-        assert_eq!(sorted_entries(&map), [("a", 1), ("b", 2)]);
+            assert_eq!(sorted_entries(&map), [("a", 1), ("b", 2)]);
+        });
     }
 
     #[test]

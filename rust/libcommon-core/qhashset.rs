@@ -1175,34 +1175,37 @@ mod tests {
 
     #[test]
     fn test_t_pool() {
-        let t_scope = TScope::new_scope();
-        let mut set = QHash::<qh_u32_t>::t_new(&t_scope);
+        TScope::scope(|t_scope| {
+            let mut set = QHash::<qh_u32_t>::t_new(t_scope);
 
-        for i in 0..1_000 {
-            set.insert(i);
-        }
+            for i in 0..1_000 {
+                set.insert(i);
+            }
 
-        assert_eq!(set.len(), 1_000);
-        assert!(set.contains(&999));
+            assert_eq!(set.len(), 1_000);
+            assert!(set.contains(&999));
+        });
     }
 
     #[test]
     #[cfg(debug_assertions)]
     #[should_panic(expected = "this TScope is not the innermost t_scope")]
     fn test_t_new_from_a_nested_scope_panics() {
-        let outer = TScope::new_scope();
-        let _inner = TScope::new_scope();
-
-        let _set = QHash::<qh_u32_t>::t_new(&outer);
+        TScope::scope(|outer| {
+            TScope::scope(|_inner| {
+                let _set = QHash::<qh_u32_t>::t_new(outer);
+            });
+        });
     }
 
     #[test]
     fn test_t_with_capacity() {
-        let t_scope = TScope::new_scope();
-        let mut set = QHash::<qh_lstr_t>::t_with_capacity(&t_scope, 64);
+        TScope::scope(|t_scope| {
+            let mut set = QHash::<qh_lstr_t>::t_with_capacity(t_scope, 64);
 
-        set.insert(key("a"));
-        assert_eq!(sorted_str_keys(&set), ["a"]);
+            set.insert(key("a"));
+            assert_eq!(sorted_str_keys(&set), ["a"]);
+        });
     }
 
     // }}}
@@ -1642,13 +1645,14 @@ mod tests {
 
     #[test]
     fn test_t_collect_a_set() {
-        let t_scope = TScope::new_scope();
-        let vector: QVector<'_, u32> = [3, 1, 2, 3].into_iter().t_collect(&t_scope);
+        TScope::scope(|t_scope| {
+            let vector: QVector<'_, u32> = [3, 1, 2, 3].into_iter().t_collect(t_scope);
 
-        // The vector and the set both live on the `t_pool` of the scope.
-        let set: QHash<'_, qh_u32_t> = vector.iter().copied().t_collect(&t_scope);
+            // The vector and the set both live on the `t_pool` of the scope.
+            let set: QHash<'_, qh_u32_t> = vector.iter().copied().t_collect(t_scope);
 
-        assert_eq!(sorted_keys(&set), [1, 2, 3]);
+            assert_eq!(sorted_keys(&set), [1, 2, 3]);
+        });
     }
 
     // }}}
@@ -1774,22 +1778,23 @@ mod tests {
 
     #[test]
     fn test_take_ownership_keeps_the_memory_pool() {
-        let t_scope = TScope::new_scope();
-        let mut source = QHash::<qh_u32_t>::t_new(&t_scope);
+        TScope::scope(|t_scope| {
+            let mut source = QHash::<qh_u32_t>::t_new(t_scope);
 
-        source.insert(1);
+            source.insert(1);
 
-        let mut c_set: qh_u32_t = source.into_c();
-        let taken = unsafe { QHash::take_from_c_ptr(&raw mut c_set) };
+            let mut c_set: qh_u32_t = source.into_c();
+            let taken = unsafe { QHash::take_from_c_ptr(&raw mut c_set) };
 
-        assert_eq!(sorted_keys(&taken), [1]);
+            assert_eq!(sorted_keys(&taken), [1]);
 
-        // The emptied table keeps the `t_pool`, so the C code can keep filling it there.
-        let left = unsafe { QHash::<qh_u32_t>::from_c_ptr_mut(&raw mut c_set) };
+            // The emptied table keeps the `t_pool`, so the C code can keep filling it there.
+            let left = unsafe { QHash::<qh_u32_t>::from_c_ptr_mut(&raw mut c_set) };
 
-        assert!(ptr::eq(left.as_qhash().hdr.mp, unsafe { t_pool() }));
-        assert!(left.insert(9));
-        assert_eq!(sorted_keys(left), [9]);
+            assert!(ptr::eq(left.as_qhash().hdr.mp, unsafe { t_pool() }));
+            assert!(left.insert(9));
+            assert_eq!(sorted_keys(left), [9]);
+        });
     }
 
     #[test]

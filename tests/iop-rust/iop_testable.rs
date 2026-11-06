@@ -55,14 +55,13 @@ pub fn roundtrip<T: CStruct + CInstance>(env: &EnvCtx, pack: Pack) {
         return;
     }
 
-    let t_scope = TScope::new_scope();
     let obj = T::new();
 
-    match pack {
+    TScope::scope(|t_scope| match pack {
         Pack::Bin => {
             let packed = obj.as_bin();
             let unpacked = env
-                .t_bunpack_desc(&t_scope, &packed, T::CDESC, 0)
+                .t_bunpack_desc(t_scope, &packed, T::CDESC, 0)
                 .unwrap_or_else(|e| panic!("cannot unpack: {e}"));
 
             assert_eq!(packed, unpacked.as_bin());
@@ -70,7 +69,7 @@ pub fn roundtrip<T: CStruct + CInstance>(env: &EnvCtx, pack: Pack) {
         Pack::Json => {
             let packed = obj.as_json();
             let unpacked = env
-                .t_junpack_desc(&t_scope, &packed, T::CDESC, 0)
+                .t_junpack_desc(t_scope, &packed, T::CDESC, 0)
                 .unwrap_or_else(|e| panic!("cannot unpack: {e}"));
 
             assert_eq!(packed, unpacked.as_json());
@@ -78,12 +77,12 @@ pub fn roundtrip<T: CStruct + CInstance>(env: &EnvCtx, pack: Pack) {
         Pack::Yaml => {
             let packed = obj.as_yaml();
             let unpacked = env
-                .t_yunpack_desc(&t_scope, &packed, T::CDESC, 0)
+                .t_yunpack_desc(t_scope, &packed, T::CDESC, 0)
                 .unwrap_or_else(|e| panic!("cannot unpack: {e}"));
 
             assert_eq!(packed, unpacked.as_yaml());
         }
-    }
+    });
 }
 
 /// Asserts that a default-constructed `T` satisfies its constraints.

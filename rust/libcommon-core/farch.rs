@@ -178,9 +178,11 @@ unsafe fn farch_get_entry(
             break;
         }
 
-        let t_scope = TScope::new_scope();
-        let entry_name_lstr = t_farch_get_filename(&t_scope, current_entry);
-        if name_lstr.equals(&entry_name_lstr) {
+        let found = TScope::scope(|t_scope| {
+            let entry_name_lstr = t_farch_get_filename(t_scope, current_entry);
+            name_lstr.equals(&entry_name_lstr)
+        });
+        if found {
             return Some(current_entry);
         }
 
@@ -197,26 +199,27 @@ fn farch_unarchive_persist_ref(entry: &farch_entry_t) -> lstr_t {
     let entry_addr = from_ref::<farch_entry_t>(entry).addr();
     let mut ctx = farch_c_mod::get_ctx();
     let persisted_buf_1 = ctx.persisted.entry(entry_addr).or_insert_with(|| {
-        let t_scope = TScope::new_scope();
-        let t_buf = t_farch_unarchive_buf(&t_scope, entry);
+        TScope::scope(|t_scope| {
+            let t_buf = t_farch_unarchive_buf(t_scope, entry);
 
-        // `+ 1` to add the null character at the end.
-        let mut buf_uninit = Box::<[u8]>::new_uninit_slice(t_buf.len() + 1);
+            // `+ 1` to add the null character at the end.
+            let mut buf_uninit = Box::<[u8]>::new_uninit_slice(t_buf.len() + 1);
 
-        let (buf_uninit_entry, buf_uninit_null_char) = buf_uninit.split_at_mut(t_buf.len());
-        let buf_uninit_entry_ptr: *mut MaybeUninit<u8> = buf_uninit_entry.as_mut_ptr();
-        let buf_entry_ptr: *mut u8 = buf_uninit_entry_ptr.cast();
+            let (buf_uninit_entry, buf_uninit_null_char) = buf_uninit.split_at_mut(t_buf.len());
+            let buf_uninit_entry_ptr: *mut MaybeUninit<u8> = buf_uninit_entry.as_mut_ptr();
+            let buf_entry_ptr: *mut u8 = buf_uninit_entry_ptr.cast();
 
-        // Copy t_buf to the buffer.
-        unsafe {
-            buf_entry_ptr.copy_from_nonoverlapping(t_buf.as_ptr(), t_buf.len());
-        }
+            // Copy t_buf to the buffer.
+            unsafe {
+                buf_entry_ptr.copy_from_nonoverlapping(t_buf.as_ptr(), t_buf.len());
+            }
 
-        // Add the null character at the end.
-        buf_uninit_null_char[0].write(b'\0');
+            // Add the null character at the end.
+            buf_uninit_null_char[0].write(b'\0');
 
-        // Return the buffer.
-        unsafe { buf_uninit.assume_init() }
+            // Return the buffer.
+            unsafe { buf_uninit.assume_init() }
+        })
     });
 
     // The buffer holds the null character in its buffer
@@ -281,9 +284,10 @@ pub unsafe extern "C" fn farch_get_filename(
 pub unsafe extern "C" fn t_farch_unarchive(entry: *const farch_entry_t) -> lstr_t {
     let entry: &farch_entry_t = unsafe { entry.as_ref().expect("entry should be a valid pointer") };
 
-    let t_scope = TScope::from_parent();
-    let res_lstr = t_farch_unarchive_lstr(&t_scope, entry);
-    res_lstr.as_raw()
+    TScope::parent(|t_scope| {
+        let res_lstr = t_farch_unarchive_lstr(t_scope, entry);
+        res_lstr.as_raw()
+    })
 }
 
 /// Get the uncompressed content of `entry`, kept until the `farch` module is released.
@@ -322,9 +326,10 @@ pub unsafe extern "C" fn t_farch_get_data(
         return lstr::null_raw();
     };
 
-    let t_scope = TScope::from_parent();
-    let res_lstr = t_farch_unarchive_lstr(&t_scope, entry);
-    res_lstr.as_raw()
+    TScope::parent(|t_scope| {
+        let res_lstr = t_farch_unarchive_lstr(t_scope, entry);
+        res_lstr.as_raw()
+    })
 }
 
 /// Get the uncompressed content of the entry of `files` named `name`, kept until the `farch`

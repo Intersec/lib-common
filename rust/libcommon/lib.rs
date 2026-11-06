@@ -27,11 +27,12 @@
 //! use libcommon::qvector::QVector;
 //!
 //! // A C `qv_t(u32)`, allocated on the `t_pool` and sorted with the slice API.
-//! let t_scope = TScope::new_scope();
-//! let mut ids: QVector<'_, u32> = [3, 1, 2].into_iter().t_collect(&t_scope);
-//! ids.sort_unstable();
+//! TScope::scope(|t_scope| {
+//!     let mut ids: QVector<'_, u32> = [3, 1, 2].into_iter().t_collect(t_scope);
+//!     ids.sort_unstable();
 //!
-//! assert_eq!(*ids, [1, 2, 3]);
+//!     assert_eq!(*ids, [1, 2, 3]);
+//! });
 //! ```
 //!
 //! # Crates

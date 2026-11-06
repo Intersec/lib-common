@@ -1087,12 +1087,13 @@ mod tests {
 
     #[test]
     fn test_unsafe_bytes_t_dup() {
-        let t_scope = TScope::new_scope();
-        let borrowed = from_bytes(TEST_BYTES);
-        let unsafe_bytes: UnsafeBytesLstr = borrowed.into();
+        TScope::scope(|t_scope| {
+            let borrowed = from_bytes(TEST_BYTES);
+            let unsafe_bytes: UnsafeBytesLstr = borrowed.into();
 
-        let t_borrowed = unsafe_bytes.t_dup_bytes(&t_scope);
-        assert_eq!(t_borrowed.as_bytes(), TEST_BYTES);
+            let t_borrowed = unsafe_bytes.t_dup_bytes(t_scope);
+            assert_eq!(t_borrowed.as_bytes(), TEST_BYTES);
+        });
     }
 
     #[test]
@@ -1185,12 +1186,13 @@ mod tests {
 
     #[test]
     fn test_unsafe_utf8_t_dup() {
-        let t_scope = TScope::new_scope();
-        let borrowed = from_str(TEST_STR);
-        let unsafe_utf8: UnsafeUtf8Lstr = borrowed.into();
+        TScope::scope(|t_scope| {
+            let borrowed = from_str(TEST_STR);
+            let unsafe_utf8: UnsafeUtf8Lstr = borrowed.into();
 
-        let t_borrowed = unsafe_utf8.t_dup_utf8(&t_scope);
-        assert_eq!(t_borrowed.as_str(), TEST_STR);
+            let t_borrowed = unsafe_utf8.t_dup_utf8(t_scope);
+            assert_eq!(t_borrowed.as_str(), TEST_STR);
+        });
     }
 
     #[test]
@@ -1269,11 +1271,12 @@ mod tests {
 
     #[test]
     fn test_borrowed_bytes_t_dup() {
-        let t_scope = TScope::new_scope();
-        let borrowed = from_bytes(TEST_BYTES);
+        TScope::scope(|t_scope| {
+            let borrowed = from_bytes(TEST_BYTES);
 
-        let t_borrowed = borrowed.t_dup(&t_scope);
-        assert_eq!(t_borrowed.as_bytes(), TEST_BYTES);
+            let t_borrowed = borrowed.t_dup(t_scope);
+            assert_eq!(t_borrowed.as_bytes(), TEST_BYTES);
+        });
     }
 
     #[test]
@@ -1389,11 +1392,12 @@ mod tests {
 
     #[test]
     fn test_borrowed_utf8_t_dup() {
-        let t_scope = TScope::new_scope();
-        let borrowed = from_str(TEST_STR);
+        TScope::scope(|t_scope| {
+            let borrowed = from_str(TEST_STR);
 
-        let t_borrowed = borrowed.t_dup(&t_scope);
-        assert_eq!(t_borrowed.as_str(), TEST_STR);
+            let t_borrowed = borrowed.t_dup(t_scope);
+            assert_eq!(t_borrowed.as_str(), TEST_STR);
+        });
     }
 
     #[test]
@@ -1488,11 +1492,12 @@ mod tests {
 
     #[test]
     fn test_owned_bytes_t_dup() {
-        let t_scope = TScope::new_scope();
-        let owned = from_bytes(TEST_BYTES).dup();
+        TScope::scope(|t_scope| {
+            let owned = from_bytes(TEST_BYTES).dup();
 
-        let t_borrowed = owned.t_dup(&t_scope);
-        assert_eq!(t_borrowed.as_bytes(), TEST_BYTES);
+            let t_borrowed = owned.t_dup(t_scope);
+            assert_eq!(t_borrowed.as_bytes(), TEST_BYTES);
+        });
     }
 
     #[test]
@@ -1607,11 +1612,12 @@ mod tests {
 
     #[test]
     fn test_owned_utf8_t_dup() {
-        let t_scope = TScope::new_scope();
-        let owned = from_str(TEST_STR).dup();
+        TScope::scope(|t_scope| {
+            let owned = from_str(TEST_STR).dup();
 
-        let t_borrowed = owned.t_dup(&t_scope);
-        assert_eq!(t_borrowed.as_str(), TEST_STR);
+            let t_borrowed = owned.t_dup(t_scope);
+            assert_eq!(t_borrowed.as_str(), TEST_STR);
+        });
     }
 
     #[test]

@@ -107,13 +107,14 @@
 //! env.register_packages(&[&raw const ic__pkg, &raw const core__pkg]);
 //! let ctx = env.acquire();
 //!
-//! let t_scope = TScope::new_scope();
-//! let desc = ctx.get_struct_desc("ic.Tracer").expect("ic.Tracer is registered");
-//! let tracer = ctx
-//!     .t_junpack_desc(&t_scope, r#"{"token": 1, "epoch": 2}"#, desc, 0)
-//!     .expect("the JSON is a valid ic.Tracer");
+//! TScope::scope(|t_scope| {
+//!     let desc = ctx.get_struct_desc("ic.Tracer").expect("ic.Tracer is registered");
+//!     let tracer = ctx
+//!         .t_junpack_desc(t_scope, r#"{"token": 1, "epoch": 2}"#, desc, 0)
+//!         .expect("the JSON is a valid ic.Tracer");
 //!
-//! assert_eq!(tracer.as_json(), "{\n    \"token\": 1,\n    \"epoch\": 2\n}\n");
+//!     assert_eq!(tracer.as_json(), "{\n    \"token\": 1,\n    \"epoch\": 2\n}\n");
+//! });
 //! ```
 //!
 //! # Keep an object
@@ -237,28 +238,28 @@ pub trait StructUnion: Base {
 
     /// Export the IOP struct or union as YAML
     fn as_yaml(&self) -> String {
-        let _t_scope = TScope::new_scope();
-        SB_1k!(sb);
+        TScope::scope(|_t_scope| {
+            SB_1k!(sb);
 
-        unsafe {
-            t_iop_sb_ypack(
-                sb.as_mut_ptr(),
-                self.get_cdesc(),
-                self.get_cptr(),
-                ptr::null(),
-            );
-        };
+            unsafe {
+                t_iop_sb_ypack(
+                    sb.as_mut_ptr(),
+                    self.get_cdesc(),
+                    self.get_cptr(),
+                    ptr::null(),
+                );
+            };
 
-        sb.to_string()
+            sb.to_string()
+        })
     }
 
-    /// Export the IOP struct or union as BINARY using `iop_bpack` from C
+    /// Export the IOP struct or union as BINARY using `iop_bpack` from C.
     fn as_bin(&self) -> OwnedBytesLstr {
-        let _t_scope = TScope::new_scope();
-        unsafe {
+        TScope::scope(|_t_scope| unsafe {
             let packed = t_iop_bpack_struct_flags(self.get_cdesc(), self.get_cptr(), 0);
             lstr::from_raw_bytes(packed).dup_bytes()
-        }
+        })
     }
 }
 

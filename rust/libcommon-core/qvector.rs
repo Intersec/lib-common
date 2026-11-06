@@ -1556,53 +1556,57 @@ mod tests {
 
     #[test]
     fn test_t_pool() {
-        let t_scope = TScope::new_scope();
-        let mut vec = QVector::<u32>::t_new(&t_scope);
+        TScope::scope(|t_scope| {
+            let mut vec = QVector::<u32>::t_new(t_scope);
 
-        for i in 0..1_000 {
-            vec.push(i);
-        }
+            for i in 0..1_000 {
+                vec.push(i);
+            }
 
-        assert_eq!(vec.len(), 1_000);
-        assert_eq!(vec.iter().sum::<u32>(), (0..1_000).sum::<u32>());
+            assert_eq!(vec.len(), 1_000);
+            assert_eq!(vec.iter().sum::<u32>(), (0..1_000).sum::<u32>());
+        });
     }
 
     #[test]
     #[cfg(debug_assertions)]
     #[should_panic(expected = "this TScope is not the innermost t_scope")]
     fn test_t_new_from_a_nested_scope_panics() {
-        let outer = TScope::new_scope();
-        let _inner = TScope::new_scope();
-
-        let _vec = QVector::<u32>::t_new(&outer);
+        TScope::scope(|outer| {
+            TScope::scope(|_inner| {
+                let _vec = QVector::<u32>::t_new(outer);
+            });
+        });
     }
 
     #[test]
     fn test_t_with_capacity() {
-        let t_scope = TScope::new_scope();
-        let mut vec = QVector::<u32>::t_with_capacity(&t_scope, 128);
+        TScope::scope(|t_scope| {
+            let mut vec = QVector::<u32>::t_with_capacity(t_scope, 128);
 
-        assert!(vec.capacity() >= 128);
-        vec.extend_from_slice(&[1, 2, 3]);
-        assert_eq!(vec.as_slice(), &[1, 2, 3]);
+            assert!(vec.capacity() >= 128);
+            vec.extend_from_slice(&[1, 2, 3]);
+            assert_eq!(vec.as_slice(), &[1, 2, 3]);
+        });
     }
 
     #[test]
     fn test_t_from_iter() {
-        let t_scope = TScope::new_scope();
-        let vec = QVector::t_from_iter(&t_scope, 0..5u32);
+        TScope::scope(|t_scope| {
+            let vec = QVector::t_from_iter(t_scope, 0..5u32);
 
-        assert_eq!(vec.as_slice(), &[0, 1, 2, 3, 4]);
+            assert_eq!(vec.as_slice(), &[0, 1, 2, 3, 4]);
+        });
     }
 
     #[test]
     fn test_t_collect() {
-        let t_scope = TScope::new_scope();
+        TScope::scope(|t_scope| {
+            // The same as `test_t_from_iter`, spelled like a `collect()`.
+            let vec: QVector<'_, u32> = (0..5).t_collect(t_scope);
 
-        // The same as `test_t_from_iter`, spelled like a `collect()`.
-        let vec: QVector<'_, u32> = (0..5).t_collect(&t_scope);
-
-        assert_eq!(vec.as_slice(), &[0, 1, 2, 3, 4]);
+            assert_eq!(vec.as_slice(), &[0, 1, 2, 3, 4]);
+        });
     }
 
     #[test]
@@ -1708,15 +1712,15 @@ mod tests {
     #[test]
     fn test_t_pool_drops_the_elements() {
         let counter = Cell::new(0);
-        let t_scope = TScope::new_scope();
+        TScope::scope(|t_scope| {
+            {
+                let mut vec = QVector::t_new(t_scope);
 
-        {
-            let mut vec = QVector::t_new(&t_scope);
+                push_counters(&mut vec, &counter, 3);
+            }
 
-            push_counters(&mut vec, &counter, 3);
-        }
-
-        assert_eq!(counter.get(), 3);
+            assert_eq!(counter.get(), 3);
+        });
     }
 
     #[test]
@@ -1820,11 +1824,12 @@ mod tests {
 
     #[test]
     fn test_splice_on_t_pool() {
-        let t_scope = TScope::new_scope();
-        let mut vec = QVector::t_from_iter(&t_scope, 0..4u32);
+        TScope::scope(|t_scope| {
+            let mut vec = QVector::t_from_iter(t_scope, 0..4u32);
 
-        vec.splice(1..3, &[9, 9, 9]);
-        assert_eq!(vec.as_slice(), &[0, 9, 9, 9, 3]);
+            vec.splice(1..3, &[9, 9, 9]);
+            assert_eq!(vec.as_slice(), &[0, 9, 9, 9, 3]);
+        });
     }
 
     #[test]
@@ -1972,11 +1977,12 @@ mod tests {
 
     #[test]
     fn test_drain_on_t_pool() {
-        let t_scope = TScope::new_scope();
-        let mut vec = QVector::t_from_iter(&t_scope, 0..6u32);
+        TScope::scope(|t_scope| {
+            let mut vec = QVector::t_from_iter(t_scope, 0..6u32);
 
-        assert_eq!(vec.drain(2..4).collect::<Vec<_>>(), vec![2, 3]);
-        assert_eq!(vec.as_slice(), &[0, 1, 4, 5]);
+            assert_eq!(vec.drain(2..4).collect::<Vec<_>>(), vec![2, 3]);
+            assert_eq!(vec.as_slice(), &[0, 1, 4, 5]);
+        });
     }
 
     #[test]
@@ -2184,22 +2190,23 @@ mod tests {
 
     #[test]
     fn test_take_ownership_keeps_the_memory_pool() {
-        let t_scope = TScope::new_scope();
-        let mut source = QVector::<u32>::t_new(&t_scope);
+        TScope::scope(|t_scope| {
+            let mut source = QVector::<u32>::t_new(t_scope);
 
-        source.extend_from_slice(&[1, 2, 3]);
+            source.extend_from_slice(&[1, 2, 3]);
 
-        let mut c_vec: qv_u32_t = source.into_c();
-        let taken = unsafe { QVector::take_from_c_ptr(&raw mut c_vec) };
+            let mut c_vec: qv_u32_t = source.into_c();
+            let taken = unsafe { QVector::take_from_c_ptr(&raw mut c_vec) };
 
-        assert_eq!(taken.as_slice(), &[1, 2, 3]);
+            assert_eq!(taken.as_slice(), &[1, 2, 3]);
 
-        // The emptied vector keeps the `t_pool`, so the C code can keep filling it there.
-        let left = unsafe { QVector::<u32>::from_c_ptr_mut(&raw mut c_vec) };
+            // The emptied vector keeps the `t_pool`, so the C code can keep filling it there.
+            let left = unsafe { QVector::<u32>::from_c_ptr_mut(&raw mut c_vec) };
 
-        assert!(ptr::eq(left.qv.mp, unsafe { t_pool() }));
-        left.push(9);
-        assert_eq!(left.as_slice(), &[9]);
+            assert!(ptr::eq(left.qv.mp, unsafe { t_pool() }));
+            left.push(9);
+            assert_eq!(left.as_slice(), &[9]);
+        });
     }
 
     #[test]

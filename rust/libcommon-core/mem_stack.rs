@@ -21,6 +21,12 @@
 //! Unlike in C the [`TScope`] allocator object needs to be passed around to properly associate the
 //! lifetimes of the variables.
 //!
+//! A scope exists only while a closure runs: [`TScope::scope`] pushes a frame, gives the closure
+//! a reference to the scope, and pops the frame when the closure returns or unwinds. The caller
+//! never owns a [`TScope`], so it cannot leak one. A leaked scope would never pop its frame. The
+//! next pop of an outer scope would then release the values of the leaked scope, which safe code
+//! could still use.
+//!
 //! The destructor is not called for values allocated by the [`TScope`].
 //!
 //! Using `thr::attach()` and `thr:detach()` are required to use [`TScope`].
@@ -35,11 +41,13 @@
 //! ```no_run
 //! use libcommon_core::mem_stack::TScope;
 //!
-//! let outer = TScope::new_scope();
-//! let inner = TScope::new_scope();
-//!
-//! // Wrong: `inner` releases the value before the end of `outer`. Debug builds panic here.
-//! let value: &mut u32 = outer.t_new();
+//! TScope::scope(|outer| {
+//!     TScope::scope(|_inner| {
+//!         // Wrong: the inner scope releases the value before the end of `outer`. Debug builds
+//!         // panic here.
+//!         let value: &mut u32 = outer.t_new();
+//!     });
+//! });
 //! ```
 
 use std::mem::{self, MaybeUninit};
@@ -61,24 +69,36 @@ pub struct TScope {
 }
 
 impl TScope {
-    /// Initialize the `TScope` from a parent `t_scope`.
-    pub fn from_parent() -> TScope {
-        TScope {
-            frame: Self::current_frame(),
-            owns_frame: false,
-        }
+    /// Run `f` in a new `t_scope`.
+    ///
+    /// The frame of the scope is popped when `f` returns or unwinds, so nothing that `f`
+    /// allocates on the scope outlives the call. The build rejects a value of the scope that `f`
+    /// returns:
+    ///
+    /// ```compile_fail
+    /// use libcommon_core::mem_stack::TScope;
+    ///
+    /// let value: &mut u32 = TScope::scope(|t_scope| t_scope.t_new());
+    /// ```
+    pub fn scope<R, F: FnOnce(&TScope) -> R>(f: F) -> R {
+        let t_scope = Self {
+            frame: unsafe { mem_stack_pool_push(t_stack_pool()) },
+            owns_frame: true,
+        };
+
+        f(&t_scope)
     }
 
-    /// Create a new `t_scope` for the `TScope`.
+    /// Run `f` in the `t_scope` of the caller, for example a C function that called Rust.
     ///
-    /// It is popped when the `TScope` object is dropped.
-    pub fn new_scope() -> Self {
-        let frame = unsafe { mem_stack_pool_push(t_stack_pool()) };
+    /// `f` allocates on the innermost frame, which the caller pops after the call.
+    pub fn parent<R, F: FnOnce(&TScope) -> R>(f: F) -> R {
+        let t_scope = Self {
+            frame: Self::current_frame(),
+            owns_frame: false,
+        };
 
-        Self {
-            frame,
-            owns_frame: true,
-        }
+        f(&t_scope)
     }
 
     /// Get the frame currently on top of the `t_pool` stack.
@@ -224,8 +244,9 @@ pub trait TFromIterator<'a, A>: Sized {
 /// # Example
 ///
 /// ```ignore
-/// let t_scope = TScope::new_scope();
-/// let vector: QVector<'_, u32> = (0..4).t_collect(&t_scope);
+/// TScope::scope(|t_scope| {
+///     let vector: QVector<'_, u32> = (0..4).t_collect(t_scope);
+/// });
 /// ```
 pub trait TCollect: Iterator + Sized {
     /// Collect the iterator into a container allocated on the `t_pool` of `t_scope`.
@@ -249,49 +270,73 @@ mod tests {
 
     #[test]
     fn test_t_new() {
-        let t_scope = TScope::new_scope();
-        let value: &mut u32 = t_scope.t_new();
+        TScope::scope(|t_scope| {
+            let value: &mut u32 = t_scope.t_new();
 
-        assert_eq!(*value, 0);
-        *value = 1234;
-        assert_eq!(*value, 1234);
+            assert_eq!(*value, 0);
+            *value = 1234;
+            assert_eq!(*value, 1234);
 
-        let slice: &mut [u32] = t_scope.t_new_slice(4);
+            let slice: &mut [u32] = t_scope.t_new_slice(4);
 
-        assert_eq!(slice, &[0, 0, 0, 0]);
+            assert_eq!(slice, &[0, 0, 0, 0]);
+        });
+    }
+
+    #[test]
+    fn test_scope_returns_the_value_of_the_closure() {
+        let len = TScope::scope(|t_scope| t_scope.t_new_slice::<u32>(4).len());
+
+        assert_eq!(len, 4);
+    }
+
+    #[test]
+    fn test_scope_pops_its_frame() {
+        let before = TScope::current_frame();
+
+        TScope::scope(|t_scope| {
+            assert_ne!(t_scope.frame, before);
+            assert_eq!(TScope::current_frame(), t_scope.frame);
+        });
+        assert_eq!(TScope::current_frame(), before);
     }
 
     #[test]
     fn test_t_new_on_the_innermost_scope() {
-        let outer = TScope::new_scope();
-        let outer_value: &mut u32 = outer.t_new();
+        TScope::scope(|outer| {
+            let outer_value: &mut u32 = outer.t_new();
 
-        *outer_value = 1;
+            *outer_value = 1;
 
-        {
             // Allocating on the innermost scope is always allowed.
-            let inner = TScope::new_scope();
-            let inner_value: &mut u32 = inner.t_new();
+            TScope::scope(|inner| {
+                let inner_value: &mut u32 = inner.t_new();
 
-            *inner_value = 2;
-            assert_eq!(*inner_value, 2);
-        }
+                *inner_value = 2;
+                assert_eq!(*inner_value, 2);
+            });
 
-        // And the outer scope is usable again once the inner one is popped.
-        let other: &mut u32 = outer.t_new();
+            // And the outer scope is usable again once the inner one is popped.
+            let other: &mut u32 = outer.t_new();
 
-        *other = 3;
-        assert_eq!((*outer_value, *other), (1, 3));
+            *other = 3;
+            assert_eq!((*outer_value, *other), (1, 3));
+        });
     }
 
     #[test]
-    fn test_from_parent_allocates_on_the_current_scope() {
-        let _outer = TScope::new_scope();
-        let parent = TScope::from_parent();
-        let value: &mut u32 = parent.t_new();
+    fn test_parent_allocates_on_the_current_scope() {
+        TScope::scope(|outer| {
+            TScope::parent(|parent| {
+                assert_eq!(parent.frame, outer.frame);
 
-        *value = 1234;
-        assert_eq!(*value, 1234);
+                let value: &mut u32 = parent.t_new();
+
+                *value = 1234;
+                assert_eq!(*value, 1234);
+            });
+            assert_eq!(TScope::current_frame(), outer.frame);
+        });
     }
 
     /// Allocating on an outer scope while a nested one is active would return a reference to
@@ -300,30 +345,33 @@ mod tests {
     #[cfg(debug_assertions)]
     #[should_panic(expected = "this TScope is not the innermost t_scope")]
     fn test_t_new_from_a_nested_scope_panics() {
-        let outer = TScope::new_scope();
-        let _inner = TScope::new_scope();
-
-        let _value: &mut u32 = outer.t_new();
+        TScope::scope(|outer| {
+            TScope::scope(|_inner| {
+                let _value: &mut u32 = outer.t_new();
+            });
+        });
     }
 
     #[test]
     #[cfg(debug_assertions)]
     #[should_panic(expected = "this TScope is not the innermost t_scope")]
     fn test_t_new_slice_from_a_nested_scope_panics() {
-        let outer = TScope::new_scope();
-        let _inner = TScope::new_scope();
-
-        let _slice: &mut [u32] = outer.t_new_slice(4);
+        TScope::scope(|outer| {
+            TScope::scope(|_inner| {
+                let _slice: &mut [u32] = outer.t_new_slice(4);
+            });
+        });
     }
 
     #[test]
     #[cfg(debug_assertions)]
     #[should_panic(expected = "this TScope is not the innermost t_scope")]
-    fn test_from_parent_then_nested_scope_panics() {
-        let parent = TScope::from_parent();
-        let _inner = TScope::new_scope();
-
-        let _value: &mut u32 = parent.t_new();
+    fn test_parent_then_nested_scope_panics() {
+        TScope::parent(|parent| {
+            TScope::scope(|_inner| {
+                let _value: &mut u32 = parent.t_new();
+            });
+        });
     }
 }
 

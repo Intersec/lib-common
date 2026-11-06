@@ -105,8 +105,9 @@ macro_rules! SB_8k {
 /// ```no_run
 /// use libcommon_core::{t_SB_1k, sb::Sb, mem_stack::TScope};
 ///
-/// let t_scope = TScope::new_scope();
-/// t_SB_1k!(&t_scope, sb);
+/// TScope::scope(|t_scope| {
+///     t_SB_1k!(t_scope, sb);
+/// });
 /// ```
 #[macro_export]
 macro_rules! t_SB_1k {
@@ -128,8 +129,9 @@ macro_rules! t_SB_1k {
 /// ```no_run
 /// use libcommon_core::{t_SB_8k, sb::Sb, mem_stack::TScope};
 ///
-/// let t_scope = TScope::new_scope();
-/// t_SB_8k!(&t_scope, sb);
+/// TScope::scope(|t_scope| {
+///     t_SB_8k!(t_scope, sb);
+/// });
 /// ```
 #[macro_export]
 macro_rules! t_SB_8k {
