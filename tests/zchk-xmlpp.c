@@ -49,4 +49,52 @@ Z_GROUP_EXPORT(xmlpp) {
             "or xmlpp_tag_scope should be the same"
         );
     } Z_TEST_END;
+
+    Z_TEST(content, "xmlpp: attributes, text, new lines and cdata") {
+        xmlpp_t pp;
+        SB_1k(xml);
+
+        xmlpp_open(&pp, &xml);
+        xmlpp_opentag(&pp, "root");
+        xmlpp_putattrfmt(&pp, "n", "%d<", 1);
+        xmlpp_opentag(&pp, "a");
+        xmlpp_puts(&pp, "x&y");
+        /* Too late for an attribute. */
+        xmlpp_putattr(&pp, "late", "v");
+        xmlpp_putattrfmt(&pp, "late", "%d", 2);
+        xmlpp_closetag(&pp);
+        xmlpp_nl(&pp);
+        xmlpp_opentag(&pp, "b");
+        xmlpp_nl(&pp);
+        xmlpp_put_cdata(&pp, "a]]>b", 5);
+        xmlpp_putf(&pp, "%d", 2);
+        xmlpp_close(&pp);
+
+        Z_ASSERT_STREQUAL(
+            xml.data, "\n<root n=\"1&lt;\">"
+                      "\n  <a>x&amp;y</a>"
+                      "\n "
+                      "\n  <b\n   >"
+                      "<![CDATA[a]]>]]<![CDATA[>b]]>2</b>"
+                      "\n</root>\n"
+        );
+    } Z_TEST_END;
+
+    Z_TEST(nospace) {
+        xmlpp_t pp;
+        SB_1k(xml);
+
+        xmlpp_open(&pp, &xml);
+        pp.nospace = true;
+        xmlpp_opentag(&pp, "r");
+        xmlpp_opentag(&pp, "e");
+        xmlpp_nl(&pp);
+        xmlpp_closetag(&pp);
+        xmlpp_closetag(&pp);
+        /* Closing a tag when no tag is open does nothing. */
+        xmlpp_closetag(&pp);
+        xmlpp_close(&pp);
+
+        Z_ASSERT_STREQUAL(xml.data, "<r><e /></r>");
+    } Z_TEST_END;
 } Z_GROUP_END;
