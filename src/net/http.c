@@ -469,7 +469,9 @@ http_parse_status_line(pstream_t *ps, unsigned max_len, httpc_qinfo_t *qi)
         return PARSE_ERROR;
     }
     qi->http_version |= RETHROW(ps_get_ver(&line));
-    __ps_skip(&line, 1);
+    if (ps_skipc(&line, ' ') < 0) {
+        return PARSE_ERROR;
+    }
 
     if (ps_get_ps_chr(&line, ' ', &code) || ps_len(&code) != 3) {
         return PARSE_ERROR;
@@ -9371,6 +9373,19 @@ static int z_reply_chunk_split_crlf(el_t el, int fd, short mask, data_t data)
     return 0;
 }
 
+/* The reply_no_space test sets the reply. */
+static const char *z_no_space_reply_g;
+
+static int z_reply_no_space(el_t el, int fd, short mask, data_t data)
+{
+    SB_1k(buf);
+
+    if (sb_read(&buf, fd, 1000) > 0) {
+        IGNORE(xwrite(fd, z_no_space_reply_g, strlen(z_no_space_reply_g)));
+    }
+    return 0;
+}
+
 static int z_accept(el_t el, int fd, short mask, data_t data)
 {
     int (*query_cb)(el_t, int, short, data_t) = data.ptr;
@@ -9528,6 +9543,22 @@ static void z_query_cleanup(void)
 }
 
 Z_GROUP_EXPORT(httpc) {
+    Z_TEST(reply_no_space, "reject a status line without a space") {
+        static const char *const replies[] = {
+            "HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1_200 OK\r\nContent-Length: 0\r\n\r\n",
+        };
+
+        carray_for_each_ptr(reply, replies) {
+            z_no_space_reply_g = *reply;
+            Z_HELPER_RUN(z_query_setup_no_check(&z_reply_no_space, 0,
+                                                LSTR("localhost"),
+                                                LSTR("/")));
+            Z_ASSERT_EQ(zstatus_g, HTTPC_STATUS_ABORT, "%s", *reply);
+            z_query_cleanup();
+        }
+    } Z_TEST_END;
+
     Z_TEST(chunk_split_crlf, "read a chunk whose CRLF comes in two parts") {
         Z_HELPER_RUN(z_query_setup(
             &z_reply_chunk_split_crlf, 0, LSTR("localhost"), LSTR("/")
