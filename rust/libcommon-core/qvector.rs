@@ -73,6 +73,9 @@
 //!   a pointer. [`QVector::from_c_ptr_opt`] and [`QVector::from_c_ptr_mut_opt`] accept a null one.
 //! - [`QVector::borrow_c`] and [`QVector::borrow_c_mut`] do the same from a reference.
 //! - [`QVector::as_c_ptr`] and [`QVector::as_mut_c_ptr`] pass a vector to a C function.
+//!   [`QVector::as_c_ptr`] also passes a vector of owned values, such as
+//!   `QVector<OwnedUtf8Lstr>` for a `qv_t(lstr)`, if their type has the layout of the C element
+//!   type: see [`CRepr`].
 //! - [`QVector::take_from_c_ptr`] and [`QVector::move_into_c_ptr`] transfer the ownership of the
 //!   buffer through a pointer.
 //! - [`QVector::from_c`] and [`QVector::into_c`] do the same by value, for a `qv_t` held by value.
@@ -91,7 +94,7 @@ use crate::bindings::{
     __qvector_grow, mem_pool_static, mem_pool_t, qvector_growlen, qvector_optimize, qvector_reset,
     qvector_splice, qvector_t, qvector_wipe, t_pool,
 };
-use crate::helpers::{slice_from_nullable_raw_parts, slice_from_nullable_raw_parts_mut};
+use crate::helpers::{CRepr, slice_from_nullable_raw_parts, slice_from_nullable_raw_parts_mut};
 use crate::mem_stack::{TCollect as _, TFromIterator, TScope};
 
 // {{{ QVectorType
@@ -571,11 +574,14 @@ impl<'a, T> QVector<'a, T> {
     // {{{ C interoperability
 
     /// Get the vector as a pointer to the matching C `qv_t` type.
+    ///
+    /// The element type has the layout of the C element type: see [`CRepr`]. The vector keeps the
+    /// ownership of its elements, so the C code must only read them.
     #[inline]
     pub const fn as_c_ptr<Q>(&self) -> *const Q
     where
-        Q: QVectorType<Element = T>,
-        T: Copy,
+        Q: QVectorType,
+        T: CRepr<Q::Element>,
     {
         (&raw const self.qv).cast::<Q>()
     }
@@ -1329,7 +1335,7 @@ mod tests {
 
     use super::*;
     use crate::bindings::{ctype_isspace, lstr_t, ps_split, qv_lstr_t, qv_str_t, qv_u32_t};
-    use crate::lstr::{self, OwnedUtf8Lstr, from_str};
+    use crate::lstr::{self, BorrowedUtf8Lstr, OwnedUtf8Lstr, from_str};
     use crate::pstream::pstream_t;
 
     // {{{ Test helpers
@@ -1878,6 +1884,42 @@ mod tests {
             .expect("the thread does not panic");
 
         assert_eq!(lens, [5, 5]);
+    }
+
+    #[test]
+    fn test_owned_lstr_vector_as_c_ptr() {
+        let vec: QVector<'_, OwnedUtf8Lstr> = ["hello", "world"]
+            .iter()
+            .map(|s| from_str(s).dup())
+            .collect();
+
+        // C reads the owned strings as `lstr_t`, and the vector keeps them.
+        let c_vec = vec.as_c_ptr::<qv_lstr_t>();
+        let raw = unsafe { QVector::<lstr_t>::from_c_ptr(c_vec) };
+
+        assert_eq!(
+            raw.iter()
+                .map(|&lstr| unsafe { lstr::from_raw_utf8(lstr).as_str() })
+                .collect::<Vec<_>>(),
+            ["hello", "world"]
+        );
+    }
+
+    #[test]
+    fn test_borrowed_lstr_vector_as_c_ptr() {
+        let vec: QVector<'_, BorrowedUtf8Lstr<'_>> =
+            ["hello", "world"].iter().map(|s| from_str(s)).collect();
+
+        // C reads the borrowed strings as `lstr_t`.
+        let c_vec = vec.as_c_ptr::<qv_lstr_t>();
+        let raw = unsafe { QVector::<lstr_t>::from_c_ptr(c_vec) };
+
+        assert_eq!(
+            raw.iter()
+                .map(|&lstr| unsafe { lstr::from_raw_utf8(lstr).as_str() })
+                .collect::<Vec<_>>(),
+            ["hello", "world"]
+        );
     }
 
     #[test]

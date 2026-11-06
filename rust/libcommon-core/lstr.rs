@@ -56,7 +56,7 @@ use std::ptr;
 use std::str::{self, Utf8Error};
 
 use crate::bindings::{lstr_dup, lstr_equal, lstr_t, lstr_t__bindgen_ty_1, lstr_wipe, t_lstr_dup};
-use crate::helpers::slice_from_nullable_raw_parts;
+use crate::helpers::{CRepr, slice_from_nullable_raw_parts};
 use crate::mem_stack::TScope;
 
 // {{{ Internal helpers
@@ -218,6 +218,10 @@ macro_rules! lstr_common_impl {
                 self.as_raw()
             }
         }
+
+        // All the lstr types are `#[repr(transparent)]` over `lstr_t`, so C can read a vector
+        // of them as a vector of `lstr_t`.
+        unsafe impl $( < $lt > )? CRepr<lstr_t> for $name $( < $lt > )? {}
     };
 }
 

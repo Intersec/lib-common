@@ -16,11 +16,14 @@
 /*                                                                         */
 /***************************************************************************/
 
-//! Build Rust slices from C pointers.
+//! Helpers to work with C data: Rust slices from C pointers, and the Rust types that have the
+//! layout of a C type.
 
 use std::mem::{MaybeUninit, transmute};
 use std::ptr::NonNull;
 use std::slice::{from_raw_parts, from_raw_parts_mut};
+
+// {{{ Slices
 
 /// Create a slice from a potential null pointer and length.
 ///
@@ -88,3 +91,22 @@ pub const unsafe fn slice_from_nullable_raw_parts_mut<'a, T>(
 pub const unsafe fn slice_assume_init_mut<T>(slice: &mut [MaybeUninit<T>]) -> &mut [T] {
     unsafe { transmute(slice) }
 }
+
+// }}}
+// {{{ CRepr
+
+/// A Rust type that has the layout of the C type `C`.
+///
+/// C can read a `Self` as a `C`. So a [`QVector`](crate::qvector::QVector) of `Self` can be passed
+/// to C as a vector of `C`, with no copy: see
+/// [`QVector::as_c_ptr`](crate::qvector::QVector::as_c_ptr). An owning type keeps the ownership
+/// of its values: for example, [`OwnedUtf8Lstr`](crate::lstr::OwnedUtf8Lstr) for `lstr_t`.
+///
+/// # Safety
+///
+/// `Self` must have the size, the alignment and the representation of `C`.
+pub unsafe trait CRepr<C> {}
+
+unsafe impl<T: Copy> CRepr<T> for T {}
+
+// }}}
