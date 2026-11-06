@@ -139,8 +139,6 @@ enum {
 
 static int
 werror_sb(void *sb, int len, const char *fmt, ...) __attr_printf__(3, 4);
-static int
-werror_buf(void *buf, int len, const char *fmt, ...) __attr_printf__(3, 4);
 static int iop_jlex_werror(
     iop_json_lex_t *ll, void *buf, int len,
     int (*writecb)(void *buf, int len, const char *fmt, ...)
@@ -155,17 +153,6 @@ static int werror_sb(void *sb, int len, const char *fmt, ...)
     sb_addvf(sb, fmt, ap);
     va_end(ap);
     return 0;
-}
-
-static int werror_buf(void *buf, int len, const char *fmt, ...)
-{
-    va_list ap;
-    int n;
-
-    va_start(ap, fmt);
-    n = vsnprintf(buf, len, fmt, ap);
-    va_end(ap);
-    return n;
 }
 
 static int iop_jlex_werror(
@@ -237,11 +224,6 @@ static int iop_jlex_werror(
 void iop_jlex_write_error(iop_json_lex_t *ll, sb_t *sb)
 {
     iop_jlex_werror(ll, sb, 0, &werror_sb);
-}
-
-int iop_jlex_write_error_buf(iop_json_lex_t *ll, char *buf, int len)
-{
-    return iop_jlex_werror(ll, buf, len, &werror_buf);
 }
 
 /* Format an error of type: "expected `foo', got `bar'. The len of the error

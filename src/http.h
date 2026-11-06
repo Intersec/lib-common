@@ -770,7 +770,6 @@ int t_ps_get_http_var(
 
 /*---- high level httpd_query reply functions ----*/
 
-void httpd_reply_100continue(httpd_query_t *nonnull q);
 void httpd_reply_202accepted(httpd_query_t *nonnull q);
 
 __attribute__((format(printf, 3, 4))) void httpd_reject_(

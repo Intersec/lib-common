@@ -52,25 +52,6 @@ static inline const char *nonnull ic_status_to_string(ic_status__t s)
 #include "iop/rpc-channel.h"
 #include "iop/rpc-http.h"
 
-/** \brief get the description of the currently unpacked RPC.
- *
- * This low-level function allows to retrieve the description of the currently
- * unpacked RPC. You are allowed to call it only inside of the callback of
- * a RPC implementation.
- */
-static inline const iop_rpc_t *nonnull
-__ic_get_current_rpc_desc(const ichannel_t *nullable ic, uint64_t slot)
-{
-#ifndef __cplusplus
-    if (ic_slot_is_http(slot)) {
-        ichttp_query_t *iq = ichttp_slot_to_query(slot);
-
-        return iq->cbe->fun;
-    }
-#endif
-    return ic->desc;
-}
-
 /** \brief get the “command” of the currently unpacked RPC.
  *
  * This low-level function allows to retrieve the “command” value of the

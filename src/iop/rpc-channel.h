@@ -977,7 +977,6 @@ void ic_watch_activity(
     ichannel_t *nonnull ic, int timeout_soft, int timeout_hard
 );
 
-ev_priority_t ic_set_priority(ichannel_t *nonnull ic, ev_priority_t prio);
 ichannel_t *nullable ic_get_by_id(uint32_t id);
 ichannel_t *nonnull ic_init(ichannel_t *nonnull);
 

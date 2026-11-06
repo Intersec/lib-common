@@ -3723,23 +3723,6 @@ void ic_watch_activity(ichannel_t *ic, int timeout_soft, int timeout_hard)
     __ic_watch_activity(ic);
 }
 
-ev_priority_t ic_set_priority(ichannel_t *ic, ev_priority_t prio)
-{
-    ev_priority_t prev = ic->priority;
-
-    ic->priority = prio;
-
-    /* XXX: during an asynchronous address resolution, elh is borrowed from
-     * the DNS context and must not be modified; the priority will be
-     * applied on the socket handler by __ic_trigger_connection(). */
-    if (ic->elh && !ic->dns_ctx) {
-        ev_priority_t elprev = (el_fd_set_priority)(ic->elh, prio);
-        assert(elprev == prev);
-    }
-
-    return prev;
-}
-
 int ic_connect(ichannel_t *ic)
 {
     return __ic_connect(ic, O_NONBLOCK, 0);

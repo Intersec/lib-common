@@ -942,11 +942,6 @@ static ALWAYS_INLINE void httpd_query_reply_100continue_(httpd_query_t *q)
     }
 }
 
-void httpd_reply_100continue(httpd_query_t *q)
-{
-    httpd_query_reply_100continue_(q);
-}
-
 void httpd_reply_202accepted(httpd_query_t *q)
 {
     if (q->answered || q->hdrs_started) {

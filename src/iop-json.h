@@ -334,15 +334,6 @@ __must_check__ int t_iop_junpack_ptr_file(
  */
 void iop_jlex_write_error(iop_json_lex_t *nonnull ll, sb_t *nonnull sb);
 
-/** Print a textual error after iop_junpack() failure.
- *
- * When iop_junpack() fails, you can print the error textual description in
- * a buffer with this function.
- */
-int iop_jlex_write_error_buf(
-    iop_json_lex_t *nonnull ll, char *nonnull buf, int len
-);
-
 /* }}} */
 /* {{{ Generating JSon */
 
