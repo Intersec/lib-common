@@ -39,13 +39,6 @@ const char *path_filepart(const char *filename)
     }
 }
 
-ssize_t path_dirpart(char *dir, ssize_t size, const char *filename)
-{
-    return pstrcpymem(
-        dir, size, filename, path_filepart(filename) - filename
-    );
-}
-
 const char *path_ext(const char *filename)
 {
     const char *base = path_filepart(filename);

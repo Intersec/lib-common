@@ -489,12 +489,6 @@ __attr_nonnull__((1)) static inline int p_close(int *nonnull hdp)
 /* }}} */
 /* {{{ Misc */
 
-static inline void getopt_init(void)
-{
-    /* XXX this is not portable, BSD want it to be set to -1 *g* */
-    optind = 0;
-}
-
 /* if pid <= 0, retrieve infos for the current process */
 int psinfo_get(pid_t pid, sb_t *nonnull output);
 

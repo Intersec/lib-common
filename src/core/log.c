@@ -1122,11 +1122,6 @@ void e_set_handler(e_handler_f *handler)
     log_set_handler(&e_handler);
 }
 
-void e_init_stderr(void)
-{
-    _G.handler = log_stderr_handler_g;
-}
-
 #ifndef NDEBUG
 
 void e_set_verbosity(int max_debug_level)

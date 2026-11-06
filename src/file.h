@@ -58,10 +58,6 @@ __must_check__ int file_close(file_t **);
 /*----- seek/tell -----*/
 __must_check__ off_t file_seek(file_t *f, off_t offset, int whence);
 __must_check__ off_t file_tell(file_t *f);
-static inline __must_check__ off_t file_rewind(file_t *f)
-{
-    return file_seek(f, 0, SEEK_SET);
-}
 
 /*----- writing -----*/
 int file_putc(file_t *f, int c);

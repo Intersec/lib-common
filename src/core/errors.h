@@ -52,7 +52,6 @@ int e_debug(const char *nonnull, ...) __attr_leaf__ __attr_printf__(1, 2);
 int e_log(int priority, const char *nonnull fmt, ...) __attr_leaf__
     __attribute__((format(printf, 2, 3)));
 
-void e_init_stderr(void) __attr_leaf__;
 void e_set_handler(e_handler_f *nonnull handler) __attr_leaf__;
 
 /** This macro provides assertions that remain activated in production builds.

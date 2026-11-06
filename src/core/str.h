@@ -121,10 +121,6 @@ int str_replace(const char search, const char replace, char *nonnull subject);
 
 /*----- simple file name splits -----*/
 
-ssize_t path_dirpart(
-    char *nonnull dir, ssize_t size, const char *nonnull filename
-) __attr_leaf__;
-
 __attr_nonnull__() const
     char *nonnull path_filepart(const char *nonnull filename);
 __attr_nonnull__() static inline char *nonnull vpath_filepart(
