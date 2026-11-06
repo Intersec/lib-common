@@ -75,16 +75,6 @@ static void ob_merge_(outbuf_t *dst, outbuf_t *src, bool wipe)
     }
 }
 
-void ob_merge(outbuf_t *dst, outbuf_t *src)
-{
-    ob_merge_(dst, src, false);
-}
-
-void ob_merge_wipe(outbuf_t *dst, outbuf_t *src)
-{
-    ob_merge_(dst, src, true);
-}
-
 void ob_merge_delete(outbuf_t *dst, outbuf_t **srcp)
 {
     if (*srcp) {
@@ -117,39 +107,6 @@ int ob_xread(outbuf_t *ob, int fd, int size)
     RETHROW(sb_xread(&ob->sb, fd, size));
     ob->sb_trailing += size;
     ob->length += size;
-    return 0;
-}
-
-int ob_add_file(outbuf_t *ob, const char *file, int size)
-{
-    int fd = RETHROW(open(file, O_RDONLY));
-
-    if (size < 0) {
-        struct stat st;
-
-        if (fstat(fd, &st)) {
-            PROTECT_ERRNO(close(fd));
-            return -1;
-        }
-        size = st.st_size;
-    }
-
-    if (size <= OUTBUF_CHUNK_MIN_SIZE) {
-        if (ob_xread(ob, fd, size)) {
-            PROTECT_ERRNO(close(fd));
-            return -1;
-        }
-        close(fd);
-    } else {
-        void *map = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
-
-        PROTECT_ERRNO(close(fd));
-        if (map == MAP_FAILED) {
-            return -1;
-        }
-        madvise(map, size, MADV_SEQUENTIAL);
-        ob_add_memmap(ob, map, size);
-    }
     return 0;
 }
 

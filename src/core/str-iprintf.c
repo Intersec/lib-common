@@ -1726,27 +1726,6 @@ void iprintf_register_formatter(int modifier, formatter_f *formatter)
     old->raw_formatter = formatter;
 }
 
-void iprintf_register_pointer_formatter(
-    int modifier, pointer_formatter_f *formatter
-)
-{
-    struct formatter_t *old = &put_memory_fmt_g[(unsigned char)modifier];
-
-    if ((!old->is_raw && old->ptr_formatter &&
-         old->ptr_formatter != formatter) ||
-        (old->is_raw && old->raw_formatter))
-    {
-        e_panic(
-            "trying to overload already defined memory formatter for "
-            "modifier '%c'",
-            modifier
-        );
-    }
-
-    old->is_raw = false;
-    old->ptr_formatter = formatter;
-}
-
 ssize_t formatter_writef(
     FILE *stream, char *buf, size_t buf_len, const char *fmt, ...
 )

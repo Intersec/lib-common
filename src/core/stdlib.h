@@ -82,7 +82,6 @@ void __uuid_fmt(char buf[static UUID_HEX_LEN], uuid_t uuid);
 #  else
 void __uuid_fmt(char buf[], uuid_t uuid);
 #  endif
-void sb_add_uuid(struct sb_t *nonnull sb, uuid_t uuid);
 
 /*----- versions -----*/
 

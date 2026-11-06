@@ -141,8 +141,3 @@ void __uuid_fmt(char buf[static UUID_HEX_LEN], uuid_t uuid)
         *p++ = __str_digits_lower[uuid[i] & 15];
     }
 }
-
-void sb_add_uuid(sb_t *sb, uuid_t uuid)
-{
-    __uuid_fmt(sb_growlen(sb, UUID_HEX_LEN), uuid);
-}

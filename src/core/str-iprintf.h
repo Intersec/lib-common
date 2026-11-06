@@ -189,15 +189,6 @@ typedef ssize_t(pointer_formatter_f)(
     char *nullable buf, size_t buf_len
 );
 
-/** Register a pointer formatter for the provided modifier.
- *
- * The formatter will be called when "%pf" is found (f being the modifier
- * character). No length value is then provided to the formatter.
- */
-__attr_nonnull__((2)) void iprintf_register_pointer_formatter(
-    int modifier, pointer_formatter_f *nonnull formatter
-);
-
 /* Formatter helpers. */
 
 /** Write data to file or buffer following a given format.

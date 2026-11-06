@@ -369,11 +369,6 @@ void sb_add_filtered(sb_t *sb, lstr_t s, const ctype_desc_t *d)
     return sb_add_sanitized(sb, s, d, -1);
 }
 
-void sb_add_filtered_out(sb_t *sb, lstr_t s, const ctype_desc_t *d)
-{
-    return sb_add_sanitized_out(sb, s, d, -1);
-}
-
 void sb_add_sanitized(sb_t *sb, lstr_t s, const ctype_desc_t *d, int c)
 {
     pstream_t w, r = ps_initlstr(&s);

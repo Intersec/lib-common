@@ -929,11 +929,6 @@ void sb_add_b64(sb_t *dst, const void *_src, int len, int width)
     sb_add_b64_finish(dst, &ctx);
 }
 
-void sb_adds_b64(sb_t *nonnull sb, const char *nonnull s, int width)
-{
-    sb_add_b64(sb, s, strlen(s), width);
-}
-
 void sb_add_lstr_b64(sb_t *nonnull sb, lstr_t data, int width)
 {
     sb_add_b64(sb, data.s, data.len, width);

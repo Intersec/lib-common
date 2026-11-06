@@ -55,10 +55,6 @@ static inline outbuf_t *nonnull ob_init(outbuf_t *nonnull ob)
 void ob_wipe(outbuf_t *nonnull ob) __attr_leaf__;
 GENERIC_NEW(outbuf_t, ob);
 GENERIC_DELETE(outbuf_t, ob);
-void ob_merge(outbuf_t *nonnull dst, outbuf_t *nonnull src) __attr_leaf__;
-void ob_merge_wipe(
-    outbuf_t *nonnull dst, outbuf_t *nonnull src
-) __attr_leaf__;
 void ob_merge_delete(
     outbuf_t *nonnull dst, outbuf_t * nullable * nonnull src
 ) __attr_leaf__;
@@ -159,33 +155,6 @@ static inline int ob_reserve(outbuf_t *nonnull ob, unsigned len)
     return res;
 }
 
-/** adds a memory block (\p ptr, \p len) to the chunks referenced by \p ob.
- *
- * \param is_const: if false memory ownership is transfered to \p ob.
- *
- * XXX: if is_const is true, the pointed memory must live long enough until it
- * is consumed, in more practical terms, it must outlive the \p ob object. */
-static inline void ob_add_memchunk(
-    outbuf_t *nonnull ob, const void *nonnull ptr, int len, bool is_const
-)
-{
-    if (len <= OUTBUF_CHUNK_MIN_SIZE) {
-        ob_add(ob, ptr, len);
-        if (!is_const) {
-            ifree((void *)ptr, MEM_LIBC);
-        }
-    } else {
-        outbuf_chunk_t *obc = p_new(outbuf_chunk_t, 1);
-
-        obc->u.p = ptr;
-        obc->length = len;
-        if (!is_const) {
-            obc->on_wipe = OUTBUF_DO_FREE;
-        }
-        ob_add_chunk(ob, obc);
-    }
-}
-
 static inline void
 ob_add_memmap(outbuf_t *nonnull ob, void *nonnull map, int len)
 {
@@ -201,10 +170,6 @@ ob_add_memmap(outbuf_t *nonnull ob, void *nonnull map, int len)
         ob_add_chunk(ob, obc);
     }
 }
-
-int ob_add_file(
-    outbuf_t *nonnull ob, const char *nonnull file, int size
-) __attr_leaf__;
 
 #if __has_feature(nullability)
 #  pragma GCC diagnostic pop

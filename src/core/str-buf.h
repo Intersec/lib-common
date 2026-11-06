@@ -561,19 +561,6 @@ void sb_add_filtered(
     sb_t *nonnull sb, lstr_t s, const ctype_desc_t *nonnull d
 );
 
-/** Appends content to a string buffer, filtering out characters that are part
- *  of a given character set.
- *
- * \deprecated Use sb_add_sanitized_out instead.
- *
- * \param[inout] sb Buffer to be updated
- * \param[in]    s  String to be filtered and added
- * \param[in]    d  Character set
- */
-void sb_add_filtered_out(
-    sb_t *nonnull sb, lstr_t s, const ctype_desc_t *nonnull d
-);
-
 /** Appends content to a string buffer, replacing characters that are not
  *  part of a given character set with another character.
  *  eg "!aa!!b!c" => "_aa_b_c"
@@ -973,7 +960,6 @@ void sb_add_b64(
     sb_t *nonnull sb, const void *nonnull data, int len, int width
 ) __attr_leaf__;
 
-void sb_adds_b64(sb_t *nonnull sb, const char *nonnull s, int width);
 void sb_add_lstr_b64(sb_t *nonnull sb, lstr_t data, int width);
 
 /** Decode data from base64.
