@@ -112,12 +112,26 @@ static time_t time_tm_to_epoch_tz_less(struct tm *t, unsigned flags)
 
 static int time_parse_iso8601_tok(pstream_t *ps, int *nb, int *type)
 {
+    errno = 0;
     *nb = ps_geti(ps);
+    if (errno == ERANGE) {
+        e_debug("invalid date tok: value out of range");
+        return -1;
+    }
     if (!ps_has(ps, 1)) {
         e_debug("invalid date tok");
         return -1;
     }
     *type = toupper(__ps_getc(ps));
+    return 0;
+}
+
+static int time_tm_add(int *field, int nb)
+{
+    if (__builtin_add_overflow(*field, nb, field)) {
+        e_debug("invalid relative date: overflow");
+        return -1;
+    }
     return 0;
 }
 
@@ -146,21 +160,21 @@ int time_parse_iso8601_flags(pstream_t *ps, time_t *res, unsigned flags)
         }
         RETHROW(time_parse_iso8601_tok(ps, &nb, &tok));
         if (tok == 'Y') {
-            t.tm_year += nb;
+            RETHROW(time_tm_add(&t.tm_year, nb));
             if (ps_done(ps)) {
                 goto end_rel;
             }
             RETHROW(time_parse_iso8601_tok(ps, &nb, &tok));
         }
         if (tok == 'M') {
-            t.tm_mon += nb;
+            RETHROW(time_tm_add(&t.tm_mon, nb));
             if (ps_done(ps)) {
                 goto end_rel;
             }
             RETHROW(time_parse_iso8601_tok(ps, &nb, &tok));
         }
         if (tok == 'D') {
-            t.tm_mday += nb;
+            RETHROW(time_tm_add(&t.tm_mday, nb));
             if (ps_done(ps)) {
                 goto end_rel;
             }
@@ -172,14 +186,14 @@ int time_parse_iso8601_flags(pstream_t *ps, time_t *res, unsigned flags)
         }
         RETHROW(time_parse_iso8601_tok(ps, &nb, &tok));
         if (tok == 'H') {
-            t.tm_hour += nb;
+            RETHROW(time_tm_add(&t.tm_hour, nb));
             if (ps_done(ps)) {
                 goto end_rel;
             }
             RETHROW(time_parse_iso8601_tok(ps, &nb, &tok));
         }
         if (tok == 'M') {
-            t.tm_min += nb;
+            RETHROW(time_tm_add(&t.tm_min, nb));
             if (ps_done(ps)) {
                 goto end_rel;
             }
@@ -189,11 +203,16 @@ int time_parse_iso8601_flags(pstream_t *ps, time_t *res, unsigned flags)
             e_debug("invalid time unit in relative date");
             return -1;
         }
-        t.tm_sec += nb;
+        RETHROW(time_tm_add(&t.tm_sec, nb));
 
     end_rel:
         t.tm_isdst = -1;
+        errno = 0;
         *res = mktime(&t);
+        if (*res == -1 && errno) {
+            e_debug("relative date out of range: %m");
+            return -1;
+        }
         return 0;
     }
 

@@ -378,6 +378,13 @@ Z_GROUP_EXPORT(time) {
             "P1YT",
             "P3D4",
             "PT1H1",
+            /* A value that overflows an int or its field is an error. */
+            "P2147483647Y",
+            "P2147483647D",
+            "P2147483500Y1200M",
+            "PT-99999999999S",
+            "PT99999999999S",
+            "P-99999999999Y",
         };
 
         carray_for_each_ptr(error, errors) {
