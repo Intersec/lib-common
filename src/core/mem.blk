@@ -624,19 +624,6 @@ void core_push_version(
     core_versions_g[ind].git_revision = git_revision;
 }
 
-dep_revision_t core_deps_revision_g[8];
-int core_deps_revision_nb_g;
-
-void core_push_dep_revision(const char *dep_name, const char *dep_revision)
-{
-    int dep_pos = core_deps_revision_nb_g;
-
-    assert(dep_pos < countof(core_deps_revision_g));
-    core_deps_revision_g[dep_pos].dep_name = dep_name;
-    core_deps_revision_g[dep_pos].dep_revision = dep_revision;
-    core_deps_revision_nb_g++;
-}
-
 extern const char libcommon_git_revision[];
 __attribute__((constructor)) static void core_versions_initialize(void)
 {

@@ -106,20 +106,4 @@ void core_push_version(
     const char *nonnull version, const char *nonnull git_revision
 );
 
-typedef struct dep_revision_t {
-    const char *nonnull dep_name;
-    const char *nonnull dep_revision;
-} dep_revision_t;
-extern dep_revision_t core_deps_revision_g[8];
-extern int core_deps_revision_nb_g;
-
-/** Push a dependency revision to be printed in the help of parseopt.
- *
- * \param[in] dep_name     name of the dependency
- * \param[in] dep_revision revision of the dependency.
- */
-void core_push_dep_revision(
-    const char *nonnull dep_name, const char *nonnull dep_revision
-);
-
 #endif
