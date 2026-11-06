@@ -40,8 +40,8 @@
 /** Size tuning parameters.
  * These are multiplicative factors over rp_alloc_mean.
  */
-#define RESET_MIN 56  /*< minimum size in mem_ring_reset */
-#define RESET_MAX 256 /*< maximum size in mem_ring_reset */
+#define RESET_MIN 56  /*< minimum size in __mem_ring_reset */
+#define RESET_MAX 256 /*< maximum size in __mem_ring_reset */
 
 /** Number of frame releases between two resets of a ring pool. */
 #define RESET_NB_FRAMES 256
@@ -573,15 +573,6 @@ static void __mem_ring_reset(ring_pool_t *rp)
 
     rp->nb_frames_release = 0;
     rp->last_reset = lp_getsec();
-}
-
-void mem_ring_reset(mem_pool_t *_rp)
-{
-    ring_pool_t *rp = container_of(_rp, ring_pool_t, mp);
-
-    spin_lock(&rp->lock);
-    __mem_ring_reset(rp);
-    spin_unlock(&rp->lock);
 }
 
 void mem_ring_try_reset(mem_pool_t *_rp)

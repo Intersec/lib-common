@@ -804,28 +804,17 @@ mem_pool_t *nonnull mem_ring_new(const char *nonnull name, int initialsize);
 /** Delete the given memory ring-pool */
 void mem_ring_delete(mem_pool_t * nullable * nonnull);
 
-/** Force clean the ring pool from empty memory blocks.
- *
- * Adapted from mem_stack_pool_reset().
- *
- * Only keeps the current frame so as the one that fits the best the current
- * needs regarding the mean allocation size (see code for details).
- *
- * Should be called when the pool is idle: won't do anything if called while
- * there are still some frames not released.
- *
- * XXX The clean-up is automatically triggered by mem_ring_release().
- * mem_ring_try_reset() runs the same check on demand. Using this function to
- * force it means that you have a clear understanding of what you are doing.
- */
-void mem_ring_reset(mem_pool_t *nonnull);
-
 /** Reset the ring pool if it is idle and worth it.
  *
- * Same as mem_ring_reset(), but only for a pool that has released many frames
- * since its last reset, or that holds a lot of memory and was not reset in
- * the last minute. mem_ring_release() does the same check, so this is only
- * needed for a pool that can stay idle after a big frame.
+ * The reset frees the empty memory blocks of the pool. It only keeps the
+ * current frame and the one that fits the best the mean allocation size (see
+ * code for details).
+ *
+ * It only resets a pool that has no frame left to release, and that has
+ * released many frames since its last reset, or that holds a lot of memory
+ * and was not reset in the last minute. mem_ring_release() does the same
+ * check, so this is only needed for a pool that can stay idle after a big
+ * frame.
  */
 void mem_ring_try_reset(mem_pool_t *nonnull);
 

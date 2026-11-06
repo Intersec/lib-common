@@ -36,15 +36,6 @@
 void *qpage_alloc_align(size_t n, size_t shift, uint32_t *seg);
 void *qpage_allocraw_align(size_t n, size_t shift, uint32_t *seg);
 
-void *qpage_remap(
-    void *ptr, size_t old_n, uint32_t old_seg, uint32_t new_n,
-    uint32_t *new_seg, bool may_move
-);
-void *qpage_remap_raw(
-    void *ptr, size_t old_n, uint32_t old_seg, uint32_t new_n,
-    uint32_t *new_seg, bool may_move
-);
-
 void *qpage_dup_n(const void *ptr, size_t n, uint32_t *seg);
 void qpage_free_n(void *, size_t n, uint32_t seg);
 
