@@ -95,6 +95,8 @@ static void put_type_constraints(
     wsdlpp_t *wpp, iop_type_t type, const iop_field_attrs_t *attrs
 )
 {
+    bool non_empty = TST_BIT(&attrs->flags, IOP_FIELD_NON_EMPTY);
+
     for (int i = 0; i < attrs->attrs_len; i++) {
         const iop_field_attr_t *attr = &attrs->attrs[i];
 
@@ -109,15 +111,17 @@ static void put_type_constraints(
             iop_xwsdl_put_attr_value(wpp, type, attr);
             break;
 
-        case IOP_FIELD_NON_EMPTY:
-            xmlpp_opentag(&wpp->pp, "minLength");
-            xmlpp_putattr(&wpp->pp, "value", "1");
-            break;
+        case IOP_FIELD_MIN_LENGTH: {
+            int64_t min_length = attr->args[0].v.i64;
 
-        case IOP_FIELD_MIN_LENGTH:
+            /* A restriction cannot hold two minLength facets: merge the
+             * one of @nonEmpty into this one. */
+            if (non_empty) {
+                min_length = MAX(min_length, 1);
+            }
             xmlpp_opentag(&wpp->pp, "minLength");
-            xmlpp_putattrfmt(&wpp->pp, "value", "%jd", attr->args[0].v.i64);
-            break;
+            xmlpp_putattrfmt(&wpp->pp, "value", "%jd", min_length);
+        } break;
 
         case IOP_FIELD_MAX_LENGTH:
             xmlpp_opentag(&wpp->pp, "maxLength");
@@ -137,6 +141,13 @@ static void put_type_constraints(
         xmlpp_closetag(&wpp->pp);
 
         /* TODO non-zero isn't yet supported in WSDL */
+    }
+
+    /* @nonEmpty is a flag of the field, not an entry of its attributes. */
+    if (non_empty && !TST_BIT(&attrs->flags, IOP_FIELD_MIN_LENGTH)) {
+        xmlpp_opentag(&wpp->pp, "minLength");
+        xmlpp_putattr(&wpp->pp, "value", "1");
+        xmlpp_closetag(&wpp->pp);
     }
 }
 

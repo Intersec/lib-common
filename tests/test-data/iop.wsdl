@@ -132,6 +132,27 @@
       <complexType name="tstiop_wsdl.S">
         <sequence>
           <element name="e" type="tns:tstiop_wsdl.E" />
+          <element name="name">
+            <simpleType>
+              <restriction base="string">
+                <minLength value="1" />
+              </restriction>
+            </simpleType>
+          </element>
+          <element name="code">
+            <simpleType>
+              <restriction base="string">
+                <minLength value="3" />
+              </restriction>
+            </simpleType>
+          </element>
+          <element name="label">
+            <simpleType>
+              <restriction base="string">
+                <minLength value="1" />
+              </restriction>
+            </simpleType>
+          </element>
         </sequence>
       </complexType>
 

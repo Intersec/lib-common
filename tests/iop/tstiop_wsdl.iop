@@ -7,6 +7,12 @@ enum E {
 
 struct S {
     E e;
+    @nonEmpty
+    string name;
+    @nonEmpty @minLength(3)
+    string code;
+    @nonEmpty @minLength(-1)
+    string label;
 };
 
 class C {
