@@ -70,7 +70,7 @@ static int time_parse_timezone(pstream_t *ps, int *tz_h, int *tz_m)
         PS_WANT(sgn == '+' || sgn == '-');
 
         errno = 0;
-        PS_WANT(isdigit(ps->b[0]));
+        PS_WANT(ps_has(ps, 1) && isdigit(ps->b[0]));
         if (ps_len(ps) == 5) {
             *tz_h = ps_geti(ps);
             PS_WANT(errno == 0 && ps_len(ps) == 3);

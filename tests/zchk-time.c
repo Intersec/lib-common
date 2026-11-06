@@ -395,6 +395,21 @@ Z_GROUP_EXPORT(time) {
         }
     } Z_TEST_END;
 
+    Z_TEST(iso8601_tz_sign_at_end, "a time zone that ends with its sign") {
+        const char *error = "2007-03-06T11:34:13+";
+        int len = strlen(error);
+        char *date = p_dup(error, len);
+        pstream_t ps = ps_init(date, len);
+        time_t t;
+        int res;
+
+        /* The date is copied to a heap buffer without a NUL, so that
+         * ASan or valgrind reports a read past its end. */
+        res = time_parse_iso8601_flags(&ps, &t, 0);
+        p_delete(&date);
+        Z_ASSERT_NEG(res);
+    } Z_TEST_END;
+
     Z_TEST(parse_tz) {
 #define CHECK_DATE(str, res)                                                 \
     do {                                                                     \
