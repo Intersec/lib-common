@@ -142,6 +142,7 @@ use crate::bindings::{
     t_iop_new_desc, t_iop_sb_ypack, t_iop_yunpack_ptr_ps, t_pool,
 };
 
+use crate::helpers::CRepr;
 use crate::lstr;
 use crate::lstr::OwnedBytesLstr;
 use crate::mem_stack::TScope;
@@ -531,6 +532,7 @@ pub trait OwnedIop: owned_sealed::Sealed {
 /// Owned compiled IOP value: a single pointer into `mem_pool_libc`. The
 /// descriptor is recovered from `T::CDESC` (`'static`, zero storage) and there
 /// is never a ctx to keep alive.
+#[repr(transparent)]
 pub struct OwnedStruct<T: CStructUnion> {
     ptr: ptr::NonNull<T>,
 }
@@ -538,6 +540,11 @@ pub struct OwnedStruct<T: CStructUnion> {
 // The blob lives in the process-global libc pool, so the owned value can move
 // across threads.
 unsafe impl<T: CStructUnion> Send for OwnedStruct<T> {}
+
+// `OwnedStruct` is `#[repr(transparent)]` over a pointer to its blob, so C can read a vector of
+// them as a vector of pointers to the IOP struct, const or not.
+unsafe impl<T: CStructUnion> CRepr<*const T> for OwnedStruct<T> {}
+unsafe impl<T: CStructUnion> CRepr<*mut T> for OwnedStruct<T> {}
 
 impl<T: CStructUnion> owned_sealed::Sealed for OwnedStruct<T> {}
 

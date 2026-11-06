@@ -62,13 +62,15 @@ mod native_tests {
 #[cfg(test)]
 mod iop_tests {
     use crate::native_tests::iop_env::ENV;
+    use libcommon::helpers::CRepr;
     use libcommon::iop::{
         CEnum, CInstance as _, CStruct, CStructUnion as _, CUnion, Class as _, Enum as _, Env,
-        EnvCtx, IopDup as _, IopIface, IopModule as _, IopRPC, StructUnion as _,
+        EnvCtx, IopDup as _, IopIface, IopModule as _, IopRPC, OwnedStruct, StructUnion as _,
     };
     use libcommon::mem_stack::TScope;
+    use libcommon::qvector::QVector;
     use libcommon::{iop_get, iop_new, iop_set, lstr};
-    use std::ptr;
+    use std::{iter, ptr, slice};
 
     use crate::bindings::{
         core__pkg, ic__hdr__u, ic__ic_priority__e, ic__ic_priority__edesc, ic__pkg,
@@ -1022,6 +1024,22 @@ mod iop_tests {
         assert_eq!(owned.payload, -1);
         // The owned copy is content-equal to the source.
         assert_eq!(owned.as_json(), src.as_json());
+    }
+
+    #[test]
+    fn owned_struct_vector_reads_as_pointers() {
+        // `OwnedStruct` has the layout of a pointer to its blob.
+        fn assert_c_repr<C, T: CRepr<C>>() {}
+        assert_c_repr::<*const ic__simple_hdr__t<'_>, OwnedStruct<ic__simple_hdr__t<'_>>>();
+
+        let vec: QVector<'_, OwnedStruct<ic__simple_hdr__t<'_>>> =
+            iter::repeat_with(|| ic__simple_hdr__t::new().dup())
+                .take(2)
+                .collect();
+        let raw: &[*const ic__simple_hdr__t<'_>] =
+            unsafe { slice::from_raw_parts(vec.as_ptr().cast(), vec.len()) };
+
+        assert_eq!(unsafe { (*raw[1]).payload }, -1);
     }
 
     #[test]
