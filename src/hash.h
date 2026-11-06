@@ -197,9 +197,6 @@ jenkins_hash_ascii_lower(const void *nonnull s, ssize_t len) __attr_leaf__;
 uint32_t murmur_hash3_x86_32(
     const void *nonnull key, size_t len, uint32_t seed
 ) __attr_leaf__;
-void murmur_hash3_x86_128(
-    const void *nonnull key, size_t len, uint32_t seed, murmur_128bits_buf
-) __attr_leaf__;
 void murmur_hash3_x64_128(
     const void *nonnull key, size_t len, uint32_t seed, murmur_128bits_buf
 ) __attr_leaf__;
