@@ -26,13 +26,28 @@
 //!
 //! # Allocator
 //!
-//! The allocator is chosen by the constructor and cannot change afterwards:
+//! The constructor chooses the allocator. Rust code cannot change it afterwards, and the C code
+//! that gets [`QVector::as_mut_c_ptr`] must keep it:
 //!
 //! - [`QVector::new`] allocates with libc.
 //! - [`QVector::t_new`] allocates on the `t_pool` of a [`TScope`]. The vector borrows the
 //!   [`TScope`], so it cannot outlive it.
 //! - [`QVector::from_stack_buffer`] starts on a caller-provided buffer, and falls back to libc if
 //!   it has to grow.
+//!
+//! A `QVector<'static, T>` is on no `t_pool`, so it can move to another thread: it is `Send` when
+//! its elements are. A vector on a `t_pool` cannot move to another thread:
+//!
+//! ```compile_fail
+//! use libcommon_core::mem_stack::TScope;
+//! use libcommon_core::qvector::QVector;
+//!
+//! fn send<T: Send>(_: T) {}
+//!
+//! TScope::scope(|t_scope| {
+//!     send(QVector::<u32>::t_new(t_scope));
+//! });
+//! ```
 //!
 //! # Element ownership
 //!
@@ -116,6 +131,13 @@ const _: () = {
     assert!(size_of::<QVector<'static, u8>>() == size_of::<qvector_t>());
     assert!(align_of::<QVector<'static, u8>>() == align_of::<qvector_t>());
 };
+
+// A `t_pool` vector borrows its `TScope`, which only lives during a closure, and a clone uses
+// libc. So a vector with the `'static` lifetime uses libc, the stateless pool of a `'static`
+// buffer, or a pool that works from any thread (see the safety rules of the functions that take
+// or mutably borrow a C vector). The C code that gets a pointer from `as_mut_c_ptr()` must keep
+// the pool.
+unsafe impl<T: Send> Send for QVector<'static, T> {}
 
 impl<'a, T> QVector<'a, T> {
     // {{{ Constructors
@@ -563,6 +585,10 @@ impl<'a, T> QVector<'a, T> {
     /// The element type is `Copy`, so the C code cannot make the vector own resources that it
     /// would then have to release. Use [`Self::as_mut_c_ptr_unchecked`] for an owning element
     /// type.
+    ///
+    /// The C code must keep the memory pool of the vector. A C function that initializes the
+    /// vector again, such as `t_qv_init()` on an out parameter, changes its pool: the vector can
+    /// then outlive that pool, or move to another thread with it.
     #[inline]
     pub const fn as_mut_c_ptr<Q>(&mut self) -> *mut Q
     where
@@ -578,7 +604,8 @@ impl<'a, T> QVector<'a, T> {
     ///
     /// The vector owns its elements: it drops them when it is dropped. The C code must leave it
     /// with `len` elements that it is allowed to drop. In particular, a C function that fills the
-    /// vector with borrowed values must not be called through this method.
+    /// vector with borrowed values must not be called through this method. The C code must also
+    /// keep the memory pool of the vector, see [`Self::as_mut_c_ptr`].
     #[inline]
     pub const unsafe fn as_mut_c_ptr_unchecked<Q>(&mut self) -> *mut Q
     where
@@ -608,7 +635,9 @@ impl<'a, T> QVector<'a, T> {
     ///
     /// # Safety
     ///
-    /// `qv` must be a valid C vector: its first `len` elements must be initialized.
+    /// `qv` must be a valid C vector: its first `len` elements must be initialized. Its memory pool
+    /// must outlive `'a`, as [`mem::take()`](std::mem::take) can move the vector out of the
+    /// reference. If `'a` is `'static`, the pool must also work from any thread, as libc does.
     #[inline]
     pub const unsafe fn borrow_c_mut<Q>(qv: &mut Q) -> &mut Self
     where
@@ -661,7 +690,9 @@ impl<'a, T> QVector<'a, T> {
     /// # Safety
     ///
     /// `qv` must point to a valid C vector, whose first `len` elements are initialized, and which
-    /// outlives the returned reference. Nothing else may use the vector meanwhile.
+    /// outlives the returned reference. Nothing else may use the vector meanwhile. Its memory pool
+    /// must outlive `'a`, as [`mem::take()`](std::mem::take) can move the vector out of the
+    /// reference. If `'a` is `'static`, the pool must also work from any thread, as libc does.
     #[inline]
     pub unsafe fn from_c_ptr_mut<'x, Q>(qv: *mut Q) -> &'x mut Self
     where
@@ -723,7 +754,8 @@ impl<'a, T> QVector<'a, T> {
     /// # Safety
     ///
     /// `qv` must point to a valid C vector that the caller owns, whose first `len` elements are
-    /// initialized. Its memory pool must outlive `'a`.
+    /// initialized. Its memory pool must outlive `'a`. If `'a` is `'static`, the pool must also
+    /// work from any thread, as libc does: the vector is then `Send`.
     pub unsafe fn take_from_c_ptr<Q>(qv: *mut Q) -> Self
     where
         Q: QVectorType<Element = T>,
@@ -792,7 +824,8 @@ impl<'a, T> QVector<'a, T> {
     /// # Safety
     ///
     /// The caller must own `qv`, and the C code must not use it any more. Its first `len` elements
-    /// must be initialized, and its memory pool must outlive `'a`.
+    /// must be initialized, and its memory pool must outlive `'a`. If `'a` is `'static`, the pool
+    /// must also work from any thread, as libc does: the vector is then `Send`.
     #[inline]
     pub unsafe fn from_c<Q>(qv: Q) -> Self
     where
@@ -1292,6 +1325,7 @@ mod tests {
     use std::mem;
     use std::os::raw::c_char;
     use std::ptr;
+    use std::thread;
 
     use super::*;
     use crate::bindings::{ctype_isspace, lstr_t, ps_split, qv_lstr_t, qv_str_t, qv_u32_t};
@@ -1829,6 +1863,21 @@ mod tests {
 
             assert_eq!(counter.get(), 3);
         });
+    }
+
+    #[test]
+    fn test_libc_vector_moves_to_another_thread() {
+        let vec: QVector<'static, OwnedUtf8Lstr> = ["hello", "world"]
+            .iter()
+            .map(|s| from_str(s).dup())
+            .collect();
+
+        // The thread reads the vector and drops it.
+        let lens = thread::spawn(move || vec.iter().map(OwnedUtf8Lstr::len).collect::<Vec<_>>())
+            .join()
+            .expect("the thread does not panic");
+
+        assert_eq!(lens, [5, 5]);
     }
 
     #[test]
