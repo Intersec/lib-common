@@ -79,6 +79,9 @@
 //! - [`QVector::take_from_c_ptr`] and [`QVector::move_into_c_ptr`] transfer the ownership of the
 //!   buffer through a pointer.
 //! - [`QVector::from_c`] and [`QVector::into_c`] do the same by value, for a `qv_t` held by value.
+//!
+//! A Rust `Vec` reaches C without a copy too: [`QVector::from_vec`] takes its buffer, and
+//! [`QVector::into_vec`] gives a buffer of the libc pool back to a `Vec`.
 
 use std::fmt;
 use std::iter::FusedIterator;
@@ -91,8 +94,8 @@ use std::ptr::NonNull;
 use std::slice;
 
 use crate::bindings::{
-    __qvector_grow, mem_pool_static, mem_pool_t, qvector_growlen, qvector_optimize, qvector_reset,
-    qvector_splice, qvector_t, qvector_wipe, t_pool,
+    __qvector_grow, mem_pool_libc, mem_pool_static, mem_pool_t, qvector_growlen, qvector_optimize,
+    qvector_reset, qvector_splice, qvector_t, qvector_wipe, t_pool,
 };
 use crate::helpers::{CRepr, slice_from_nullable_raw_parts, slice_from_nullable_raw_parts_mut};
 use crate::mem_stack::{TCollect as _, TFromIterator, TScope};
@@ -865,6 +868,51 @@ impl<'a, T> QVector<'a, T> {
     }
 
     // }}}
+    // {{{ Rust Vec interoperability
+
+    /// Create a vector on the buffer of `vec`, without a copy.
+    ///
+    /// The global allocator of Rust is the `malloc()` of the libc pool (see the crate root), so
+    /// the vector can grow and release the buffer. A `vec` without a buffer, because it has no
+    /// capacity or because its elements have no size, is collected into a new vector.
+    ///
+    /// # Panics
+    ///
+    /// The capacity of `vec` does not fit in a C `int`.
+    pub fn from_vec(vec: Vec<T>) -> Self {
+        if size_of::<T>() == 0 || vec.capacity() == 0 {
+            return vec.into_iter().collect();
+        }
+
+        let size = Self::to_c_int(vec.capacity());
+        let mut vec = ManuallyDrop::new(vec);
+        let mut res = Self::new();
+
+        res.qv.tab = vec.as_mut_ptr().cast::<u8>();
+        res.qv.len = Self::to_c_int(vec.len());
+        res.qv.size = size;
+        res
+    }
+
+    /// Move the elements into a [`Vec`].
+    ///
+    /// A vector on the libc pool gives its buffer, without a copy: the global allocator of Rust
+    /// is the same `malloc()` (see the crate root), and the libc pool allocates exactly `size`
+    /// elements, as a `Vec` does. A vector on another pool, such as the `t_pool`, moves its
+    /// elements into a new buffer, and releases its own.
+    pub fn into_vec(self) -> Vec<T> {
+        let on_libc = self.qv.mp.is_null() || ptr::eq(self.qv.mp, &raw mut mem_pool_libc);
+
+        if !on_libc || size_of::<T>() == 0 || self.capacity() == 0 {
+            return self.into_iter().collect();
+        }
+
+        let mut this = ManuallyDrop::new(self);
+
+        unsafe { Vec::from_raw_parts(this.as_mut_ptr(), this.len(), this.capacity()) }
+    }
+
+    // }}}
     // {{{ Helpers
 
     /// Convert a length to a C `int`.
@@ -1044,6 +1092,20 @@ impl<T> FromIterator<T> for QVector<'_, T> {
 
         vec.extend(iter);
         vec
+    }
+}
+
+/// Take the buffer of the `Vec`, without a copy: see [`QVector::from_vec()`].
+impl<T> From<Vec<T>> for QVector<'_, T> {
+    fn from(vec: Vec<T>) -> Self {
+        Self::from_vec(vec)
+    }
+}
+
+/// Move the elements into a `Vec`: see [`QVector::into_vec()`].
+impl<T> From<QVector<'_, T>> for Vec<T> {
+    fn from(vec: QVector<'_, T>) -> Self {
+        vec.into_vec()
     }
 }
 
@@ -2352,6 +2414,73 @@ mod tests {
         // Dropping the borrow must not release the buffer.
         assert_eq!(vec.as_slice(), &[1, 2, 3, 4]);
         assert!(ptr::eq(vec.as_ptr(), tab));
+    }
+
+    /// A Rust `Vec` gives its buffer to C without a copy.
+    #[test]
+    fn test_vec_to_c_without_copy() {
+        let vec = vec![1u32, 2, 3];
+        let tab = vec.as_ptr();
+        let mut qvec = QVector::from_vec(vec);
+
+        // C reads the buffer of the `Vec`.
+        assert!(ptr::eq(qvec.as_ptr(), tab));
+        assert_eq!(unsafe { sum_like_c(qvec.as_c_ptr()) }, 6);
+
+        // C grows it with `realloc()`, and the drop of the vector releases it with `free()`.
+        unsafe {
+            fill_like_c(qvec.as_mut_c_ptr(), 100);
+        }
+        assert_eq!(qvec.len(), 103);
+        assert_eq!(&qvec[..4], &[1, 2, 3, 0]);
+    }
+
+    #[test]
+    fn test_empty_vec_to_c() {
+        let qvec = QVector::<u32>::from(Vec::new());
+
+        assert!(qvec.is_empty());
+        assert_eq!(unsafe { sum_like_c(qvec.as_c_ptr()) }, 0);
+    }
+
+    /// A C vector on the libc pool gives its buffer to a Rust `Vec` without a copy.
+    #[test]
+    fn test_c_to_vec_without_copy() {
+        let mut c_vec: qv_u32_t = QVector::<u32>::new().into_c();
+
+        unsafe {
+            fill_like_c(&raw mut c_vec, 5);
+        }
+
+        let qvec = unsafe { QVector::take_from_c_ptr(&raw mut c_vec) };
+        let tab = qvec.as_ptr();
+        let mut vec = Vec::from(qvec);
+
+        assert!(ptr::eq(vec.as_ptr(), tab));
+        assert_eq!(vec, [0, 1, 2, 3, 4]);
+
+        // `Vec` grows the buffer with `realloc()` and frees it with `free()`.
+        vec.extend(5..100);
+        assert_eq!(vec.iter().sum::<u32>(), (0..100).sum::<u32>());
+    }
+
+    /// A vector on the `t_pool` cannot give its buffer: its elements move to a new one.
+    #[test]
+    fn test_t_pool_to_vec_moves_the_elements() {
+        let counter = Cell::new(0);
+
+        TScope::scope(|t_scope| {
+            let mut qvec = QVector::t_new(t_scope);
+
+            push_counters(&mut qvec, &counter, 3);
+
+            let vec = qvec.into_vec();
+
+            assert_eq!(vec.len(), 3);
+            assert_eq!(counter.get(), 0);
+            drop(vec);
+            assert_eq!(counter.get(), 3);
+        });
     }
 
     #[test]

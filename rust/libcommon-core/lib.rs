@@ -31,6 +31,15 @@
 //! The `test-support` feature is for the tests of a package. It enables the `c_event_loop_test`
 //! attribute and the `test_sync` module.
 
+use std::alloc::System;
+
+// The libc pool of the C containers and the global allocator of Rust must be the same `malloc()`,
+// so that `QVector::from_vec()` and `QVector::into_vec()` can move a buffer without a copy. A
+// second `#[global_allocator]` in the program is then rejected at build time, instead of breaking
+// them.
+#[global_allocator]
+static GLOBAL_ALLOCATOR: System = System;
+
 #[waf_cargo_build::bindings_mod]
 pub mod bindings {
     waf_cargo_build::include_bindings!();
