@@ -509,6 +509,25 @@ Z_GROUP_EXPORT(file) {
         lstr_wipe(&out_map);
     } Z_TEST_END;
 
+    Z_TEST(get_mtime) {
+        t_scope;
+        const char *path = t_fmt("%*pM/mtime", LSTR_FMT_ARG(z_tmpdir_g));
+        struct timeval times[2] = {
+            {.tv_sec = 1234567890},
+            {.tv_sec = 1234567890},
+        };
+        time_t mtime;
+
+        Z_ASSERT_N(xwrite_file(path, "a", 1), "%m");
+        Z_ASSERT_N(utimes(path, times), "%m");
+        Z_ASSERT_N(get_mtime(path, &mtime), "%m");
+        Z_ASSERT_EQ(mtime, 1234567890);
+
+        Z_ASSERT_N(unlink(path), "%m");
+        Z_ASSERT_EQ(get_mtime(path, &mtime), -1);
+        Z_ASSERT_EQ(errno, ENOENT);
+    } Z_TEST_END;
+
     Z_TEST(xappend_to_file) {
         t_scope;
         const char *appending_file;

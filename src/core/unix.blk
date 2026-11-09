@@ -117,9 +117,8 @@ int mkdir_p(const char *dir, mode_t mode)
 int get_mtime(const char *filename, time_t *t)
 {
     struct stat st;
-    if (!t || stat(filename, &st)) {
-        return 1;
-    }
+
+    RETHROW(stat(filename, &st));
     *t = st.st_mtime;
     return 0;
 }
