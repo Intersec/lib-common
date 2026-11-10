@@ -1162,6 +1162,47 @@ def compute_clang_extra_cflags(
     return [flag for flag in cflags if keep_flag(flag)]
 
 
+def add_blk_compiled_task(
+    self: TaskGen, lang: str, node: Node, gen_node: Node
+) -> None:
+    """
+    Compile gen_node, the file that the rewriter made from the .blk or
+    .blkk node.
+
+    The rewriter writes this file in the build dir, so that each profile
+    has its own: its content depends on the profile (e.g. -DNDEBUG hides
+    code from the rewriter).
+
+    The file keeps the #include directives of the .blk. The compiler
+    looks for a quoted include in the dir of the compiled file, so it
+    would not find the headers next to the .blk: add this dir with
+    -iquote. The waf scanner already finds them, because it also looks
+    in the source dir that matches a build dir.
+    """
+    task = self.create_compiled_task(lang, gen_node)
+    self.blk_compiled_tasks.append((task, node.parent))
+
+
+@task_gen_feature('c', 'cxx')
+@task_gen_before_method('process_source')
+def init_blk_ctx(self: TaskGen) -> None:
+    blk_compiled_tasks: List[Tuple[Task, Node]] = []
+    self.blk_compiled_tasks = blk_compiled_tasks
+
+
+@task_gen_feature('c', 'cxx')
+@task_gen_after_method('propagate_uselib_vars')
+def update_blk_compiled_envs(self: TaskGen) -> None:
+    # Do it after propagate_uselib_vars: the first change of a variable in
+    # the env of a task copies the value from the env of the task generator.
+    # Give a path relative to the cwd of the compiler, as waf does for
+    # INCPATHS: GCC builds the __FILE__ of a header from the dir where it
+    # finds the header.
+    cwd = self.get_cwd()
+    for task, src_dir in self.blk_compiled_tasks:
+        task.env.append_value('CPPFLAGS', ['-iquote', src_dir.path_from(cwd)])
+
+
 class Blk2c(Task):
     run_str = [
         'rm -f ${TGT}',
@@ -1220,7 +1261,7 @@ def process_blk(self: TaskGen, node: Node) -> None:
     else:
         # clang is not our C compiler -> it has to be rewritten first
         ensure_clang_rewrite_blocks(self.bld)
-        blk_c_node = node.change_ext_src('.blk.c')
+        blk_c_node = node.change_ext('.blk.c')
 
         if blk_c_node not in self.env.GEN_FILES:
             self.env.GEN_FILES.add(blk_c_node)
@@ -1230,7 +1271,7 @@ def process_blk(self: TaskGen, node: Node) -> None:
             self.blk2c_tasks.append(blk_task)
 
         # Create C compilation task for the generated C source.
-        self.create_compiled_task('c', blk_c_node)
+        add_blk_compiled_task(self, 'c', node, blk_c_node)
 
 
 # }}}
@@ -1287,7 +1328,7 @@ def process_blkk(self: TaskGen, node: Node) -> None:
     else:
         # clang++ is not our C++ compiler -> it has to be rewritten first
         ensure_clang_rewrite_blocks(self.bld)
-        blkk_cc_node = node.change_ext_src('.blkk.cc')
+        blkk_cc_node = node.change_ext('.blkk.cc')
 
         if blkk_cc_node not in self.env.GEN_FILES:
             self.env.GEN_FILES.add(blkk_cc_node)
@@ -1298,7 +1339,7 @@ def process_blkk(self: TaskGen, node: Node) -> None:
             self.blkk2cc_tasks.append(blkk_task)
 
         # Create CC compilation task for the generated c++ source.
-        self.create_compiled_task('cxx', blkk_cc_node)
+        add_blk_compiled_task(self, 'cxx', node, blkk_cc_node)
 
 
 # }}}
