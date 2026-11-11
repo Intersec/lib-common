@@ -1595,6 +1595,8 @@ static int read_dox(
     append:
         qv_append(chunks, *chunk);
     }
+    /* The chunks now belong to the caller. */
+    qv_clear(&dox->chunks);
     (DROP)(pp, 1, tk_offset);
     *res = true;
     return 0;

@@ -210,10 +210,7 @@ typedef struct dox_tok_t {
 } dox_tok_t;
 static inline void dox_tok_wipe(dox_tok_t *p)
 {
-    /* XXX: don't deep_wipe chunks when wiping dox_tok
-     *      elements of chunks will be used after deletion of the token
-     */
-    qv_wipe(&p->chunks);
+    qv_deep_wipe(&p->chunks, dox_chunk_wipe);
 }
 GENERIC_NEW_INIT(dox_tok_t, dox_tok);
 GENERIC_DELETE(dox_tok_t, dox_tok);

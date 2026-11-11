@@ -1733,6 +1733,17 @@ Z_GROUP_EXPORT(iopc_dso) {
         qm_wipe(iopc_env, &deps);
     } Z_TEST_END;
 
+    Z_TEST(build_error_dox, "doxygen comment in the wrong place") {
+        QM(iopc_env, deps);
+
+        /* The parser drops the comment: its content must be freed. */
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst /** foo\n * bar\n * \\param[in] a */;",
+            "`;` expected, but got doxygen comment instead"
+        ));
+        qm_wipe(iopc_env, &deps);
+    } Z_TEST_END;
+
     MODULE_RELEASE(iopc_dso);
 } Z_GROUP_END;
 
