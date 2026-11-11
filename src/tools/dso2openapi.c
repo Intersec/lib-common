@@ -31,11 +31,9 @@ static struct {
     const char *module;
 } opts_g;
 
-static iop_dso_t *handle_args(int argc, char **argv, iop_env_t *iop_env)
+static int handle_args(int argc, char **argv)
 {
     const char *arg0 = NEXTARG(argc, argv);
-    iop_dso_t *dso;
-    SB_1k(err);
     popt_t options[] = {
         OPT_FLAG('h', "help", &opts_g.help, "show help"),
         OPT_STR('d', "dso", &opts_g.dso_path, "path to IOP dso file"),
@@ -66,20 +64,14 @@ static iop_dso_t *handle_args(int argc, char **argv, iop_env_t *iop_env)
 
     if (!opts_g.dso_path) {
         e_error("A dso file must be provided");
-        return NULL;
+        return -1;
     }
     if (!opts_g.module) {
         e_error("The name of the IOP module to use must be provided");
-        return NULL;
+        return -1;
     }
 
-    dso = iop_dso_open(iop_env, opts_g.dso_path, &err);
-    if (!dso) {
-        e_error("cannot open dso `%s`: %pL", opts_g.dso_path, &err);
-        return NULL;
-    }
-
-    return dso;
+    return 0;
 }
 
 static const iop_mod_t *nullable get_iop_module(const iop_dso_t *nonnull dso)
@@ -185,11 +177,18 @@ int main(int argc, char **argv)
     iop_dso_t *dso = NULL;
     const iop_mod_t *module;
     int ret = 0;
+    SB_1k(err);
+
+    /* makeusage() exits: check the arguments before any allocation, else
+     * the leak check of the sanitizers fails the usage. */
+    if (handle_args(argc, argv) < 0) {
+        return -1;
+    }
 
     iop_env = iop_env_new();
-
-    dso = handle_args(argc, argv, iop_env);
+    dso = iop_dso_open(iop_env, opts_g.dso_path, &err);
     if (!dso) {
+        e_error("cannot open dso `%s`: %pL", opts_g.dso_path, &err);
         ret = -1;
         goto end;
     }
