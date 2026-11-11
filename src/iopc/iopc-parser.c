@@ -1939,30 +1939,43 @@ static int check_dox_and_attrs(
     qv_deep_clear(chunks, dox_chunk_wipe);
 
     for (;;) {
-        if (CHECK_N(pp, 0, ITOK_ATTR)) {
-            iopc_attr_t *attr = RETHROW_PN(parse_attr(pp));
+        if (CHECK(pp, 0, ITOK_ATTR, goto error)) {
+            iopc_attr_t *attr = parse_attr(pp);
 
+            if (!attr) {
+                goto error;
+            }
             if (attr_type >= 0) {
                 if (check_attr_type_decl(attr, attr_type) < 0) {
                     iopc_attr_delete(&attr);
-                    return -1;
+                    goto error;
                 }
             }
             if (iopc_add_attr(attrs, &attr) < 0) {
                 iopc_attr_delete(&attr);
-                return -1;
+                goto error;
             }
         } else {
             bool read_dox_res;
 
-            RETHROW(read_dox(pp, 0, chunks, false, 0, &read_dox_res));
+            if (read_dox(pp, 0, chunks, false, 0, &read_dox_res) < 0) {
+                goto error;
+            }
             if (!read_dox_res) {
                 break;
             }
         }
     }
 
-    return read_dox_front(pp, chunks);
+    if (read_dox_front(pp, chunks) < 0) {
+        goto error;
+    }
+    return 0;
+
+error:
+    /* The caller owns the attributes only on success. */
+    qv_deep_clear(attrs, iopc_attr_delete);
+    return -1;
 }
 #define check_dox_and_attrs(_pp, _chunks, _attrs)                            \
     ((check_dox_and_attrs)((_pp), (_chunks), (_attrs), -1))

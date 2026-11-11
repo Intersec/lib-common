@@ -1766,6 +1766,30 @@ Z_GROUP_EXPORT(iopc_dso) {
         qm_wipe(iopc_env, &deps);
     } Z_TEST_END;
 
+    Z_TEST(build_error_attrs, "invalid attribute after a valid one") {
+        QM(iopc_env, deps);
+
+        /* The parser must free the valid attribute. */
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps,
+            "package tst;\nstruct A { @length(1) @length(2) string a; };",
+            "attribute length must be unique"
+        ));
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst;\nstruct A { @length(1) @foo string a; };",
+            "incorrect attribute name"
+        ));
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst;\ninterface I { @alias(g) @foo f; };",
+            "incorrect attribute name"
+        ));
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst;\nstruct A { @length(1) $ string a; };",
+            "unexpected char `$`"
+        ));
+        qm_wipe(iopc_env, &deps);
+    } Z_TEST_END;
+
     MODULE_RELEASE(iopc_dso);
 } Z_GROUP_END;
 
