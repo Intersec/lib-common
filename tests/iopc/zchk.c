@@ -1744,6 +1744,28 @@ Z_GROUP_EXPORT(iopc_dso) {
         qm_wipe(iopc_env, &deps);
     } Z_TEST_END;
 
+    Z_TEST(build_error_dox_eof, "unterminated doxygen comment") {
+        QM(iopc_env, deps);
+
+        /* The lexer must free the comment that it reads. */
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst;\n/** foo", "unterminated doxygen comment"
+        ));
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst;\n/// foo", "unterminated doxygen comment"
+        ));
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst;\n/** \\param[in\n */\n",
+            "tst.iop:2:14:unterminated doxygen "
+            "param"
+        ));
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst;\n/** \\param[in",
+            "unterminated doxygen param at EOF"
+        ));
+        qm_wipe(iopc_env, &deps);
+    } Z_TEST_END;
+
     MODULE_RELEASE(iopc_dso);
 } Z_GROUP_END;
 

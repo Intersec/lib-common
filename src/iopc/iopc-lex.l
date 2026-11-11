@@ -473,7 +473,10 @@ SCHARS  [.=:,;()\[\]{}?*\-_~\^/+%&|]
 }
 
 <DOX_COMMENT,DOX_LINE_COMMENT>{
-    <<EOF>>             { ERROR("unterminated doxygen comment"); }
+    <<EOF>>             {
+                          iopc_token_delete(&yyextra->tk);
+                          ERROR("unterminated doxygen comment");
+                        }
     ("\\"|"@")[a-zA-Z]+{HS}*"["?  {
                           if (yytext[yyleng - 1] == '[') {
                               yytext[--yyleng] = '\0';
@@ -499,8 +502,14 @@ SCHARS  [.=:,;()\[\]{}?*\-_~\^/+%&|]
                           BEGIN(yyextra->dox_inline_comment ? DOX_LINE_COMMENT
                                                             : DOX_COMMENT);
                         }
-    {EOL}               { ERROR("unterminated doxygen param"); }
-    <<EOF>>             { ERROR("unterminated doxygen param at EOF"); }
+    {EOL}               {
+                          iopc_token_delete(&yyextra->tk);
+                          ERROR("unterminated doxygen param");
+                        }
+    <<EOF>>             {
+                          iopc_token_delete(&yyextra->tk);
+                          ERROR("unterminated doxygen param at EOF");
+                        }
     .|^","|","{HS}*","  {
                           qv_t(dox_chunk) *chunks = &yyextra->tk->dox->chunks;
                           dox_chunk_t *chunk = tab_last(chunks);
