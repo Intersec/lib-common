@@ -265,8 +265,6 @@ static const uint32_t RHs[16] =
          SB1[ (T >> 24) & 0x3F ];               \
 }
 
-#define DESSWAP(a,b) { uint32_t t = a; a = b; b = t; t = 0; }
-
 static void des_setkey(uint32_t SK[32], const byte key[8])
 {
     int i;
@@ -336,76 +334,6 @@ static void des_setkey(uint32_t SK[32], const byte key[8])
     }
 }
 
-/*
- * DES key schedule (56-bit, encryption)
- */
-void des_setkey_enc(des_ctx *ctx, const byte key[8])
-{
-    des_setkey(ctx->sk, key);
-}
-
-/*
- * DES key schedule (56-bit, decryption)
- */
-void des_setkey_dec(des_ctx *ctx, const byte key[8])
-{
-    int i;
-
-    des_setkey(ctx->sk, key);
-
-    for (i = 0; i < 16; i += 2)
-    {
-        DESSWAP(ctx->sk[i    ], ctx->sk[30 - i]);
-        DESSWAP(ctx->sk[i + 1], ctx->sk[31 - i]);
-    }
-}
-
-static void
-des3_set2key(uint32_t esk[96], uint32_t dsk[96], const byte key[16])
-{
-    int i;
-
-    des_setkey(esk, key);
-    des_setkey(dsk + 32, key + 8);
-
-    for (i = 0; i < 32; i += 2)
-    {
-        dsk[i     ] = esk[30 - i];
-        dsk[i +  1] = esk[31 - i];
-
-        esk[i + 32] = dsk[62 - i];
-        esk[i + 33] = dsk[63 - i];
-
-        esk[i + 64] = esk[i    ];
-        esk[i + 65] = esk[i + 1];
-
-        dsk[i + 64] = dsk[i    ];
-        dsk[i + 65] = dsk[i + 1];
-    }
-}
-
-/*
- * Triple-DES key schedule (112-bit, encryption)
- */
-void des3_set2key_enc(des3_ctx *ctx, const byte key[16])
-{
-    uint32_t sk[96];
-
-    des3_set2key(ctx->sk, sk, key);
-    memset(sk,  0, sizeof(sk));
-}
-
-/*
- * Triple-DES key schedule (112-bit, decryption)
- */
-void des3_set2key_dec(des3_ctx *ctx, const byte key[16])
-{
-    uint32_t sk[96];
-
-    des3_set2key(sk, ctx->sk, key);
-    memset(sk,  0, sizeof(sk));
-}
-
 static void
 des3_set3key(uint32_t esk[96], uint32_t dsk[96], const byte key[24])
 {
@@ -451,76 +379,6 @@ void des3_set3key_dec(des3_ctx *ctx, const byte key[24])
 }
 
 /*
- * DES-ECB block encryption/decryption
- */
-void des_crypt_ecb(des_ctx *ctx, const byte input[8], byte output[8])
-{
-    int i;
-    uint32_t X, Y, T, *SK;
-
-    SK = ctx->sk;
-
-    GET_U32_BE(X, input, 0);
-    GET_U32_BE(Y, input, 4);
-
-    DES_IP(X, Y);
-
-    for (i = 0; i < 8; i++)
-    {
-        DES_ROUND(Y, X);
-        DES_ROUND(X, Y);
-    }
-
-    DES_FP(Y, X);
-
-    PUT_U32_BE(Y, output, 0);
-    PUT_U32_BE(X, output, 4);
-}
-
-/*
- * DES-CBC buffer encryption/decryption
- */
-void des_crypt_cbc(des_ctx *ctx, int mode, int length, byte iv[8],
-                   const byte *input, byte *output)
-{
-    int i;
-    byte temp[8];
-
-    if (mode == DES_ENCRYPT)
-    {
-        while (length > 0)
-        {
-            for (i = 0; i < 8; i++)
-                output[i] = (byte)(input[i] ^ iv[i]);
-
-            des_crypt_ecb(ctx, output, output);
-            memcpy(iv, output, 8);
-
-            input  += 8;
-            output += 8;
-            length -= 8;
-        }
-    }
-    else /* DES_DECRYPT */
-    {
-        while (length > 0)
-        {
-            memcpy(temp, input, 8);
-            des_crypt_ecb(ctx, input, output);
-
-            for (i = 0; i < 8; i++)
-                output[i] = (byte)(output[i] ^ iv[i]);
-
-            memcpy(iv, temp, 8);
-
-            input  += 8;
-            output += 8;
-            length -= 8;
-        }
-    }
-}
-
-/*
  * 3DES-ECB block encryption/decryption
  */
 void des3_crypt_ecb(des3_ctx *ctx, const byte input[8], byte output[8])
@@ -557,49 +415,4 @@ void des3_crypt_ecb(des3_ctx *ctx, const byte input[8], byte output[8])
 
     PUT_U32_BE(Y, output, 0);
     PUT_U32_BE(X, output, 4);
-}
-
-/*
- * 3DES-CBC buffer encryption/decryption
- */
-void des3_crypt_cbc(des3_ctx *ctx, int mode, int length, byte iv[8],
-                    const byte *input, byte *output)
-{
-    int i;
-    byte temp[8];
-
-    assert (length % 8 == 0);
-
-    if (mode == DES_ENCRYPT)
-    {
-        while (length > 0)
-        {
-            for (i = 0; i < 8; i++)
-                output[i] = (byte)(input[i] ^ iv[i]);
-
-            des3_crypt_ecb(ctx, output, output);
-            memcpy(iv, output, 8);
-
-            input  += 8;
-            output += 8;
-            length -= 8;
-        }
-    }
-    else /* DES_DECRYPT */
-    {
-        while (length > 0)
-        {
-            memcpy(temp, input, 8);
-            des3_crypt_ecb(ctx, input, output);
-
-            for (i = 0; i < 8; i++)
-                output[i] = (byte)(output[i] ^ iv[i]);
-
-            memcpy(iv, temp, 8);
-
-            input  += 8;
-            output += 8;
-            length -= 8;
-        }
-    }
 }

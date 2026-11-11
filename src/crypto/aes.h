@@ -51,36 +51,6 @@ void aes_setkey_dec(aes_ctx * nonnull ctx, const byte * nonnull key,
 void aes_crypt_ecb(aes_ctx * nonnull ctx, int mode, const byte input[16],
                    byte output[16]) __attr_leaf__;
 
-/**
- * \brief          AES-CBC buffer encryption/decryption
- *
- * \param ctx      AES context
- * \param mode     AES_ENCRYPT or AES_DECRYPT
- * \param length   length of the input data
- * \param iv       initialization vector (updated after use)
- * \param input    buffer holding the input data
- * \param output   buffer holding the output data
- */
-void aes_crypt_cbc(aes_ctx * nonnull ctx, int mode, int length,
-                   byte iv[16], const byte * nonnull input,
-                   byte * nonnull output) __attr_leaf__;
-
-/**
- * \brief          AES-CFB buffer encryption/decryption
- *
- * \param ctx      AES context
- * \param mode     AES_ENCRYPT or AES_DECRYPT
- * \param length   length of the input data
- * \param iv_off   offset in IV (updated after use)
- * \param iv       initialization vector (updated after use)
- * \param input    buffer holding the input data
- * \param output   buffer holding the output data
- */
-void aes_crypt_cfb(aes_ctx * nonnull ctx, int mode, int length,
-                   int * nonnull iv_off, byte iv[16],
-                   const byte * nonnull input, byte * nonnull output)
-    __attr_leaf__;
-
 #ifdef __cplusplus
 }
 #endif

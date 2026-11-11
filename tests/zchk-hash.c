@@ -1039,45 +1039,6 @@ static const byte aes_test_ecb_enc[3][16] = {
      0x21, 0x63, 0x6D, 0xA4}
 };
 
-static const byte aes_test_cbc_dec[3][16] = {
-    {0xFA, 0xCA, 0x37, 0xE0, 0xB0, 0xC8, 0x53, 0x73, 0xDF, 0x70, 0x6E, 0x73,
-     0xF7, 0xC9, 0xAF, 0x86},
-    {0x5D, 0xF6, 0x78, 0xDD, 0x17, 0xBA, 0x4E, 0x75, 0xB6, 0x17, 0x68, 0xC6,
-     0xAD, 0xEF, 0x7C, 0x7B},
-    {0x48, 0x04, 0xE1, 0x81, 0x8F, 0xE6, 0x29, 0x75, 0x19, 0xA3, 0xE8, 0x8C,
-     0x57, 0x31, 0x04, 0x13}
-};
-
-static const byte aes_test_cbc_enc[3][16] = {
-    {0x8A, 0x05, 0xFC, 0x5E, 0x09, 0x5A, 0xF4, 0x84, 0x8A, 0x08, 0xD3, 0x28,
-     0xD3, 0x68, 0x8E, 0x3D},
-    {0x7B, 0xD9, 0x66, 0xD5, 0x3A, 0xD8, 0xC1, 0xBB, 0x85, 0xD2, 0xAD, 0xFA,
-     0xE8, 0x7B, 0xB1, 0x04},
-    {0xFE, 0x3C, 0x53, 0x65, 0x3E, 0x2F, 0x45, 0xB5, 0x6F, 0xCD, 0x88, 0xB2,
-     0xCC, 0x89, 0x8F, 0xF0}
-};
-
-/*
- * AES-CFB test vectors (generated on 2008-02-12)
- */
-static const byte aes_test_cfb_dec[3][16] = {
-    {0xBA, 0x75, 0x0C, 0xC9, 0x77, 0xF8, 0xD4, 0xE1, 0x3E, 0x0F, 0xB5, 0x46,
-     0x2E, 0xA6, 0x33, 0xF6},
-    {0xDB, 0x40, 0x4A, 0x98, 0x7B, 0xAA, 0xA3, 0xF3, 0x92, 0x35, 0xAD, 0x58,
-     0x09, 0x9B, 0xFF, 0x6E},
-    {0xA8, 0x17, 0x41, 0x0E, 0x76, 0x71, 0x60, 0xE5, 0xFD, 0x37, 0xC5, 0x43,
-     0xCC, 0xC8, 0xD6, 0xDA}
-};
-
-static const byte aes_test_cfb_enc[3][16] = {
-    {0x45, 0x62, 0xC5, 0xA1, 0xF9, 0x10, 0x8F, 0xE0, 0x87, 0x24, 0x25, 0x68,
-     0xB5, 0x12, 0xF3, 0x8B},
-    {0xB8, 0xD4, 0xD5, 0x09, 0xF5, 0xEE, 0x08, 0x38, 0x48, 0x9B, 0x9D, 0xAD,
-     0x11, 0xB4, 0x2E, 0xD2},
-    {0xE9, 0x10, 0x80, 0xDA, 0xEE, 0x2D, 0x81, 0xD9, 0x41, 0x78, 0x91, 0xD5,
-     0x98, 0x78, 0xE1, 0xFA}
-};
-
 Z_GROUP_EXPORT(aes) {
     Z_TEST(ECB) {
         byte key[32];
@@ -1110,92 +1071,13 @@ Z_GROUP_EXPORT(aes) {
             }
         }
     } Z_TEST_END;
-
-    Z_TEST(CBC) {
-        byte key[32];
-        byte buf[16];
-        byte prv[16];
-        byte iv[16];
-        aes_ctx ctx;
-
-        memset(key, 0, 32);
-
-        for (int i = 0; i < 6; i++) {
-            int u = i >> 1;
-            int v = i & 1;
-
-            memset(iv, 0, 16);
-            memset(prv, 0, 16);
-            memset(buf, 0, 16);
-
-            if (v == AES_DECRYPT) {
-                aes_setkey_dec(&ctx, key, 128 + u * 64);
-
-                for (int j = 0; j < 10000; j++) {
-                    aes_crypt_cbc(&ctx, v, 16, iv, buf, buf);
-                }
-
-                Z_ASSERT_EQUAL(buf, 16, aes_test_cbc_dec[u], 16);
-            } else {
-                aes_setkey_enc(&ctx, key, 128 + u * 64);
-
-                for (int j = 0; j < 10000; j++) {
-                    byte tmp[16];
-
-                    aes_crypt_cbc(&ctx, v, 16, iv, buf, buf);
-
-                    memcpy(tmp, prv, 16);
-                    memcpy(prv, buf, 16);
-                    memcpy(buf, tmp, 16);
-                }
-
-                Z_ASSERT_EQUAL(prv, 16, aes_test_cbc_enc[u], 16);
-            }
-        }
-    } Z_TEST_END;
-
-    Z_TEST(CFB) {
-        byte key[32];
-        byte buf[16];
-        byte iv[16];
-        aes_ctx ctx;
-
-        memset(key, 0, 32);
-
-        for (int i = 0; i < 6; i++) {
-            int u = i >> 1;
-            int v = i & 1;
-            int offset = 0;
-
-            memset(iv, 0, 16);
-            memset(buf, 0, 16);
-
-            if (v == AES_DECRYPT) {
-                aes_setkey_dec(&ctx, key, 128 + u * 64);
-
-                for (int j = 0; j < 10000; j++) {
-                    aes_crypt_cfb(&ctx, v, 16, &offset, iv, buf, buf);
-                }
-
-                Z_ASSERT_EQUAL(buf, 16, aes_test_cfb_dec[u], 16);
-            } else {
-                aes_setkey_enc(&ctx, key, 128 + u * 64);
-
-                for (int j = 0; j < 10000; j++) {
-                    aes_crypt_cfb(&ctx, v, 16, &offset, iv, buf, buf);
-                }
-
-                Z_ASSERT_EQUAL(buf, 16, aes_test_cfb_enc[u], 16);
-            }
-        }
-    } Z_TEST_END;
 } Z_GROUP_END;
 
 /* }}} */
 /* {{{ des */
 
 /*
- * DES and 3DES test vectors from:
+ * 3DES test vectors from:
  *
  * http://csrc.nist.gov/groups/STM/cavp/documents/des/tripledes-vectors.zip
  */
@@ -1204,164 +1086,33 @@ static const byte des3_test_keys[24] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xAB,
                                         0xAB, 0xCD, 0xEF, 0x01, 0x45, 0x67,
                                         0x89, 0xAB, 0xCD, 0xEF, 0x01, 0x23};
 
-static const byte des3_test_iv[8] = {
-    0x12, 0x34, 0x56, 0x78, 0x90, 0xAB, 0xCD, 0xEF,
-};
-
 static const byte des3_test_buf[8] = {0x4E, 0x6F, 0x77, 0x20,
                                       0x69, 0x73, 0x20, 0x74};
 
-static const byte des3_test_ecb_dec[3][8] = {
-    {0xCD, 0xD6, 0x4F, 0x2F, 0x94, 0x27, 0xC1, 0x5D},
-    {0x69, 0x96, 0xC8, 0xFA, 0x47, 0xA2, 0xAB, 0xEB},
-    {0x83, 0x25, 0x39, 0x76, 0x44, 0x09, 0x1A, 0x0A}
-};
+static const byte des3_test_ecb_dec[8] = {0x83, 0x25, 0x39, 0x76,
+                                          0x44, 0x09, 0x1A, 0x0A};
 
-static const byte des3_test_ecb_enc[3][8] = {
-    {0x6A, 0x2A, 0x19, 0xF4, 0x1E, 0xCA, 0x85, 0x4B},
-    {0x03, 0xE6, 0x9F, 0x5B, 0xFA, 0x58, 0xEB, 0x42},
-    {0xDD, 0x17, 0xE8, 0xB8, 0xB4, 0x37, 0xD2, 0x32}
-};
-
-static const byte des3_test_cbc_dec[3][8] = {
-    {0x12, 0x9F, 0x40, 0xB9, 0xD2, 0x00, 0x56, 0xB3},
-    {0x47, 0x0E, 0xFC, 0x9A, 0x6B, 0x8E, 0xE3, 0x93},
-    {0xC5, 0xCE, 0xCF, 0x63, 0xEC, 0xEC, 0x51, 0x4C}
-};
-
-static const byte des3_test_cbc_enc[3][8] = {
-    {0x54, 0xF1, 0x5A, 0xF6, 0xEB, 0xE3, 0xA4, 0xB4},
-    {0x35, 0x76, 0x11, 0x56, 0x5F, 0xA1, 0x8E, 0x4D},
-    {0xCB, 0x19, 0x1F, 0x85, 0xD1, 0xED, 0x84, 0x39}
-};
+static const byte des3_test_ecb_enc[8] = {0xDD, 0x17, 0xE8, 0xB8,
+                                          0xB4, 0x37, 0xD2, 0x32};
 
 Z_GROUP_EXPORT(des) {
     Z_TEST(ECB) {
-        des_ctx ctx;
         des3_ctx ctx3;
-        byte key[24];
         byte buf[8];
 
-        memset(key, 0, 24);
-
-        for (int i = 0; i < 6; i++) {
-            int u = i >> 1;
-            int v = i & 1;
-
-            memcpy(buf, des3_test_buf, 8);
-
-            switch (i) {
-            case 0:
-                des_setkey_dec(&ctx, (byte *)des3_test_keys);
-                break;
-            case 1:
-                des_setkey_enc(&ctx, (byte *)des3_test_keys);
-                break;
-            case 2:
-                des3_set2key_dec(&ctx3, (byte *)des3_test_keys);
-                break;
-            case 3:
-                des3_set2key_enc(&ctx3, (byte *)des3_test_keys);
-                break;
-            case 4:
-                des3_set3key_dec(&ctx3, (byte *)des3_test_keys);
-                break;
-            case 5:
-                des3_set3key_enc(&ctx3, (byte *)des3_test_keys);
-                break;
-            default:
-                Z_ASSERT(false);
-            }
-
-            for (int j = 0; j < 10000; j++) {
-                if (u == 0) {
-                    des_crypt_ecb(&ctx, buf, buf);
-                } else {
-                    des3_crypt_ecb(&ctx3, buf, buf);
-                }
-            }
-
-            if (v == DES_DECRYPT) {
-                Z_ASSERT_EQUAL(buf, 8, des3_test_ecb_dec[u], 8);
-            } else {
-                Z_ASSERT_EQUAL(buf, 8, des3_test_ecb_enc[u], 8);
-            }
+        memcpy(buf, des3_test_buf, 8);
+        des3_set3key_dec(&ctx3, des3_test_keys);
+        for (int j = 0; j < 10000; j++) {
+            des3_crypt_ecb(&ctx3, buf, buf);
         }
-    } Z_TEST_END;
+        Z_ASSERT_EQUAL(buf, 8, des3_test_ecb_dec, 8);
 
-    Z_TEST(CBC) {
-        des_ctx ctx;
-        des3_ctx ctx3;
-        byte key[24];
-        byte buf[8];
-        byte prv[8];
-        byte iv[8];
-
-        memset(key, 0, 24);
-
-        for (int i = 0; i < 6; i++) {
-            int u = i >> 1;
-            int v = i & 1;
-
-            memcpy(iv, des3_test_iv, 8);
-            memcpy(prv, des3_test_iv, 8);
-            memcpy(buf, des3_test_buf, 8);
-
-            switch (i) {
-            case 0:
-                des_setkey_dec(&ctx, (byte *)des3_test_keys);
-                break;
-            case 1:
-                des_setkey_enc(&ctx, (byte *)des3_test_keys);
-                break;
-            case 2:
-                des3_set2key_dec(&ctx3, (byte *)des3_test_keys);
-                break;
-            case 3:
-                des3_set2key_enc(&ctx3, (byte *)des3_test_keys);
-                break;
-            case 4:
-                des3_set3key_dec(&ctx3, (byte *)des3_test_keys);
-                break;
-            case 5:
-                des3_set3key_enc(&ctx3, (byte *)des3_test_keys);
-                break;
-            default:
-                Z_ASSERT(false);
-            }
-
-            if (v == DES_DECRYPT) {
-                for (int j = 0; j < 10000; j++) {
-                    if (u == 0) {
-                        des_crypt_cbc(&ctx, v, 8, iv, buf, buf);
-                    } else {
-                        des3_crypt_cbc(&ctx3, v, 8, iv, buf, buf);
-                    }
-                }
-            } else {
-                for (int j = 0; j < 10000; j++) {
-                    byte tmp[8];
-
-                    if (u == 0) {
-                        des_crypt_cbc(&ctx, v, 8, iv, buf, buf);
-                    } else {
-                        des3_crypt_cbc(&ctx3, v, 8, iv, buf, buf);
-                    }
-
-                    memcpy(tmp, prv, 8);
-                    memcpy(prv, buf, 8);
-                    memcpy(buf, tmp, 8);
-                }
-
-                memcpy(buf, prv, 8);
-            }
-
-            if (v == DES_DECRYPT) {
-                Z_ASSERT_EQUAL(buf, 8, des3_test_cbc_dec[u], 8);
-            } else {
-                Z_ASSERT_EQUAL(buf, 8, des3_test_cbc_enc[u], 8);
-            }
+        memcpy(buf, des3_test_buf, 8);
+        des3_set3key_enc(&ctx3, des3_test_keys);
+        for (int j = 0; j < 10000; j++) {
+            des3_crypt_ecb(&ctx3, buf, buf);
         }
+        Z_ASSERT_EQUAL(buf, 8, des3_test_ecb_enc, 8);
     } Z_TEST_END;
 } Z_GROUP_END;
 
