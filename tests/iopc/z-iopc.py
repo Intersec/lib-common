@@ -22,6 +22,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from typing import Any, cast
 
 import zpycore as z
@@ -1478,6 +1479,19 @@ class IopcTest(z.TestCase):
                 'error: identifier expected, but got integer instead',
             ],
         )
+
+    def test_stdin(self) -> None:
+        # Run in a temporary directory, where iopc writes its output
+        with tempfile.TemporaryDirectory() as tmpdir:
+            res = subprocess.run(
+                [os.path.abspath(IOPC), '-lc'],
+                cwd=tmpdir,
+                input=b'package tst;\nstruct A { int a; };\n',
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue(os.path.exists(os.path.join(tmpdir, 'tst.iop.h')))
 
     # }}}
 

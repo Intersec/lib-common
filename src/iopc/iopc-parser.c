@@ -3964,11 +3964,11 @@ static iopc_pkg_t *parse_package(
             }
         }
         pp->base = pkg->base = p_strdup(base);
-        qm_add(iopc_pkg, &_G.pkgs, iopc_path_dot(pkg->name), pkg);
         if (is_main_pkg && pp->includes) {
             qv_push(pp->includes, pkg->base);
         }
     }
+    qm_add(iopc_pkg, &_G.pkgs, iopc_path_dot(pkg->name), pkg);
 
     while (!CHECK(pp, 0, ITOK_EOF, goto error)) {
         const char *id;
