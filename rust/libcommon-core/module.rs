@@ -137,43 +137,60 @@ pub use crate::bindings::{module_method_t, module_t};
 
 type InitializeFn<T> = Box<dyn Fn(&mut T, *mut c_void) -> Result<(), Box<dyn Error>>>;
 type ShutdownFn<T> = Box<dyn Fn(&mut T) -> Result<(), Box<dyn Error>>>;
-type MethodImplVoid = Box<dyn Fn()>;
-type MethodImplInt = Box<dyn Fn(c_int)>;
-type MethodImplPtr = Box<dyn Fn(*mut c_void)>;
-type MethodImplGeneric = Box<dyn Fn(data_t)>;
-
-enum MethodImplContainer {
-    Void(MethodImplVoid),
-    Int(MethodImplInt),
-    Ptr(MethodImplPtr),
-    Generic(MethodImplGeneric),
-}
 
 // }}}
 // {{{ Method implementation helpers
 
-unsafe extern "C" fn method_impl_void(custom_data: *mut c_void) {
-    let cb_ref: &MethodImplVoid = unsafe { &*(custom_data as *const MethodImplVoid) };
-
-    cb_ref();
+// The custom data that C gets for a method. Each one sits alone in a `Box`, so that its address
+// stays valid when `method_impls` grows.
+struct MethodImpl<T: ModuleContext, F> {
+    // The module is static, so it outlives every call from C.
+    module: *mut InternalModule<T>,
+    cb: F,
 }
 
-unsafe extern "C" fn method_impl_int(arg: c_int, custom_data: *mut c_void) {
-    let cb_ref: &MethodImplInt = unsafe { &*(custom_data as *const MethodImplInt) };
+// A `MethodImpl` of any closure type. The module only owns it, to drop the closure with the
+// module: C calls the closure through the pointer that `keep_method_impl()` returns.
+trait AnyMethodImpl {}
 
-    cb_ref(arg);
+impl<T: ModuleContext, F> AnyMethodImpl for MethodImpl<T, F> {}
+
+// Each closure type gets its own C callback, which knows the type of its custom data.
+unsafe extern "C" fn method_impl_void<T: ModuleContext, F: Fn(&mut T)>(custom_data: *mut c_void) {
+    let data = unsafe { &*custom_data.cast::<MethodImpl<T, F>>() };
+    let module = unsafe { &mut *data.module };
+
+    (data.cb)(module.ctx());
 }
 
-unsafe extern "C" fn method_impl_ptr(arg: *mut c_void, custom_data: *mut c_void) {
-    let cb_ref: &MethodImplPtr = unsafe { &*(custom_data as *const MethodImplPtr) };
+unsafe extern "C" fn method_impl_int<T: ModuleContext, F: Fn(&mut T, c_int)>(
+    arg: c_int,
+    custom_data: *mut c_void,
+) {
+    let data = unsafe { &*custom_data.cast::<MethodImpl<T, F>>() };
+    let module = unsafe { &mut *data.module };
 
-    cb_ref(arg);
+    (data.cb)(module.ctx(), arg);
 }
 
-unsafe extern "C" fn method_impl_generic(arg: data_t, custom_data: *mut c_void) {
-    let cb_ref: &MethodImplGeneric = unsafe { &*(custom_data as *const MethodImplGeneric) };
+unsafe extern "C" fn method_impl_ptr<T: ModuleContext, F: Fn(&mut T, *mut c_void)>(
+    arg: *mut c_void,
+    custom_data: *mut c_void,
+) {
+    let data = unsafe { &*custom_data.cast::<MethodImpl<T, F>>() };
+    let module = unsafe { &mut *data.module };
 
-    cb_ref(arg);
+    (data.cb)(module.ctx(), arg);
+}
+
+unsafe extern "C" fn method_impl_generic<T: ModuleContext, F: Fn(&mut T, data_t)>(
+    arg: data_t,
+    custom_data: *mut c_void,
+) {
+    let data = unsafe { &*custom_data.cast::<MethodImpl<T, F>>() };
+    let module = unsafe { &mut *data.module };
+
+    (data.cb)(module.ctx(), arg);
 }
 
 // }}}
@@ -192,7 +209,7 @@ where
     module: *mut module_t,
     initialize: Option<InitializeFn<T>>,
     shutdown: Option<ShutdownFn<T>>,
-    method_impls: Vec<MethodImplContainer>,
+    method_impls: Vec<Box<dyn AnyMethodImpl>>,
     ctx: Option<T>,
 }
 
@@ -473,6 +490,25 @@ where
         self
     }
 
+    // Keep the closure of a method until the module dies, and return the custom data for C.
+    fn keep_method_impl<F: 'static>(&mut self, cb: F) -> *mut c_void {
+        let data = Box::new(MethodImpl {
+            module: &raw mut *self.internal_module,
+            cb,
+        });
+        self.internal_module.method_impls.push(data);
+
+        // Take the pointer from the box in the vector: a move of a `Box` invalidates the pointers
+        // taken from it before, under the Stacked Borrows model.
+        let data = self
+            .internal_module
+            .method_impls
+            .last()
+            .expect("the vector holds the box just pushed");
+
+        (&raw const **data).cast::<c_void>().cast_mut()
+    }
+
     /// Implement a VOID method.
     ///
     /// This is the equivalent of the C macro `MODULE_IMPLEMENTS_VOID()`.
@@ -512,38 +548,14 @@ where
     where
         F: Fn(&mut T) + 'static,
     {
-        let internal_mod_ptr = &raw mut *self.internal_module;
-        let trampoline_cb = move || {
-            // XXX: This is very ugly, but we know that the pointer will live longer than its use
-            // in the module implementation as it is guarantee to be static.
-            let internal_mod_ref = unsafe { &mut *internal_mod_ptr };
-            cb(internal_mod_ref.ctx());
-        };
-
-        self.internal_module
-            .method_impls
-            .push(MethodImplContainer::Void(Box::new(trampoline_cb)));
-
-        #[allow(clippy::missing_panics_doc)]
-        let container_ref = self
-            .internal_module
-            .method_impls
-            .last_mut()
-            .expect("retrieve the last value just inserted");
-
-        #[allow(clippy::missing_panics_doc)]
-        let MethodImplContainer::Void(cb_ref) = &container_ref else {
-            panic!("func void just inserted");
-        };
-        let cb_ref: &MethodImplVoid = cb_ref;
-        let cb_ptr: *const MethodImplVoid = &raw const *cb_ref;
+        let custom_data = self.keep_method_impl(cb);
 
         unsafe {
             module_implement_method_void(
                 self.internal_module.module,
                 method,
-                Some(method_impl_void),
-                cb_ptr as *mut c_void,
+                Some(method_impl_void::<T, F>),
+                custom_data,
             );
         }
 
@@ -590,38 +602,14 @@ where
     where
         F: Fn(&mut T, c_int) + 'static,
     {
-        let internal_mod_ptr = &raw mut *self.internal_module;
-        let trampoline_cb = move |arg: c_int| {
-            // XXX: This is very ugly, but we know that the pointer will live longer than its use
-            // in the module implementation as it is guarantee to be static.
-            let internal_mod_ref = unsafe { &mut *internal_mod_ptr };
-            cb(internal_mod_ref.ctx(), arg);
-        };
-
-        self.internal_module
-            .method_impls
-            .push(MethodImplContainer::Int(Box::new(trampoline_cb)));
-
-        #[allow(clippy::missing_panics_doc)]
-        let container_ref = self
-            .internal_module
-            .method_impls
-            .last_mut()
-            .expect("retrieve the last value just inserted");
-
-        #[allow(clippy::missing_panics_doc)]
-        let MethodImplContainer::Int(cb_ref) = &container_ref else {
-            panic!("func int just inserted");
-        };
-        let cb_ref: &MethodImplInt = cb_ref;
-        let cb_ptr: *const MethodImplInt = &raw const *cb_ref;
+        let custom_data = self.keep_method_impl(cb);
 
         unsafe {
             module_implement_method_int(
                 self.internal_module.module,
                 method,
-                Some(method_impl_int),
-                cb_ptr as *mut c_void,
+                Some(method_impl_int::<T, F>),
+                custom_data,
             );
         }
 
@@ -671,38 +659,14 @@ where
     where
         F: Fn(&mut T, *mut c_void) + 'static,
     {
-        let internal_mod_ptr = &raw mut *self.internal_module;
-        let trampoline_cb = move |arg: *mut c_void| {
-            // XXX: This is very ugly, but we know that the pointer will live longer than its use
-            // in the module implementation as it is guarantee to be static.
-            let internal_mod_ref = unsafe { &mut *internal_mod_ptr };
-            cb(internal_mod_ref.ctx(), arg);
-        };
-
-        self.internal_module
-            .method_impls
-            .push(MethodImplContainer::Ptr(Box::new(trampoline_cb)));
-
-        #[allow(clippy::missing_panics_doc)]
-        let container_ref = self
-            .internal_module
-            .method_impls
-            .last_mut()
-            .expect("retrieve the last value just inserted");
-
-        #[allow(clippy::missing_panics_doc)]
-        let MethodImplContainer::Ptr(cb_ref) = &container_ref else {
-            panic!("func int just inserted");
-        };
-        let cb_ref: &MethodImplPtr = cb_ref;
-        let cb_ptr: *const MethodImplPtr = &raw const *cb_ref;
+        let custom_data = self.keep_method_impl(cb);
 
         unsafe {
             module_implement_method_ptr(
                 self.internal_module.module,
                 method,
-                Some(method_impl_ptr),
-                cb_ptr as *mut c_void,
+                Some(method_impl_ptr::<T, F>),
+                custom_data,
             );
         }
 
@@ -753,38 +717,14 @@ where
     where
         F: Fn(&mut T, data_t) + 'static,
     {
-        let internal_mod_ptr = &raw mut *self.internal_module;
-        let trampoline_cb = move |arg: data_t| {
-            // XXX: This is very ugly, but we know that the pointer will live longer than its use
-            // in the module implementation as it is guarantee to be static.
-            let internal_mod_ref = unsafe { &mut *internal_mod_ptr };
-            cb(internal_mod_ref.ctx(), arg);
-        };
-
-        self.internal_module
-            .method_impls
-            .push(MethodImplContainer::Generic(Box::new(trampoline_cb)));
-
-        #[allow(clippy::missing_panics_doc)]
-        let container_ref = self
-            .internal_module
-            .method_impls
-            .last_mut()
-            .expect("retrieve the last value just inserted");
-
-        #[allow(clippy::missing_panics_doc)]
-        let MethodImplContainer::Generic(cb_ref) = &container_ref else {
-            panic!("func int just inserted");
-        };
-        let cb_ref: &MethodImplGeneric = cb_ref;
-        let cb_ptr: *const MethodImplGeneric = &raw const *cb_ref;
+        let custom_data = self.keep_method_impl(cb);
 
         unsafe {
             module_implement_method_generic(
                 self.internal_module.module,
                 method,
-                Some(method_impl_generic),
-                cb_ptr as *mut c_void,
+                Some(method_impl_generic::<T, F>),
+                custom_data,
             );
         }
 
@@ -1352,6 +1292,7 @@ mod test {
     c_module_method!(INT, DEPS_BEFORE, int);
     c_module_method!(PTR, DEPS_BEFORE, ptr);
     c_module_method!(GENERIC, DEPS_BEFORE, generic);
+    c_module_method!(VOID, DEPS_BEFORE, other_void);
 
     static mut SHUTDOWN_MY_MODULE: bool = false;
 
@@ -1362,6 +1303,7 @@ mod test {
         int: c_int,
         ptr: *mut c_void,
         generic: u32,
+        other_void: bool,
     }
 
     c_module!(depend_on_module, ModuleCtx, |builder| {
@@ -1394,6 +1336,10 @@ mod test {
             })
             .implement_generic(&raw const generic_method, |ctx, arg| {
                 ctx.generic = unsafe { arg.u32_ };
+            })
+            // The fifth implementation grows the vector of the closures.
+            .implement_void(&raw const other_void_method, |ctx| {
+                ctx.other_void = true;
             });
     });
 
@@ -1441,9 +1387,11 @@ mod test {
 
         let data = data_t { u32_: 48448 };
         method_run_generic(&raw const generic_method, data);
+        method_run_void(&raw const other_void_method);
 
         // Check the data for my_module.
         assert!(my_module_c_mod::get_ctx().void);
+        assert!(my_module_c_mod::get_ctx().other_void);
         assert_eq!(my_module_c_mod::get_ctx().int, 10);
         assert_eq!(
             my_module_c_mod::get_ctx().ptr,
