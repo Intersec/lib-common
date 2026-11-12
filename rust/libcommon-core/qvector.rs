@@ -255,12 +255,16 @@ impl<'a, T> QVector<'a, T> {
     ///
     /// The resulting length does not fit in a C `int`.
     pub fn reserve(&mut self, additional: usize) {
-        let len = self.len();
+        // A wrapped sum would skip the growth that `extend()` relies on.
+        let new_len = self
+            .len()
+            .checked_add(additional)
+            .expect("qvector length overflow");
 
-        if len + additional <= self.capacity() {
+        if new_len <= self.capacity() {
             return;
         }
-        Self::assert_c_len(len + additional);
+        Self::assert_c_len(new_len);
 
         unsafe {
             __qvector_grow(
@@ -288,6 +292,17 @@ impl<'a, T> QVector<'a, T> {
     ///
     /// The resulting length does not fit in a C `int`.
     pub fn push(&mut self, value: T) {
+        let len = self.len();
+
+        // Call C only to grow: a call into C for each element costs more than the write.
+        if len < self.capacity() {
+            unsafe {
+                self.as_mut_ptr().add(len).write(value);
+            }
+            self.qv.len += 1;
+            return;
+        }
+
         assert!(self.qv.len < c_int::MAX, "qvector length overflow");
 
         let slot = unsafe { qvector_growlen(&raw mut self.qv, size_of::<T>(), align_of::<T>(), 1) };
@@ -933,9 +948,26 @@ impl<T: Clone> Clone for QVector<'_, T> {
 
 impl<T> Extend<T> for QVector<'_, T> {
     fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
-        let iter = iter.into_iter();
+        let mut iter = iter.into_iter();
+        let reserved = iter.size_hint().0;
 
-        self.reserve(iter.size_hint().0);
+        // The size hint comes from safe code: bound the unchecked writes by the real room.
+        self.reserve(reserved);
+
+        // Write the reserved elements with no capacity check, and set the length once: the
+        // compiler can then turn the loop into a vector copy.
+        let room = reserved.min(self.capacity() - self.len());
+        let dst = unsafe { self.as_mut_ptr().add(self.len()) };
+        let mut written = 0;
+
+        for value in iter.by_ref().take(room) {
+            unsafe {
+                dst.add(written).write(value);
+            }
+            written += 1;
+        }
+        self.qv.len += Self::to_c_int(written);
+
         for value in iter {
             self.push(value);
         }
@@ -944,12 +976,7 @@ impl<T> Extend<T> for QVector<'_, T> {
 
 impl<'x, T: Copy + 'x> Extend<&'x T> for QVector<'_, T> {
     fn extend<I: IntoIterator<Item = &'x T>>(&mut self, iter: I) {
-        let iter = iter.into_iter();
-
-        self.reserve(iter.size_hint().0);
-        for value in iter {
-            self.push(*value);
-        }
+        self.extend(iter.into_iter().copied());
     }
 }
 
@@ -1367,6 +1394,25 @@ mod tests {
     }
 
     #[test]
+    fn test_push_in_capacity() {
+        let mut vec = QVector::<u32>::with_capacity(4);
+        let tab = vec.as_ptr();
+        let capacity = vec.capacity();
+
+        for i in 0..capacity {
+            vec.push(i as u32);
+        }
+        assert_eq!(vec.as_ptr(), tab);
+        assert_eq!(vec.capacity(), capacity);
+
+        vec.push(42);
+        assert!(vec.capacity() > capacity);
+        assert_eq!(vec.len(), capacity + 1);
+        assert_eq!(vec.first(), Some(&0));
+        assert_eq!(vec.last(), Some(&42));
+    }
+
+    #[test]
     fn test_with_capacity() {
         let vec = QVector::<u32>::with_capacity(64);
 
@@ -1500,6 +1546,32 @@ mod tests {
         // `Extend<&T>`
         vec.extend(&[7, 8]);
         assert_eq!(vec.as_slice(), &[0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn test_extend_beyond_size_hint() {
+        // The lower bound of the size hint is 2: `extend()` writes 2 elements in the reserved
+        // room, then pushes the others.
+        let iter = ["a", "b"]
+            .into_iter()
+            .chain(["c", "d", "e"].into_iter().filter(|_| true));
+        let mut vec = QVector::<String>::new();
+
+        vec.push("first".to_owned());
+        vec.extend(iter.map(str::to_owned));
+        assert_eq!(vec.as_slice(), &["first", "a", "b", "c", "d", "e"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "qvector length overflow")]
+    fn test_extend_from_endless_iterator_panics() {
+        // Keep the vector in a stack buffer. `Drop` never runs on a `panic = "abort"` profile, so
+        // a buffer allocated here would be reported as a leak.
+        let mut buffer = [MaybeUninit::<u32>::uninit(); 4];
+        let mut vec = QVector::from_stack_buffer(&mut buffer);
+
+        vec.push(1);
+        vec.extend(0u32..);
     }
 
     #[test]
