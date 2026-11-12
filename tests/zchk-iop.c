@@ -11697,6 +11697,61 @@ Z_GROUP_EXPORT(iop) {
     } Z_TEST_END;
     /* }}} */
     Z_TEST(
+        bunpack_error_tag_after_last_field,
+        "unpacking a tag that is not above the last tag after the last field"
+    ) { /* {{{ */
+        /* A struct with a field `a`, then a tag 1 and a truncated block. */
+        static const byte st_dup_tag[] = {0x01, 2, 'a', 0, 0x01, 0xff};
+        /* A struct with a field `a`, an unknown tag 2, then a tag 1. */
+        static const byte st_unknown_then_dup_tag[] = {
+            0x01, 2, 'a', 0, 0x82, 7, 0x81, 5,
+        };
+        /* A struct with a field `a`, then an unknown tag 2. */
+        static const byte st_unknown_tag[] = {0x01, 2, 'a', 0, 0x82, 7};
+        /* A MyClass2 with int2 = 5, then a tag 1 instead of a tag 0. */
+        static const byte cls_no_level[] = {0x80, 2, 0x81, 5, 0x81, 6};
+        /* A MyClass2 with int2 = 5, an unknown tag 2, then the level of
+         * MyClass1 with int1 = 6. */
+        static const byte cls_levels[] = {
+            0x80, 2, 0x81, 5, 0x82, 9, 0x80, 1, 0x81, 6,
+        };
+        t_scope;
+        iop_env_ctx_scope(_G.iop_env, iop_env_ctx);
+        tstiop__simple_struct__t st;
+        tstiop__my_class1__t *cls1 = NULL;
+        tstiop__my_class2__t *cls2;
+
+        Z_ASSERT_NEG(iop_bunpack(
+            t_pool(), iop_env_ctx, &tstiop__simple_struct__s, &st,
+            ps_init(st_dup_tag, sizeof(st_dup_tag)), false
+        ));
+        Z_ASSERT_NEG(iop_bunpack(
+            t_pool(), iop_env_ctx, &tstiop__simple_struct__s, &st,
+            ps_init(st_unknown_then_dup_tag, sizeof(st_unknown_then_dup_tag)),
+            false
+        ));
+        Z_ASSERT_NEG(iop_bunpack_ptr(
+            t_pool(), iop_env_ctx, &tstiop__my_class1__s, (void **)&cls1,
+            ps_init(cls_no_level, sizeof(cls_no_level)), false
+        ));
+
+        /* The tags above the last tag are the fields that no longer
+         * exist: the unpacker skips them. */
+        Z_ASSERT_N(iop_bunpack(
+            t_pool(), iop_env_ctx, &tstiop__simple_struct__s, &st,
+            ps_init(st_unknown_tag, sizeof(st_unknown_tag)), false
+        ));
+        Z_ASSERT_LSTREQUAL(st.a, LSTR("a"));
+        Z_ASSERT_N(iop_bunpack_ptr(
+            t_pool(), iop_env_ctx, &tstiop__my_class1__s, (void **)&cls1,
+            ps_init(cls_levels, sizeof(cls_levels)), false
+        ));
+        cls2 = iop_obj_vcast(tstiop__my_class2, cls1);
+        Z_ASSERT_EQ(cls2->int2, 5);
+        Z_ASSERT_EQ(cls2->int1, 6);
+    } Z_TEST_END;
+    /* }}} */
+    Z_TEST(
         double_subnormal_packing,
         "test packing/unpacking of subnormal doubles"
     ) { /* {{{ */

@@ -5431,7 +5431,7 @@ static int unpack_value(
 /* Returns:
  * * 1 when "change of level" (used for classes) tag was seen; in that case,
  *   the wire type associated to this tag is written in class_id_wt.
- * * 0 otherwise on success.
+ * * 0 on success, at the end of the stream.
  * * a negative value on error.
  */
 static int unpack_struct(
@@ -5635,6 +5635,9 @@ end:
             break;
         }
     }
+    /* After the last field, a tag that is not above the last tag and is not
+     * a change of level can only come from a corrupt stream. */
+    PS_WANT(ps_done(ps) || tag == 0);
 
     /* consume fields that are not set */
     for (; fdesc < end; fdesc++) {
@@ -5764,19 +5767,13 @@ static int unpack_class(
         }
 
         if (res != 1) {
-            /* "Change of level" tag was not seen yet */
-            if (ps_done(ps)) {
-                /* Such a tag won't be there because pstream is finished. This
-                 * is possible if all the remaining levels have only optional
-                 * fields. */
-                do {
-                    PS_CHECK(unpack_skip_all_fields(mp, real_desc, *value));
-                } while ((real_desc = real_desc->class_attrs->parent));
-                return 0;
-            }
-            /* Read it */
-            PS_CHECK(__get_tag_wt(ps, &tag, &wt));
-            PS_WANT(tag == 0);
+            /* No "change of level" tag: the remaining levels must have only
+             * optional fields. */
+            assert(ps_done(ps));
+            do {
+                PS_CHECK(unpack_skip_all_fields(mp, real_desc, *value));
+            } while ((real_desc = real_desc->class_attrs->parent));
+            return 0;
         }
 
         /* Get the next class id, and run the tree up to it; the skipped
