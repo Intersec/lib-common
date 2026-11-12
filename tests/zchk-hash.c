@@ -302,8 +302,7 @@ Z_GROUP_EXPORT(sha1)
 
 /*
  * FIPS-180-2 test vectors
- */
-static byte sha2_test_buf[3][57] = {
+ */ static byte sha2_test_buf[3][57] = {
     {"abc"},
     {"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"},
     {""}
