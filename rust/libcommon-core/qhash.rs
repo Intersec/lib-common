@@ -248,12 +248,24 @@ macro_rules! qhash_common_impl {
             /// Create an empty table allocated on the `t_pool` of `t_scope`.
             ///
             /// The table borrows the [`TScope`], so it is dropped before the scope is popped.
-            pub fn t_new(_t_scope: &'a TScope) -> Self {
+            ///
+            /// # Panics
+            ///
+            /// In debug builds, `t_scope` is not the innermost `t_scope` currently active.
+            #[track_caller]
+            pub fn t_new(t_scope: &'a TScope) -> Self {
+                t_scope.assert_innermost();
+
                 Self::with_mp(false, unsafe { t_pool() })
             }
 
             /// Create a table allocated on the `t_pool` of `t_scope` with room for `capacity`
             /// entries.
+            ///
+            /// # Panics
+            ///
+            /// In debug builds, `t_scope` is not the innermost `t_scope` currently active.
+            #[track_caller]
             pub fn t_with_capacity(t_scope: &'a TScope, capacity: usize) -> Self {
                 let mut table = Self::t_new(t_scope);
 

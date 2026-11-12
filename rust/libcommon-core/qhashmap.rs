@@ -495,6 +495,7 @@ where
     Q: QMapType,
     W: QEntryWipe<Q>,
 {
+    #[track_caller]
     fn t_from_iter<I: IntoIterator<Item = (Q::Key, Q::Value)>>(
         t_scope: &'a TScope,
         iter: I,

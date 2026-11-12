@@ -136,11 +136,23 @@ impl<'a, T> QVector<'a, T> {
     /// Create an empty vector allocated on the `t_pool` of `t_scope`.
     ///
     /// The vector borrows the [`TScope`], so it is dropped before the scope is popped.
-    pub fn t_new(_t_scope: &'a TScope) -> Self {
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, `t_scope` is not the innermost `t_scope` currently active.
+    #[track_caller]
+    pub fn t_new(t_scope: &'a TScope) -> Self {
+        t_scope.assert_innermost();
+
         Self::with_mp(unsafe { t_pool() })
     }
 
     /// Create a vector allocated on the `t_pool` of `t_scope` with room for `capacity` elements.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, `t_scope` is not the innermost `t_scope` currently active.
+    #[track_caller]
     pub fn t_with_capacity(t_scope: &'a TScope, capacity: usize) -> Self {
         let mut vec = Self::t_new(t_scope);
 
@@ -961,6 +973,7 @@ impl<T> FromIterator<T> for QVector<'_, T> {
 /// counterpart of [`Iterator::collect`], which can only build a vector allocated by libc because
 /// it cannot receive a [`TScope`].
 impl<'a, T> TFromIterator<'a, T> for QVector<'a, T> {
+    #[track_caller]
     fn t_from_iter<I: IntoIterator<Item = T>>(t_scope: &'a TScope, iter: I) -> Self {
         let iter = iter.into_iter();
         let mut vec = Self::t_with_capacity(t_scope, iter.size_hint().0);
@@ -1552,6 +1565,16 @@ mod tests {
 
         assert_eq!(vec.len(), 1_000);
         assert_eq!(vec.iter().sum::<u32>(), (0..1_000).sum::<u32>());
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "this TScope is not the innermost t_scope")]
+    fn test_t_new_from_a_nested_scope_panics() {
+        let outer = TScope::new_scope();
+        let _inner = TScope::new_scope();
+
+        let _vec = QVector::<u32>::t_new(&outer);
     }
 
     #[test]

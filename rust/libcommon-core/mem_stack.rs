@@ -229,6 +229,7 @@ pub trait TFromIterator<'a, A>: Sized {
 /// ```
 pub trait TCollect: Iterator + Sized {
     /// Collect the iterator into a container allocated on the `t_pool` of `t_scope`.
+    #[track_caller]
     fn t_collect<'a, C>(self, t_scope: &'a TScope) -> C
     where
         C: TFromIterator<'a, Self::Item>,

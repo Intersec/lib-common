@@ -419,6 +419,7 @@ where
     Q: QHashType<Value = ()>,
     W: QEntryWipe<Q>,
 {
+    #[track_caller]
     fn t_from_iter<I: IntoIterator<Item = Q::Key>>(t_scope: &'a TScope, iter: I) -> Self {
         let iter = iter.into_iter();
         let mut set = Self::t_with_capacity(t_scope, iter.size_hint().0);
@@ -1183,6 +1184,16 @@ mod tests {
 
         assert_eq!(set.len(), 1_000);
         assert!(set.contains(&999));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "this TScope is not the innermost t_scope")]
+    fn test_t_new_from_a_nested_scope_panics() {
+        let outer = TScope::new_scope();
+        let _inner = TScope::new_scope();
+
+        let _set = QHash::<qh_u32_t>::t_new(&outer);
     }
 
     #[test]
