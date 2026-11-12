@@ -9551,9 +9551,9 @@ Z_GROUP_EXPORT(httpc) {
 
         carray_for_each_ptr(reply, replies) {
             z_no_space_reply_g = *reply;
-            Z_HELPER_RUN(z_query_setup_no_check(&z_reply_no_space, 0,
-                                                LSTR("localhost"),
-                                                LSTR("/")));
+            Z_HELPER_RUN(z_query_setup_no_check(
+                &z_reply_no_space, 0, LSTR("localhost"), LSTR("/")
+            ));
             Z_ASSERT_EQ(zstatus_g, HTTPC_STATUS_ABORT, "%s", *reply);
             z_query_cleanup();
         }
@@ -10166,6 +10166,7 @@ static struct {
     bool got_io_error;
     bool cleanup_needed;
     sb_t auth_read;
+    sb_t payload;
 } zhttpd_g;
 
 static void zhttpd_query_quit(void)
@@ -10194,6 +10195,7 @@ static void zhttpd_query_on_done(httpd_query_t *q)
 {
     outbuf_t *ob;
 
+    sb_setsb(&zhttpd_g.payload, &q->payload);
     if (zhttpd_g.flags & ZHTTPD_NO_ANSWER) {
         zhttpd_g.pending_query = obj_retain(q);
         return;
@@ -10307,6 +10309,7 @@ static void zhttpd_cleanup(void)
     }
     sb_wipe(&zhttpd_g.read_buf);
     sb_wipe(&zhttpd_g.auth_read);
+    sb_wipe(&zhttpd_g.payload);
 }
 
 #define ZHTTPD_NOACT_DELAY_MS 3000
@@ -10354,6 +10357,7 @@ static int zhttpd_setup(const lstr_t *query, int flags)
 
     if (zhttpd_g.flags & ZHTTPD_STATIC_DIR) {
         trigger = httpd_trigger__static_dir_new(z_tmpdir_g.s);
+        httpd_trigger_set_anonymous(trigger);
         httpd_trigger_register(zhttpd_g.cfg, GET, "static", trigger);
         httpd_trigger_register(zhttpd_g.cfg, HEAD, "static", trigger);
     }
@@ -10374,6 +10378,7 @@ static int zhttpd_setup(const lstr_t *query, int flags)
 
     sb_init(&zhttpd_g.read_buf);
     sb_init(&zhttpd_g.auth_read);
+    sb_init(&zhttpd_g.payload);
     zhttpd_g.got_io_error = false;
     zhttpd_g.timeout_timer = el_timer_register(
         ZHTTPD_TIMEOUT_MS, 0, 0, &zhttpd_query_timeout, NULL
@@ -10400,10 +10405,13 @@ static int zhttpd_setup(const lstr_t *query, int flags)
 static int zhttpd_static_query(const char *method, const char *path)
 {
     t_scope;
-    lstr_t query = t_lstr_fmt("%s /static%s HTTP/1.1\r\n"
-                              "Host: 127.0.0.1\r\n"
-                              "Connection: close\r\n"
-                              "\r\n", method, path);
+    lstr_t query = t_lstr_fmt(
+        "%s /static%s HTTP/1.1\r\n"
+        "Host: 127.0.0.1\r\n"
+        "Connection: close\r\n"
+        "\r\n",
+        method, path
+    );
 
     Z_HELPER_RUN(zhttpd_setup(&query, ZHTTPD_STATIC_DIR));
     Z_HELPER_END;
@@ -10416,6 +10424,22 @@ static int zhttpd_static_add_file(const char *name, lstr_t content)
     const char *path = t_fmt("%*pM/%s", LSTR_FMT_ARG(z_tmpdir_g), name);
 
     Z_ASSERT_N(xwrite_file(path, content.s, content.len));
+    Z_HELPER_END;
+}
+
+/* Send \p query and check the status code of the answer. */
+static int zhttpd_query_status(lstr_t query, int code)
+{
+    pstream_t ps;
+
+    Z_HELPER_RUN(zhttpd_setup(&query, 0));
+    ps = ps_initsb(&zhttpd_g.read_buf);
+    Z_ASSERT_N(ps_skipstr(&ps, "HTTP/1."), "%*pM", LSTR_FMT_ARG(query));
+    Z_ASSERT_N(ps_skip(&ps, 2));
+    Z_ASSERT_EQ(
+        ps_geti(&ps), code, "%*pM\n=> %*pM", LSTR_FMT_ARG(query),
+        SB_FMT_ARG(&zhttpd_g.read_buf)
+    );
     Z_HELPER_END;
 }
 
@@ -11093,20 +11117,272 @@ Z_GROUP_EXPORT(httpd) {
         Z_ASSERT_N(nb_fds);
 
         Z_HELPER_RUN(zhttpd_static_query("GET", "/"));
-        Z_ASSERT(lstr_startswith(LSTR_SB_V(&zhttpd_g.read_buf),
-                                 LSTR("HTTP/1.1 200 OK\r\n")));
+        Z_ASSERT(lstr_startswith(
+            LSTR_SB_V(&zhttpd_g.read_buf), LSTR("HTTP/1.1 200 OK\r\n")
+        ));
         Z_HELPER_RUN(zhttpd_static_query("HEAD", "/"));
-        Z_ASSERT(lstr_startswith(LSTR_SB_V(&zhttpd_g.read_buf),
-                                 LSTR("HTTP/1.1 200 OK\r\n")));
+        Z_ASSERT(lstr_startswith(
+            LSTR_SB_V(&zhttpd_g.read_buf), LSTR("HTTP/1.1 200 OK\r\n")
+        ));
         zhttpd_cleanup();
         Z_ASSERT_EQ(z_count_open_fds(), nb_fds);
+    } Z_TEST_END;
+
+    Z_TEST(request_line_errors, "reject an invalid request line") {
+        static const struct {
+            const char *line;
+            int code;
+        } tests[] = {
+            {"FOO /zchk HTTP/1.1", HTTP_CODE_BAD_REQUEST},
+            {"GET zchk HTTP/1.1", HTTP_CODE_BAD_REQUEST},
+            {"GET http://127.0.0.1 HTTP/1.1", HTTP_CODE_BAD_REQUEST},
+            {"GET /zchk%zz HTTP/1.1", HTTP_CODE_BAD_REQUEST},
+            {"GET /zchk HTTX/1.1", HTTP_CODE_BAD_REQUEST},
+            {"GET /zchk HTTP/a.1", HTTP_CODE_BAD_REQUEST},
+            {"GET /zchk HTTP/1.a", HTTP_CODE_BAD_REQUEST},
+            {"GET /zchk HTTP/1.1 more", HTTP_CODE_BAD_REQUEST},
+            {"GET /zchk HTTP/200.1", HTTP_CODE_BAD_REQUEST},
+            {"GET /zchk HTTP/2.0", HTTP_CODE_NOT_IMPLEMENTED},
+        };
+
+        carray_for_each_ptr(t, tests) {
+            t_scope;
+
+            Z_HELPER_RUN(zhttpd_query_status(
+                t_lstr_fmt("%s\r\nHost: 127.0.0.1\r\n\r\n", t->line), t->code
+            ));
+        }
+        zhttpd_cleanup();
+    } Z_TEST_END;
+
+    Z_TEST(request_dispatch, "dispatch a request to a trigger or answer it") {
+        static const struct {
+            const char *line;
+            int code;
+        } tests[] = {
+            /* An absolute URI, and variables. */
+            {"GET http://127.0.0.1/zchk?a=b+c HTTP/1.1", HTTP_CODE_OK},
+            {"OPTIONS * HTTP/1.1", HTTP_CODE_NOT_FOUND},
+            {"GET /unknown HTTP/1.1", HTTP_CODE_NOT_FOUND},
+            {"OPTIONS /zchk HTTP/1.1", HTTP_CODE_NO_CONTENT},
+            {"PUT /zchk HTTP/1.1", HTTP_CODE_NOT_IMPLEMENTED},
+            {"TRACE /zchk HTTP/1.1", HTTP_CODE_METHOD_NOT_ALLOWED},
+        };
+
+        carray_for_each_ptr(t, tests) {
+            t_scope;
+
+            Z_HELPER_RUN(zhttpd_query_status(
+                t_lstr_fmt(
+                    "%s\r\n"
+                    "Host: 127.0.0.1\r\n"
+                    "Connection: close\r\n"
+                    "Content-Length: 0\r\n"
+                    "\r\n",
+                    t->line
+                ),
+                t->code
+            ));
+        }
+        Z_ASSERT(lstr_contains(
+            LSTR_SB_V(&zhttpd_g.read_buf), LSTR("TRACE method is not allowed")
+        ));
+
+        /* A body needs a length. */
+        Z_HELPER_RUN(zhttpd_query_status(
+            LSTR("POST /zchk HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+            HTTP_CODE_LENGTH_REQUIRED
+        ));
+
+        /* An HTTP/1.0 connection closes after the answer. */
+        Z_HELPER_RUN(zhttpd_query_status(
+            LSTR("GET /zchk HTTP/1.0\r\n\r\n"), HTTP_CODE_OK
+        ));
+        Z_ASSERT(lstr_startswith(
+            LSTR_SB_V(&zhttpd_g.read_buf), LSTR("HTTP/1.0 200 OK\r\n")
+        ));
+        Z_ASSERT(lstr_contains(
+            LSTR_SB_V(&zhttpd_g.read_buf), LSTR("Connection: close\r\n")
+        ));
+        Z_ASSERT(
+            lstr_endswith(LSTR_SB_V(&zhttpd_g.read_buf), LSTR("ZHTTPD OK"))
+        );
+
+        zhttpd_cleanup();
+    } Z_TEST_END;
+
+    Z_TEST(header_errors, "reject invalid headers") {
+        t_scope;
+        lstr_t prefix = LSTR("GET /zchk HTTP/1.1\r\nX-Big: ");
+        const int big_len = 66 << 10;
+        char *big = t_new_raw(char, big_len);
+
+        Z_HELPER_RUN(zhttpd_query_status(
+            LSTR(
+                "GET /zchk HTTP/1.1\r\n"
+                "Host: 127.0.0.1\r\n"
+                "No colon\r\n"
+                "\r\n"
+            ),
+            HTTP_CODE_BAD_REQUEST
+        ));
+        Z_HELPER_RUN(zhttpd_query_status(
+            LSTR(
+                "GET /zchk HTTP/1.1\r\n"
+                "Host: 127.0.0.1\r\n"
+                "X-Bad: a\rb\r\n"
+                "\r\n"
+            ),
+            HTTP_CODE_BAD_REQUEST
+        ));
+
+        /* The headers never end. */
+        memset(big, 'x', big_len);
+        memcpy(big, prefix.s, prefix.len);
+        Z_HELPER_RUN(zhttpd_query_status(
+            LSTR_INIT_V(big, big_len), HTTP_CODE_FORBIDDEN
+        ));
+
+        zhttpd_cleanup();
+    } Z_TEST_END;
+
+    Z_TEST(chunked_body, "read a chunked request body") {
+        t_scope;
+        static const char *const bad_chunks[] = {
+            "zz\r\n",
+            "5 x\r\nhello\r\n",
+            "00000000000000005\r\nhello\r\n",
+            "5\r\nhelloXX\r\n",
+        };
+        char *long_line = t_new_raw(char, 2048);
+
+        Z_HELPER_RUN(zhttpd_query_status(
+            LSTR(
+                "GET /zchk HTTP/1.1\r\n"
+                "Host: 127.0.0.1\r\n"
+                "Transfer-Encoding: chunked\r\n"
+                "\r\n"
+                "5;name=value\r\n"
+                "hello\r\n"
+                " 6 \r\n"
+                " world\r\n"
+                "0\r\n"
+                "X-Trailer: value\r\n"
+                "\r\n"
+            ),
+            HTTP_CODE_OK
+        ));
+        Z_ASSERT_STREQUAL(zhttpd_g.payload.data, "hello world");
+
+        carray_for_each_ptr(chunk, bad_chunks) {
+            Z_HELPER_RUN(zhttpd_query_status(
+                t_lstr_fmt(
+                    "GET /zchk HTTP/1.1\r\n"
+                    "Host: 127.0.0.1\r\n"
+                    "Transfer-Encoding: chunked\r\n"
+                    "\r\n"
+                    "%s",
+                    *chunk
+                ),
+                HTTP_CODE_BAD_REQUEST
+            ));
+        }
+
+        /* A line of the chunks or of the trailer is too long. */
+        memset(long_line, 'a', 2047);
+        long_line[2047] = '\0';
+        Z_HELPER_RUN(zhttpd_query_status(
+            t_lstr_fmt(
+                "GET /zchk HTTP/1.1\r\n"
+                "Host: 127.0.0.1\r\n"
+                "Transfer-Encoding: chunked\r\n"
+                "\r\n"
+                "%s",
+                long_line
+            ),
+            HTTP_CODE_BAD_REQUEST
+        ));
+        Z_HELPER_RUN(zhttpd_query_status(
+            t_lstr_fmt(
+                "GET /zchk HTTP/1.1\r\n"
+                "Host: 127.0.0.1\r\n"
+                "Transfer-Encoding: chunked\r\n"
+                "\r\n"
+                "0\r\n"
+                "X-Trailer: %s",
+                long_line
+            ),
+            HTTP_CODE_BAD_REQUEST
+        ));
+
+        zhttpd_cleanup();
+    } Z_TEST_END;
+
+    Z_TEST(compressed_body, "inflate a compressed request body") {
+        t_scope;
+        const lstr_t text = LSTR("a compressed request body");
+        uLongf len = compressBound(text.len);
+        byte *zbuf = t_new_raw(byte, len);
+        lstr_t compressed;
+
+        Z_ASSERT_EQ(compress2(zbuf, &len, text.data, text.len, 9), Z_OK);
+        compressed = LSTR_INIT_V((char *)zbuf, len);
+
+        Z_HELPER_RUN(zhttpd_query_status(
+            t_lstr_fmt(
+                "GET /zchk HTTP/1.1\r\n"
+                "Host: 127.0.0.1\r\n"
+                "Content-Encoding: deflate\r\n"
+                "Content-Length: %d\r\n"
+                "\r\n"
+                "%*pM",
+                compressed.len, LSTR_FMT_ARG(compressed)
+            ),
+            HTTP_CODE_OK
+        ));
+        Z_ASSERT_LSTREQUAL(LSTR_SB_V(&zhttpd_g.payload), text);
+
+        /* The identity encoding changes nothing. */
+        Z_HELPER_RUN(zhttpd_query_status(
+            t_lstr_fmt(
+                "GET /zchk HTTP/1.1\r\n"
+                "Host: 127.0.0.1\r\n"
+                "Content-Encoding: identity\r\n"
+                "Transfer-Encoding: identity\r\n"
+                "Content-Length: %d\r\n"
+                "\r\n"
+                "%*pM",
+                text.len, LSTR_FMT_ARG(text)
+            ),
+            HTTP_CODE_OK
+        ));
+        Z_ASSERT_LSTREQUAL(LSTR_SB_V(&zhttpd_g.payload), text);
+
+        Z_HELPER_RUN(zhttpd_query_status(
+            t_lstr_fmt(
+                "GET /zchk HTTP/1.1\r\n"
+                "Host: 127.0.0.1\r\n"
+                "Content-Encoding: gzip\r\n"
+                "Content-Length: %d\r\n"
+                "\r\n"
+                "%*pM",
+                text.len, LSTR_FMT_ARG(text)
+            ),
+            HTTP_CODE_BAD_REQUEST
+        ));
+        Z_ASSERT(lstr_contains(
+            LSTR_SB_V(&zhttpd_g.read_buf), LSTR("Invalid compressed data")
+        ));
+
+        zhttpd_cleanup();
     } Z_TEST_END;
 
     Z_TEST(static_file, "serve a regular file of a static directory") {
         t_scope;
         /* Sun, 09 Sep 2001 01:46:40 GMT */
-        const struct timespec old[2] = {{.tv_sec = 1000000000},
-                                        {.tv_sec = 1000000000}};
+        const struct timespec old[2] = {
+            {.tv_sec = 1000000000}, {.tv_sec = 1000000000}
+        };
         lstr_t answer;
         char *big;
 
@@ -11116,7 +11392,8 @@ Z_GROUP_EXPORT(httpd) {
         answer = LSTR_SB_V(&zhttpd_g.read_buf);
         Z_ASSERT(lstr_startswith(answer, LSTR("HTTP/1.1 200 OK\r\n")));
         Z_ASSERT(
-            lstr_contains(answer, LSTR("\r\nContent-Type: text/plain\r\n")));
+            lstr_contains(answer, LSTR("\r\nContent-Type: text/plain\r\n"))
+        );
         Z_ASSERT(lstr_contains(answer, LSTR("\r\nContent-Length: 5\r\n")));
         /* A file modified less than 10 seconds ago may change again within
          * the same second: its ETag is weak. */
@@ -11131,24 +11408,28 @@ Z_GROUP_EXPORT(httpd) {
 
         Z_ASSERT_N(utimensat(
             AT_FDCWD, t_fmt("%*pM/hello.txt", LSTR_FMT_ARG(z_tmpdir_g)), old,
-            0));
+            0
+        ));
         Z_HELPER_RUN(zhttpd_static_query("GET", "/hello.txt"));
         answer = LSTR_SB_V(&zhttpd_g.read_buf);
         Z_ASSERT(lstr_contains(
             answer,
-            LSTR("\r\nLast-Modified: Sun, 09 Sep 2001 01:46:40 GMT\r\n")));
+            LSTR("\r\nLast-Modified: Sun, 09 Sep 2001 01:46:40 GMT\r\n")
+        ));
         Z_ASSERT(lstr_contains(answer, LSTR("\r\nETag: \"")));
 
         /* A big file is mapped instead of read. */
         big = t_new_raw(char, 32 << 10);
         memset(big, 'b', 32 << 10);
         Z_HELPER_RUN(
-            zhttpd_static_add_file("big.bin", LSTR_INIT_V(big, 32 << 10)));
+            zhttpd_static_add_file("big.bin", LSTR_INIT_V(big, 32 << 10))
+        );
         Z_HELPER_RUN(zhttpd_static_query("GET", "/big.bin"));
         answer = LSTR_SB_V(&zhttpd_g.read_buf);
         Z_ASSERT(lstr_startswith(answer, LSTR("HTTP/1.1 200 OK\r\n")));
         Z_ASSERT(
-            lstr_contains(answer, LSTR("\r\nContent-Length: 32768\r\n")));
+            lstr_contains(answer, LSTR("\r\nContent-Length: 32768\r\n"))
+        );
         Z_ASSERT(lstr_endswith(answer, LSTR_INIT_V(big, 32 << 10)));
 
         zhttpd_cleanup();
@@ -11162,18 +11443,21 @@ Z_GROUP_EXPORT(httpd) {
         Z_ASSERT_N(symlink("/dev/null", t_fmt("%s/null", sub)));
 
         Z_HELPER_RUN(zhttpd_static_query("GET", "/missing.txt"));
-        Z_ASSERT(lstr_startswith(LSTR_SB_V(&zhttpd_g.read_buf),
-                                 LSTR("HTTP/1.1 404 Not Found\r\n")));
+        Z_ASSERT(lstr_startswith(
+            LSTR_SB_V(&zhttpd_g.read_buf), LSTR("HTTP/1.1 404 Not Found\r\n")
+        ));
 
         /* A directory is only listed when its path ends with a slash. */
         Z_HELPER_RUN(zhttpd_static_query("GET", "/sub"));
-        Z_ASSERT(lstr_startswith(LSTR_SB_V(&zhttpd_g.read_buf),
-                                 LSTR("HTTP/1.1 404 Not Found\r\n")));
+        Z_ASSERT(lstr_startswith(
+            LSTR_SB_V(&zhttpd_g.read_buf), LSTR("HTTP/1.1 404 Not Found\r\n")
+        ));
 
         /* A device is not served. */
         Z_HELPER_RUN(zhttpd_static_query("GET", "/sub/null"));
-        Z_ASSERT(lstr_startswith(LSTR_SB_V(&zhttpd_g.read_buf),
-                                 LSTR("HTTP/1.1 404 Not Found\r\n")));
+        Z_ASSERT(lstr_startswith(
+            LSTR_SB_V(&zhttpd_g.read_buf), LSTR("HTTP/1.1 404 Not Found\r\n")
+        ));
 
         zhttpd_cleanup();
     } Z_TEST_END;
@@ -11208,7 +11492,8 @@ Z_GROUP_EXPORT(httpd) {
             Z_HELPER_RUN(zhttpd_static_query("GET", t_fmt("/%s", t->file)));
             Z_ASSERT(
                 lstr_contains(LSTR_SB_V(&zhttpd_g.read_buf), LSTR(t->hdrs)),
-                "%s: %*pM", t->file, SB_FMT_ARG(&zhttpd_g.read_buf));
+                "%s: %*pM", t->file, SB_FMT_ARG(&zhttpd_g.read_buf)
+            );
         }
 
         zhttpd_cleanup();
@@ -11229,11 +11514,14 @@ Z_GROUP_EXPORT(httpd) {
         answer = LSTR_SB_V(&zhttpd_g.read_buf);
         Z_ASSERT(lstr_startswith(answer, LSTR("HTTP/1.1 200 OK\r\n")));
         Z_ASSERT(
-            lstr_contains(answer, LSTR("\r\nContent-Type: text/html\r\n")));
+            lstr_contains(answer, LSTR("\r\nContent-Type: text/html\r\n"))
+        );
         Z_ASSERT(
-            lstr_contains(answer, LSTR("<a href=\"a.txt\">a.txt</a><br>")));
+            lstr_contains(answer, LSTR("<a href=\"a.txt\">a.txt</a><br>"))
+        );
         Z_ASSERT(
-            lstr_contains(answer, LSTR("<a href=\"inner/\">inner/</a><br>")));
+            lstr_contains(answer, LSTR("<a href=\"inner/\">inner/</a><br>"))
+        );
         Z_ASSERT(!lstr_contains(answer, LSTR("hidden")));
         Z_ASSERT(!lstr_contains(answer, LSTR("link")));
         Z_ASSERT(lstr_endswith(answer, LSTR("</body></html>\r\n")));
