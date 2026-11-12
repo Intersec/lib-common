@@ -19,6 +19,7 @@
 #include <netdb.h>
 #include <lib-common/el.h>
 #include <lib-common/log.h>
+#include <lib-common/sctp-tools.h>
 #include <lib-common/net.h>
 #include <lib-common/thr.h>
 #include <lib-common/unix.h>
@@ -579,6 +580,53 @@ Z_GROUP_EXPORT(sctp) {
         Z_ASSERT_EQ(logs->len, 1);
         Z_ASSERT_LSTREQUAL(logs->tab[0].msg, LSTR("SCTP_SHUTDOWN_EVENT"));
 #endif
+    } Z_TEST_END;
+} Z_GROUP_END;
+
+/* }}} */
+/* {{{ sctp_tools */
+
+static int z_sctp_tools_on_accept(sctp_conn_t *conn)
+{
+    return 0;
+}
+
+static int
+z_sctp_tools_on_data(sctp_conn_t *conn, const sb_t *data, bool no_more_msgs)
+{
+    return 0;
+}
+
+static void z_sctp_tools_on_disconnect(sctp_conn_t *conn)
+{
+    (*(int *)conn->priv)++;
+}
+
+Z_GROUP_EXPORT(sctp_tools) {
+    Z_TEST(close_listener, "closing a listener calls on_disconnect_cb") {
+        lstr_t addr = LSTR_IMMED("127.0.0.1");
+        lstr__array_t addrs = IOP_TYPED_ARRAY(lstr, &addr, 1);
+        int nb_disconnects = 0;
+        sctp_conn_t *listener;
+        int fd;
+
+        fd = socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP);
+        if (fd < 0) {
+            Z_SKIP("the kernel does not support SCTP");
+        }
+        p_close(&fd);
+
+        /* The disconnection callback gets the listening context: its
+         * private data is the counter. */
+        listener = sctp_listen(
+            &addrs, 0, 1 << 16, LSTR("srv"), &nb_disconnects,
+            &z_sctp_tools_on_accept, &z_sctp_tools_on_data,
+            &z_sctp_tools_on_disconnect
+        );
+        Z_ASSERT_P(listener);
+        sctp_conn_close(&listener);
+        Z_ASSERT_NULL(listener);
+        Z_ASSERT_EQ(nb_disconnects, 1);
     } Z_TEST_END;
 } Z_GROUP_END;
 

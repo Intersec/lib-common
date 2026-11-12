@@ -52,8 +52,9 @@ typedef int (*sctp_on_connect_f)(
  *
  * This callback is used on the active connections. This includes contexts
  * returned by the function \fn sctp_connect() and contexts provided by the \p
- * sctp_on_accept_f callback. This excludes the listening contexts that are
- * returned by the \fn sctp_listen() function.
+ * sctp_on_accept_f callback. Closing a listening context of the
+ * \fn sctp_listen() function also calls this callback, with the listening
+ * context.
  *
  * The connection can be closed when an error is encountered so this might not
  * be trigerred by the \fn sctp_conn_close() function nor by the remote
@@ -134,8 +135,8 @@ typedef struct sctp_conn_t {
  * The returned context needs to be deallocated eventually.
  *
  * The purpose of the returrned context is to listen for new connections. It
- * doesn't allow the user to send messages and the disconnection callback will
- * not be called for this context.
+ * doesn't allow the user to send messages. Closing this context calls the
+ * disconnection callback with this context.
  *
  * \param[in] addrs  addresses to listen to, multiple IPs means multi-homing
  * \param[in] port  the port to listen to
