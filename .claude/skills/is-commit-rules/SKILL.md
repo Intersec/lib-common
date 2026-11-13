@@ -170,6 +170,12 @@ verdict. **Optional for non-bugs:** a harmless inefficiency poses no
 backport question — a minimal "Comes from <SHA1>" if already
 investigated.
 
+**An unmerged commit:** cite it by its `Change-Id`. A commit of
+another series, a change under review or the source of a cherry-pick
+gets a new SHA1 at each rebase; its `Change-Id` stays the same. If
+`git branch --remotes --contains <sha1>` lists no `origin/` branch, the
+commit is not merged.
+
 **How to investigate:** `git log -S'<buggy line>' -- <file>` (pickaxe),
 `git blame -L`, `git merge-base --is-ancestor <sha> <branch>`; beware
 file moves (`--follow`). **Pickaxe trap:** `-S` finds the last commit
@@ -260,6 +266,18 @@ refer to something the reader can picture?
 - **A properly defined feature** is one commit carrying everything it
   needs (implementation, tests, and the rest): reviewable and
   revertable as a unit.
+
+## Rule 13 — Name no product, customer or internal tool in lib-common
+
+This rule applies only to commits in the lib-common repository.
+Product repositories link the same skill, and their commits can name
+the product.
+
+lib-common is public. Never name a product that uses it, a customer or
+an internal tool: not in a commit message, a code comment, a test name
+or a document. Describe the user by its role ("a program that embeds
+the IOP runtime"), or delete the sentence. Facts about a product go in
+the review or the ticket.
 
 ## Before you commit
 
