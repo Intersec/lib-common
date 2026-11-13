@@ -21,6 +21,13 @@ Use these instead of explicit `if` checks when no cleanup is needed before
 returning. When cleanup is required, use explicit `if` + `goto` cleanup,
 or the `defer` macro (see `core/macros.h`).
 
+## Hash tables
+
+The walk order of a `qh_t` or a `qm_t` is not the insertion order, and
+it changes when the hash function changes. If you hash or compare a
+value built from a qhash walk (`iop_hash_sha256()`, a reference file),
+sort its arrays first (`dsort32()`, `dsort64()`, `qv_sort()`).
+
 ## Forbidden functions
 
 - Memory: `malloc`, `free`, `realloc`, `calloc`, `alloca` — use
