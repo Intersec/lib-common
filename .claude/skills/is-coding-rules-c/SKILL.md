@@ -30,3 +30,20 @@ or the `defer` macro (see `core/macros.h`).
   — no single replacement; pick per context: `sb_t` builder
   (`sb_add*`, `sb_addf`), `pstream_t` reader, or `snprintf` for
   bounded writes into a plain buffer.
+- Random numbers: never write your own generator. Use `rand32()`,
+  `rand64()`, `rand_range()` or `rand_ranged()` (`core/stdlib.h`).
+  If an attacker must not predict the value (token, salt, nonce), use
+  `crypto_rand_bytes()` or `crypto_strrand()`.
+
+## `t_scope`
+
+A function that calls a `t_` function declares `t_scope`, unless its
+own name starts with `t_`. The `t_` prefix means that the function
+returns memory on the t_stack to its caller, so the caller's
+`t_scope` frees it. The `t-scope-check` rule of ast-grep refuses the
+commit if `t_scope` is missing.
+
+Declare `t_scope` in the deepest block that holds the `t_` calls, not
+always at the top of the function. If a loop allocates at each
+iteration, put `t_scope` in the loop body: each iteration then frees
+its memory.
