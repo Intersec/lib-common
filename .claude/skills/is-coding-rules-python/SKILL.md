@@ -25,6 +25,9 @@ packages, `uv.lock` pins them, and the environment lives in `.venv/`.
   The system `ruff` or `pyrefly` can have a different version.
 - uv never downloads a Python interpreter. `requires-python` in
   `pyproject.toml` sets the supported versions.
+- `python -I` ignores `PYTHONPATH`. If you use `PYTHONPATH` to load
+  another build of `iopy`, run `python -s` instead, and print
+  `iopy.__file__` to check which module loaded.
 
 ## Python version
 
@@ -116,6 +119,12 @@ To generate them, run `waf iop-pystubs` at the root of the project. It
 builds only the IOP DSOs that have a `pystub_path=`, and writes each
 stub in that directory.
 
+The name of a stub module is not unique. Two projects can define an IOP
+package with the same name, and a DSO can have the name of a package.
+Their stubs are then the same module, and the first one in the search
+path wins. If pyrefly does not find a type that the `.iop` file
+defines, check which stub file it loaded.
+
 ### Use the stubs
 
 The stubs exist only for the type checker. Import them under
@@ -147,8 +156,12 @@ def get_field1(obj: 'test__iop.ClassA') -> int:
   dict form, and `Struct_ParamType` for each value that the constructor
   accepts. `README-python3.adoc` lists the types for the interfaces,
   the RPCs and the modules.
+- `Struct_DictType` is the strict type of the `to_dict()` result: for
+  example, it requires each array. Type a dict that you pass to a
+  constructor or to an RPC as `Struct_ParamDictType`.
 - An optional IOP field has a type as if it is always present. Before
   you read it, check it with `hasattr()`.
 - If a dict literal for an IOP class gives an unclear `no-matching-overload`
-  error, assign the dict to a variable typed `'<pkg>__iop.X_DictType'`
-  first. pyrefly then names the wrong key.
+  error, assign the dict to a variable typed
+  `'<pkg>__iop.X_ParamDictType'` first. pyrefly then names the wrong
+  key.
