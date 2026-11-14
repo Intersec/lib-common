@@ -128,10 +128,12 @@ static int time_parse_iso8601_tok(pstream_t *ps, int *nb, int *type)
 
 static int time_tm_add(int *field, int nb)
 {
-    if (__builtin_add_overflow(*field, nb, field)) {
+    /* XXX: no __builtin_add_overflow(): gcc 4.8 of CentOS 7 lacks it. */
+    if (nb > 0 ? *field > INT_MAX - nb : *field < INT_MIN - nb) {
         e_debug("invalid relative date: overflow");
         return -1;
     }
+    *field += nb;
     return 0;
 }
 
