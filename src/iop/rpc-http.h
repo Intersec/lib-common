@@ -787,13 +787,17 @@ typedef struct http_iop_channel_cfg_t {
      */
     opt_u32_t max_connections;
 
-    /** Maximum time allowed for a connection to etablish before a query is
-     * automatically cancelled, in milliseconds.
+    /** Maximum time that a query waits for a ready connection, in
+     * milliseconds. When it expires, the query fails with IC_MSG_TIMEDOUT.
+     *
+     * The query waits while a connection establishes, and also while every
+     * connection is busy.
      *
      * Default is 10 000 milliseconds, 10 seconds.
      *
-     * Once the connection has been established, iop_cfg->noact_delay is used
-     * to determine the inactivity timeout of the connection.
+     * Once the query is sent, this timeout does not apply any more:
+     * iop_cfg->noact_delay determines the inactivity timeout of the
+     * connection.
      */
     opt_u32_t connection_timeout_msec;
 

@@ -41,6 +41,7 @@ static struct {
     bool query_answered;
     int queries_answered;
     int queries_ok;
+    int queries_timedout;
     int query_conn_error;
     ic_status__t query_status;
     http_code_t query_code;
@@ -199,6 +200,9 @@ static void IOP_HTTP_RPC_CB(tstiop__t, iface, f)
     _G.query_status = status;
     _G.query_code = OPT_DEFVAL(http_code, 0);
     _G.queries_answered++;
+    if (status == IC_MSG_TIMEDOUT) {
+        _G.queries_timedout++;
+    }
 
     if (status == IC_MSG_OK) {
         const httpc_qinfo_t *qinfo = msg->query.qinfo;
@@ -411,6 +415,38 @@ static int z_iop_http_query_waiting_for_closing_conn(const iop_env_t *iop_env)
     Z_HELPER_END;
 }
 
+/* The connection starts the first query, and its answer takes longer than
+ * the connection timeout. The two other queries wait for a connection
+ * longer than that timeout: they must time out, and not wait for the
+ * answer to the first one.
+ */
+static int z_iop_http_query_waiting_times_out(const iop_env_t *iop_env)
+{
+    _G.query_conn_error = 0;
+    _G.queries_answered = 0;
+    _G.queries_ok = 0;
+    _G.queries_timedout = 0;
+    _G.response_time = 10;
+
+    Z_HELPER_RUN(z_iop_http_create(iop_env, 1, 5));
+
+    z_iop_http_query(20);
+    z_iop_http_query(21);
+    z_iop_http_query(22);
+    el_wait_until(_G.queries_answered == 3, 500);
+
+    Z_ASSERT_EQ(_G.queries_answered, 3);
+    /* On a slow host, the first query can also time out before the
+     * connection is ready. */
+    Z_ASSERT_LE(_G.queries_ok, 1, "the waiting queries did not time out");
+    Z_ASSERT_GE(_G.queries_timedout, 2);
+    Z_ASSERT_EQ(_G.query_conn_error, 0);
+
+    Z_HELPER_RUN(z_iop_http_finalize());
+
+    Z_HELPER_END;
+}
+
 /* {{{ SOAP */
 
 #define SOAP_QUERY(body)                                                     \
@@ -560,6 +596,12 @@ static void z_iop_http_tests(http_mode_t http_mode)
     Z_TEST(query_waiting_for_closing_conn,
            "queries waiting while the only connection closes, twice") {
         Z_HELPER_RUN(z_iop_http_query_waiting_for_closing_conn(iop_env));
+    } Z_TEST_END;
+
+    Z_TEST(query_waiting_times_out,
+           "queries still waiting after a connection starts one of them "
+           "time out") {
+        Z_HELPER_RUN(z_iop_http_query_waiting_times_out(iop_env));
     } Z_TEST_END;
 
     Z_TEST(soap_query, "SOAP query with a resolved RPC") {

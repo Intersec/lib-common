@@ -145,20 +145,18 @@ static int http_iop_get_ready_remote(
 
 static void http_iop_restart_messages(http_iop_channel_t *channel)
 {
-    htlist_t temp;
-
-    htlist_move(&temp, &channel->queries_waiting_conn);
-    while (!htlist_is_empty(&temp)) {
+    while (!htlist_is_empty(&channel->queries_waiting_conn)) {
         http_iop_channel_remote_t *remote;
         httpc_t *httpc;
         http_iop_msg_t *msg;
 
         if (http_iop_get_ready_remote(channel, false, &remote, &httpc) < 0) {
-            htlist_splice(&channel->queries_waiting_conn, &temp);
             return;
         }
 
-        msg = htlist_pop_entry(&temp, http_iop_msg_t, link);
+        msg = htlist_pop_entry(
+            &channel->queries_waiting_conn, http_iop_msg_t, link
+        );
         http_iop_start_msg(channel, remote, httpc, msg, msg->args);
     }
 }
