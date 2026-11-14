@@ -160,7 +160,7 @@ fn t_farch_unarchive_lstr<'t>(t_scope: &'t TScope, entry: &farch_entry_t) -> Bor
     lstr::from_bytes(t_farch_unarchive_buf(t_scope, entry))
 }
 
-/// Get the entry corresponding to the filename
+/// Get the entry corresponding to the filename.
 unsafe fn farch_get_entry(
     files: *const farch_entry_t,
     name: *const c_char,

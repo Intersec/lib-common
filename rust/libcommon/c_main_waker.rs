@@ -214,7 +214,7 @@ where
 ///
 /// # Arguments
 ///
-/// `future` - a future to execute on the main C thread
+/// `future` - a future to execute on the main C thread.
 ///
 /// `on_done` - a function that runs once the `future` completes, taking
 /// `future`'s output as an argument.

@@ -226,7 +226,7 @@ pub trait StructUnion: Base {
         Err(last_iop_error())
     }
 
-    /// Export the IOP struct or union as JSON
+    /// Export the IOP struct or union as JSON.
     fn as_json(&self) -> String {
         SB_1k!(sb);
 
@@ -237,7 +237,7 @@ pub trait StructUnion: Base {
         sb.to_string()
     }
 
-    /// Export the IOP struct or union as YAML
+    /// Export the IOP struct or union as YAML.
     fn as_yaml(&self) -> String {
         TScope::scope(|_t_scope| {
             SB_1k!(sb);

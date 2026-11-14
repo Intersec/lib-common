@@ -59,7 +59,7 @@ use crate::bindings::{
     MEM_RAW, mem_stack_pool_pop, mem_stack_pool_push, mp_imalloc, t_pool, t_stack_pool,
 };
 
-/// Rust representation of a `TScope`
+/// Rust representation of a `TScope`.
 pub struct TScope {
     /// Frame of the `t_pool` stack that the scope allocates on.
     frame: *const c_void,

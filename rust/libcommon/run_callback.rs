@@ -252,7 +252,7 @@ where
 // }}}
 // {{{ run_callback
 
-/// Run the input function in `main C event loop` and return a `CallbackFut<T>`
+/// Run the input function in `main C event loop` and return a `CallbackFut<T>`.
 ///
 /// # Arguments
 ///

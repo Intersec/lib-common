@@ -94,7 +94,7 @@ fn set_readonly(path: &Path, readonly: bool) -> io::Result<()> {
     fs::set_permissions(path, permissions)
 }
 
-/// Write the file and set it as read only after write
+/// Write the file and set it as read only after write.
 fn write_read_only_file<F>(path: &Path, write_cb: F) -> Result<(), Box<dyn error::Error>>
 where
     F: FnOnce() -> Result<(), Box<dyn error::Error>>,
@@ -774,7 +774,7 @@ impl WafBuild {
 
     /// Print the cargo instructions for the compilation of the package using this library.
     ///
-    /// See <https://doc.rust-lang.org/cargo/reference/build-scripts.html#outputs-of-the-build-script>
+    /// See <https://doc.rust-lang.org/cargo/reference/build-scripts.html#outputs-of-the-build-script>.
     pub fn print_cargo_instructions(&self) {
         let waf_cflags = format!("{:?}", self.json_env.cflags);
         let waf_defines = format!("{:?}", self.json_env.defines);

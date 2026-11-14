@@ -53,18 +53,18 @@ struct FarchEntry {
     pub nb_chunks: i32,
 }
 
-/// Processes a farch script
+/// Processes a farch script.
 #[derive(Debug, Parser)]
 #[command(name = "farch", about = "Processes a farch script")]
 struct Opts {
-    /// The farch script file to process
+    /// The farch script file to process.
     script: PathBuf,
 
-    /// Output file
+    /// Output file.
     #[arg(short, long, value_name = "FILE")]
     out: Option<PathBuf>,
 
-    /// Be verbose
+    /// Be verbose.
     #[arg(short, long, action = clap::ArgAction::SetTrue)]
     verbose: bool,
 }

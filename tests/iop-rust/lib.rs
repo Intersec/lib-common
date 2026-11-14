@@ -816,7 +816,7 @@ mod iop_tests {
     // }}}
     // {{{ Unions manipulation
 
-    /// Test union variants holding a reference to the value they carry
+    /// Test union variants holding a reference to the value they carry.
     #[test]
     #[allow(clippy::float_cmp)]
     fn iop_union_ref_variants() {
@@ -869,7 +869,7 @@ mod iop_tests {
                                      if b == 57)));
     }
 
-    /// Test union variants holding their value directly
+    /// Test union variants holding their value directly.
     #[test]
     fn iop_union_value_variants() {
         // scalar field

@@ -102,7 +102,7 @@ struct TokioCMod {
 ///
 /// # Arguments
 ///
-/// `future` - the async task to execute on the `TOKIO_RUNTIME`
+/// `future` - the async task to execute on the `TOKIO_RUNTIME`.
 ///
 /// # Returns
 ///
