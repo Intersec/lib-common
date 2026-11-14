@@ -307,11 +307,9 @@ impl Logger<'_> {
             );
         }
     }
-}
 
-// {{{ Dynamic logger constructors
+    // {{{ Dynamic logger constructors
 
-impl Logger<'_> {
     /// Create a new owned logger with a parent.
     ///
     /// This function allocates a new logger using `logger_new`.
@@ -388,9 +386,10 @@ impl Logger<'_> {
             _marker: PhantomData,
         }
     }
+
+    // }}}
 }
 
-// }}}
 // {{{ Static logger constructors
 
 /// Helper to create an initialized `logger_t` for static loggers.

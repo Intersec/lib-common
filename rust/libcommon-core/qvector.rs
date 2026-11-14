@@ -1801,7 +1801,7 @@ mod tests {
         let clone = vec.clone();
 
         assert_eq!(vec, clone);
-        assert!(vec == [0, 1, 2, 3]);
+        assert_eq!(vec, [0, 1, 2, 3]);
         assert_eq!(clone.as_slice(), &[0, 1, 2, 3]);
     }
 

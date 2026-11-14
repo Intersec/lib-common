@@ -1018,7 +1018,6 @@ pub const fn empty_raw() -> lstr_t {
 #[allow(clippy::redundant_test_prefix)]
 mod tests {
     use std::collections::{HashMap, HashSet};
-    use std::convert::TryFrom as _;
 
     use super::*;
     use crate::mem_stack::TScope;
