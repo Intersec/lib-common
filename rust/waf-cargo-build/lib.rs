@@ -725,16 +725,23 @@ impl WafBuild {
     /// Unexpected missing or wrong environment variables.
     pub fn read_build_env() -> Result<Self, Box<dyn error::Error>> {
         let out_dir = PathBuf::from(env::var("OUT_DIR")?);
-        // The out directory is located in the cargo build directory in
-        // 'target/<profile>/build/<pkg-name>-<obj-hash>/out.
-        // We want to get 'target/<profile>'.
+        // Since Cargo 1.100, the out directory is
+        // 'target/<profile>/build/<pkg-name>/<hash>/out'. We want 'target/<profile>'.
+        // The layout of the build directory is internal to Cargo, so check the 'build'
+        // component: a wrong profile name silently drops the '-pic' flags.
         let cargo_build_dir = out_dir
-            .parent()
-            .ok_or_else(|| "missing parent of OUTDIR".to_owned())?
-            .parent()
-            .ok_or_else(|| "missing parent of parent of OUTDIR".to_owned())?
-            .parent()
-            .ok_or_else(|| "missing parent of parent of parent of OUTDIR".to_owned())?;
+            .ancestors()
+            .nth(3)
+            .filter(|dir| dir.ends_with("build"))
+            .and_then(Path::parent)
+            .ok_or_else(|| {
+                format!(
+                    "unexpected layout of OUT_DIR `{}`, expected \
+                     `<target>/<profile>/build/<pkg-name>/<hash>/out`: check that cargo is \
+                     the pinned Rust version, then run waf configure again",
+                    out_dir.display()
+                )
+            })?;
 
         let profile_name = cargo_build_dir
             .file_name()

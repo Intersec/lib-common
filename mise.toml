@@ -8,7 +8,7 @@
 # configure_tool_manager() in the wscript, which exports MISE_PYTHON_VERSION
 # or MISE_DISABLE_TOOLS.
 uv = '0.7.2'
-rust = '1.92.0'
+rust = '1.100.0'
 
 [settings]
 # Only source the virtual environment, never create it: creating it is the

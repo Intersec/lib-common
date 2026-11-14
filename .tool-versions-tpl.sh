@@ -52,5 +52,5 @@ cat <<EOF
 
 python $TOOL_VERSIONS_PYTHON
 uv 0.7.2
-rust 1.92.0
+rust 1.100.0
 EOF

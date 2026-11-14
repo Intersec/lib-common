@@ -35,7 +35,7 @@ SCRIPT_DIR = Path(__file__).parent
 RE_ANSI = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
 
 # Examples of a line we want to match:
-# Running unittests zcargo.rs (/.cargo/target/debug/deps/zcargo-7838fa10588bc85e)
+# Running unittests zcargo.rs (/.cargo/target/debug/build/zcargo/7838fa10588bc85e/out/zcargo-7838fa10588bc85e)
 RE_TESTS_INTRO = re.compile(
     r'^\s*Running unittests (?P<file>[^ ]+)\s*\((?P<path>[^)]+)\)\s*$'
 )

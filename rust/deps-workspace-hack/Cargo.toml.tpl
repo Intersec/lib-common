@@ -21,8 +21,11 @@ name = "deps-workspace-hack"
 edition.workspace = true
 publish.workspace = true
 
-[lints]
-workspace = true
+# The crate uses none of its dependencies: it only lists them, so that Cargo
+# unifies their features. The workspace lints cannot be combined with an
+# override. The crate has no code, so it needs none of them.
+[lints.cargo]
+unused_dependencies = "allow"
 
 [lib]
 path = "lib.rs"
