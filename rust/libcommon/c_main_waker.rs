@@ -166,7 +166,7 @@ where
             // SAFETY: `task` is only ever accessed here in poll_future, and the
             // atomic state machine guarantees at most one poll_future runs at a
             // time, so this exclusive borrow is unique.
-            let slot = unsafe { &mut *self.task.get() };
+            let slot = unsafe { self.task.as_mut_unchecked() };
 
             // The task was already taken (the future has completed): mark the
             // state Done and stop.

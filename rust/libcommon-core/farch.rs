@@ -29,7 +29,6 @@ use crate::bindings::{lstr_obfuscate, lstr_t, pstream_t, qlzo1x_decompress_safe}
 #[allow(clippy::module_name_repetitions)]
 pub use crate::bindings::farch_entry_t;
 use crate::c_module;
-use crate::helpers::slice_assume_init_mut;
 use crate::lstr::{self, AsRawLstr, BorrowedBytesLstr, UnsafeBytesLstr};
 use crate::mem_stack::TScope;
 
@@ -92,7 +91,7 @@ fn t_farch_aggregate<'t>(t_scope: &'t TScope, entry: &farch_entry_t) -> Option<&
         contents_ptr_1.add(entry_compressed_size).write(b'\0');
     }
 
-    let contents_1 = unsafe { slice_assume_init_mut(contents_uninit_1) };
+    let contents_1 = unsafe { contents_uninit_1.assume_init_mut() };
 
     let contents = &mut contents_1[..entry_compressed_size];
 
@@ -130,7 +129,7 @@ fn t_farch_unarchive_opt<'t>(t_scope: &'t TScope, entry: &farch_entry_t) -> Opti
         res_ptr_1.add(entry_size).write(b'\0');
     }
 
-    let res_1 = unsafe { slice_assume_init_mut(res_uninit_1) };
+    let res_1 = unsafe { res_uninit_1.assume_init_mut() };
 
     let res = &res_1[..entry_size];
 
@@ -206,13 +205,9 @@ fn farch_unarchive_persist_ref(entry: &farch_entry_t) -> lstr_t {
             let mut buf_uninit = Box::<[u8]>::new_uninit_slice(t_buf.len() + 1);
 
             let (buf_uninit_entry, buf_uninit_null_char) = buf_uninit.split_at_mut(t_buf.len());
-            let buf_uninit_entry_ptr: *mut MaybeUninit<u8> = buf_uninit_entry.as_mut_ptr();
-            let buf_entry_ptr: *mut u8 = buf_uninit_entry_ptr.cast();
 
             // Copy t_buf to the buffer.
-            unsafe {
-                buf_entry_ptr.copy_from_nonoverlapping(t_buf.as_ptr(), t_buf.len());
-            }
+            buf_uninit_entry.write_copy_of_slice(t_buf);
 
             // Add the null character at the end.
             buf_uninit_null_char[0].write(b'\0');

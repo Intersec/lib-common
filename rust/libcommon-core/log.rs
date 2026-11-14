@@ -529,17 +529,13 @@ unsafe impl Sync for Logger<'_> {}
 
 /// Macro to get the current function name.
 ///
-/// Uses `std::any::type_name` on a nested function to derive the enclosing function's path.
+/// Uses the type name of a nested function to derive the enclosing function's path.
 /// Returns the full path (e.g., `module::submodule::function_name`).
 #[macro_export]
 macro_rules! function_name {
     () => {{
         fn f() {}
-        fn type_name_of<T>(_: T) -> &'static str {
-            ::std::any::type_name::<T>()
-        }
-        let name = type_name_of(f);
-        name.strip_suffix("::f").unwrap_or(name)
+        ::std::any::type_name_of_val(&f).trim_suffix("::f")
     }};
 }
 

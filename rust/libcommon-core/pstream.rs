@@ -65,8 +65,8 @@ impl pstream_t {
         let len = unsafe {
             self.__bindgen_anon_2
                 .b_end
-                .offset_from(self.__bindgen_anon_1.b)
-        } as usize;
+                .offset_from_unsigned(self.__bindgen_anon_1.b)
+        };
 
         unsafe { slice_from_nullable_raw_parts(ptr, len) }
     }
