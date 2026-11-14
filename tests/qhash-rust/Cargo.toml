@@ -33,5 +33,6 @@ doc = false
 [build-dependencies]
 waf-cargo-build = { path = "../../rust/waf-cargo-build" }
 
-[dependencies]
+# Only the tests use libcommon: the library itself does not.
+[dev-dependencies]
 libcommon = { path = "../../rust/libcommon" }
