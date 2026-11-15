@@ -677,9 +677,14 @@ def sanitizer_add_toolchain(ctx: ConfigurationContext) -> None:
 def configure(ctx: ConfigurationContext) -> None:
     generate_deps_workspace_hack_cargo_toml(ctx)
 
-    ctx.find_program('cargo', var='CARGO')
-    ctx.find_program('rustup', var='RUSTUP')
-    ctx.find_program('rustc', var='RUSTC')
+    # Under ASDF, ~/.cargo/bin can come first in the PATH: its rustup proxies
+    # run the default rustup toolchain, not the version pinned for ASDF.
+    path_list = None
+    if ctx.env.TOOL_MANAGER == 'asdf':
+        path_list = [ctx.env.ASDF_SHIMS]
+    ctx.find_program('cargo', var='CARGO', path_list=path_list)
+    ctx.find_program('rustup', var='RUSTUP', path_list=path_list)
+    ctx.find_program('rustc', var='RUSTC', path_list=path_list)
 
     ctx.env.RUST_HOST_TRIPLE = get_rust_host_triple(ctx)
 
