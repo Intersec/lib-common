@@ -2341,6 +2341,7 @@ static iopc_field_t *parse_field_stmt(
     int tag;
 
     f = iopc_field_new();
+    qv_extend_tab(&f->attrs, attrs);
     f->loc = TK(pp, 0, goto error)->loc;
     f->snmp_is_in_tbl = iopc_is_snmp_tbl(st->type);
 
@@ -2395,7 +2396,7 @@ static iopc_field_t *parse_field_stmt(
     }
     f->name = dup_ident(TK(pp, 0, goto error));
 
-    if (iopc_attr_check(attrs, IOPC_ATTR_FORCE_FIELD_NAME, NULL) < 0) {
+    if (iopc_attr_check(&f->attrs, IOPC_ATTR_FORCE_FIELD_NAME, NULL) < 0) {
         if (strchr(f->name, '_')) {
             error_loc(
                 "identifier '%s' contains a _", TK(pp, 0, goto error)->loc,
@@ -2441,16 +2442,10 @@ static iopc_field_t *parse_field_stmt(
      * example for check_attr_type_field()), your code should be below this
      * line. */
 
-    tab_for_each_pos(pos, attrs) {
-        iopc_attr_t *attr = attrs->tab[pos];
-
+    tab_for_each_entry(attr, &f->attrs) {
         if (check_attr_type_field(attr, f, false) < 0) {
-            for (; pos < attrs->len; pos++) {
-                iopc_attr_delete(&attrs->tab[pos]);
-            }
             goto error;
         }
-        qv_append(&f->attrs, attr);
     }
 
     /* Looks for blacklisted keyword (after attribute has been parsed) */
@@ -3037,6 +3032,7 @@ static iopc_fun_t *parse_function_stmt(
     if ((check_dox_and_attrs)(pp, &fun_chunks, attrs, IOPC_ATTR_T_RPC) < 0) {
         goto error;
     }
+    qv_extend_tab(&fun->attrs, attrs);
 
     fun->loc = TK(pp, 0, goto error)->loc;
     if (CHECK(pp, 0, ITOK_INTEGER, goto error)) {
@@ -3054,8 +3050,6 @@ static iopc_fun_t *parse_function_stmt(
         error_loc("%*pM", TK(pp, 0, goto error)->loc, SB_FMT_ARG(&err));
         goto error;
     }
-
-    qv_extend_tab(&fun->attrs, attrs);
 
     if (!(fun->name = iopc_lower_ident(pp)) ||
         check_name(fun->name, TK(pp, 0, goto error)->loc, &fun->attrs) < 0 ||

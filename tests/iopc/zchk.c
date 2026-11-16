@@ -1790,6 +1790,21 @@ Z_GROUP_EXPORT(iopc_dso) {
         qm_wipe(iopc_env, &deps);
     } Z_TEST_END;
 
+    Z_TEST(build_error_attrs_owner, "invalid object after its attributes") {
+        QM(iopc_env, deps);
+
+        /* The parser must free the attributes of the field and of the RPC. */
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst;\nstruct A { @length(1) 0: string a; };",
+            "tag is too small"
+        ));
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst;\ninterface I { @alias(g) 0: f out void; };",
+            "tag is too small"
+        ));
+        qm_wipe(iopc_env, &deps);
+    } Z_TEST_END;
+
     Z_TEST(build_error_string, "unexpected char in a string") {
         QM(iopc_env, deps);
 
