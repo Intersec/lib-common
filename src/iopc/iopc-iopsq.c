@@ -1826,6 +1826,7 @@ iop_pkg_t *mp_iopsq_build_pkg(
         return NULL;
     }
 
+    iopc_typer_initialize();
     log_start_buffering_filter(false, LOG_ERR);
     if (iopc_resolve(iopc_pkg) < 0 || iopc_resolve_second_pass(iopc_pkg) < 0)
     {
@@ -1849,6 +1850,7 @@ iop_pkg_t *mp_iopsq_build_pkg(
     }
 
 end:
+    iopc_typer_shutdown();
     iopc_pkg_delete(&iopc_pkg);
     return pkg;
 }

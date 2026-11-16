@@ -555,6 +555,20 @@ static int z_write_file(const char *name, const char *content)
     Z_HELPER_END;
 }
 
+static int z_build_dso_error(
+    const qm_t(iopc_env) *deps, const char *src, const char *error
+)
+{
+    SB_1k(err);
+
+    Z_HELPER_RUN(z_write_file("tst.iop", src));
+    Z_ASSERT_NEG(iopc_dso_build(
+        z_tmpdir_g.s, false, "tst.iop", deps, z_tmpdir_g.s, &err
+    ));
+    Z_ASSERT(strstr(err.data, error), "%*pM", SB_FMT_ARG(&err));
+    Z_HELPER_END;
+}
+
 /* }}} */
 /* {{{ Z_GROUP */
 
@@ -1369,6 +1383,38 @@ Z_GROUP_EXPORT(iopsq) {
         );
     } Z_TEST_END;
 
+    Z_TEST(error_circular_dependency, "locations of a typer error") {
+        t_scope;
+        iop_env_ctx_scope(iop_env, iop_env_ctx);
+        SB_1k(err);
+        const iop__package__t *pkg_desc;
+
+        pkg_desc = t_load_package_from_file(
+            "error-circular-dependency.yml", iop_env, &err
+        );
+        Z_ASSERT_P(pkg_desc, "%pL", &err);
+        Z_ASSERT_NULL(
+            mp_iopsq_build_pkg(t_pool(), iop_env_ctx, pkg_desc, NULL, &err),
+            "unexpected success"
+        );
+        Z_ASSERT(strstr(err.data, "circular dependency"), "%pL", &err);
+
+        /* The error of the next build must not show the locations of the
+         * circular dependency. */
+        pkg_desc = t_load_package_from_file("error-misc.yml", iop_env, &err);
+        Z_ASSERT_P(pkg_desc, "%pL", &err);
+        Z_ASSERT_NULL(
+            mp_iopsq_build_mono_element_pkg(
+                t_pool(), iop_env_ctx, pkg_desc->elems.tab[0], NULL, &err
+            ),
+            "unexpected success"
+        );
+        Z_ASSERT_STREQUAL(
+            err.data, "failed to resolve the package: error: "
+                      "unable to find any pkg providing type `foo..Bar`"
+        );
+    } Z_TEST_END;
+
     Z_TEST(iop_type_to_iop, "test function 'iop_type_to_iop'") {
         iop__type__t res;
         struct {
@@ -1657,6 +1703,33 @@ Z_GROUP_EXPORT(iopc_dso) {
         }
         closedir(dir);
         Z_ASSERT_EQ(nb_files, 2);
+        qm_wipe(iopc_env, &deps);
+    } Z_TEST_END;
+
+    Z_TEST(build_error_locations, "locations of the errors of a build") {
+        t_scope;
+        SB_1k(err);
+        QM(iopc_env, deps);
+
+        /* After a circular dependency, the error of the next build must not
+         * show the locations of that dependency. */
+        qm_add(
+            iopc_env, &deps, "dep",
+            t_strdup("package dep;\nstruct B { tst.A a; };")
+        );
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst;\nstruct A { dep.B b; };\n",
+            "tst.iop:2:12:  from: in package tst, type A, field b needs "
+            "package dep"
+        ));
+        qm_clear(iopc_env, &deps);
+        Z_HELPER_RUN(z_write_file("tst.iop", "package tst;\nstruct A {"));
+        Z_ASSERT_NEG(iopc_dso_build(
+            z_tmpdir_g.s, false, "tst.iop", &deps, z_tmpdir_g.s, &err
+        ));
+        Z_ASSERT_STREQUAL(
+            err.data, "tst.iop:2:10: error: unexpected end of file"
+        );
         qm_wipe(iopc_env, &deps);
     } Z_TEST_END;
 

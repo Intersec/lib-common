@@ -1808,6 +1808,8 @@ void iopc_typer_initialize(void)
 void iopc_typer_shutdown(void)
 {
     qv_wipe(&_G.resolve_list);
+    /* The typer returns on an error without popping its locations. */
+    clear_loc();
 }
 
 /* {{{ Module */

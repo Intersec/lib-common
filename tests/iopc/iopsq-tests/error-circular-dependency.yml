@@ -1,0 +1,14 @@
+name: foo
+elems:
+  - !iopsq.Struct
+    name: A
+    fields:
+      - name: b
+        type:
+          typeName: B
+  - !iopsq.Struct
+    name: B
+    fields:
+      - name: a
+        type:
+          typeName: A
