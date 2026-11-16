@@ -627,6 +627,52 @@ static int z_main_queue_is_draining_test(void)
 
     /* The drain is over: back to false. */
     Z_ASSERT(!thr_main_queue_is_draining());
+    Z_HELPER_END;
+}
+
+/* }}} */
+/* {{{ Test the hooks of a thread started by pthread_create() */
+
+typedef struct z_pthread_create_res_t {
+    bool hooks_ran;
+    bool t_pool_ok;
+} z_pthread_create_res_t;
+
+static __thread bool z_thr_hooks_ran_g;
+
+static void z_thr_hooks_init(void)
+{
+    z_thr_hooks_ran_g = true;
+}
+thr_hooks(z_thr_hooks_init, NULL);
+
+static void *z_pthread_create_thr(void *arg)
+{
+    z_pthread_create_res_t *res = arg;
+
+    res->hooks_ran = z_thr_hooks_ran_g;
+    if (res->hooks_ran) {
+        /* Without the hooks, the thread has no t_pool and t_scope
+         * crashes. */
+        t_scope;
+
+        res->t_pool_ok = strequal(t_fmt("%d", 42), "42");
+    }
+    return NULL;
+}
+
+static int z_pthread_create_hooks(void)
+{
+    pthread_t thr;
+    z_pthread_create_res_t res = {0};
+
+    /* Call pthread_create() and not thr_create(): third-party libraries
+     * start their threads this way, and these threads need the hooks
+     * too. */
+    Z_ASSERT_ZERO(pthread_create(&thr, NULL, &z_pthread_create_thr, &res));
+    Z_ASSERT_ZERO(pthread_join(thr, NULL));
+    Z_ASSERT(res.hooks_ran, "the thread hooks did not run");
+    Z_ASSERT(res.t_pool_ok);
 
     Z_HELPER_END;
 }
@@ -809,6 +855,11 @@ Z_GROUP_EXPORT(thrjobs) {
 
     Z_TEST(main_queue_is_draining) {
         Z_HELPER_RUN(z_main_queue_is_draining_test());
+    } Z_TEST_END;
+
+    Z_TEST(pthread_create_hooks,
+           "the thread hooks run in a thread started by pthread_create()") {
+        Z_HELPER_RUN(z_pthread_create_hooks());
     } Z_TEST_END;
 
     MODULE_RELEASE(thr);

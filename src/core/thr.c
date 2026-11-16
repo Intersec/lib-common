@@ -26,9 +26,13 @@ struct thr_hooks thr_hooks_g = {
 };
 
 /*
- * This code gets pulled automatically as soon as pthread_create() is used
- * because we make our symbol strong and visible, and it then overrides the
- * libc one.
+ * This file defines a strong and visible pthread_create(), so the hooks run
+ * for every thread, including the threads that third-party libraries start.
+ * It overrides the pthread_create() of the libc. Under ASan and TSan, it
+ * also overrides the weak pthread_create() of the sanitizer runtime.
+ *
+ * Each thr_hooks() user references thr_hooks_g, so the linker pulls this
+ * file as soon as one hook exists.
  *
  * When we build a shared library, we export our own pthread_create and it
  * also overrides the libc one, meaning that the library can use all intersec
@@ -91,24 +95,46 @@ static void *thr_hooks_wrapper(void *data)
     return ret;
 }
 
+#if defined(__has_asan) || defined(__has_tsan)
+
+/* The sanitizer runtime must see each new thread to instrument it, so the
+ * threads start through its interceptor and not through the libc. The
+ * interception.h file of compiler-rt documents this name for the
+ * interceptors that override the sanitizer ones. The name exists in every
+ * supported LLVM version: it is a weak alias since LLVM 17, and the
+ * interceptor itself before.
+ */
+extern typeof(pthread_create) __interceptor_pthread_create;
+
+static typeof(pthread_create) *thr_get_real_pthread_create(void)
+{
+    return &__interceptor_pthread_create;
+}
+
+#else
+
+static typeof(pthread_create) *thr_get_real_pthread_create(void)
+{
+    static typeof(pthread_create) *real_pthread_create;
+
+    if (unlikely(!real_pthread_create)) {
+        real_pthread_create = dlsym(RTLD_NEXT, "pthread_create");
+    }
+    return real_pthread_create;
+}
+
+#endif
+
 int thr_create(
     pthread_t *restrict thread, const pthread_attr_t *restrict attr,
     void *(*fn)(void *), void *restrict arg
 )
 {
-    static typeof(pthread_create) *real_pthread_create;
+    typeof(pthread_create) *real_pthread_create;
     void **pair = p_new(void *, 2);
     int res;
 
-#if !defined(__has_asan) && !defined(__has_tsan)
-    if (unlikely(!real_pthread_create)) {
-        real_pthread_create = dlsym(RTLD_NEXT, "pthread_create");
-    }
-#else
-    if (unlikely(!real_pthread_create)) {
-        real_pthread_create = dlsym(RTLD_DEFAULT, "pthread_create");
-    }
-#endif
+    real_pthread_create = thr_get_real_pthread_create();
     pair[0] = fn;
     pair[1] = arg;
     res = (*real_pthread_create)(thread, attr, &thr_hooks_wrapper, pair);
@@ -119,7 +145,6 @@ int thr_create(
     return res;
 }
 
-#if !defined(__has_asan) && !defined(__has_tsan)
 __attribute__((visibility("default"))) int pthread_create(
     pthread_t *restrict thread, const pthread_attr_t *restrict attr,
     void *(*fn)(void *), void *restrict arg
@@ -127,7 +152,6 @@ __attribute__((visibility("default"))) int pthread_create(
 {
     return thr_create(thread, attr, fn, arg);
 }
-#endif
 
 void pthread_force_use(void)
 {
