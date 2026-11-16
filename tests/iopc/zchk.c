@@ -1790,6 +1790,21 @@ Z_GROUP_EXPORT(iopc_dso) {
         qm_wipe(iopc_env, &deps);
     } Z_TEST_END;
 
+    Z_TEST(build_error_string, "unexpected char in a string") {
+        QM(iopc_env, deps);
+
+        /* The lexer must free the string that it reads. */
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst;\nstruct A { string s = \"x\\",
+            "unexpected char `\\`"
+        ));
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst;\nstruct A { byte b = c\"\\q\"; };",
+            "unexpected char `\\`"
+        ));
+        qm_wipe(iopc_env, &deps);
+    } Z_TEST_END;
+
     MODULE_RELEASE(iopc_dso);
 } Z_GROUP_END;
 

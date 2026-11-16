@@ -585,6 +585,13 @@ SCHARS  [.=:,;()\[\]{}?*\-_~\^/+%&|]
                         }
 }
 
+<STRING,CSTRING>{
+    .                   {
+                          iopc_token_delete(&yyextra->tk);
+                          ERROR("unexpected char `%c`", *yytext);
+                        }
+}
+
 <*>{ /* default rules to catch end of lines and end of files */
     .                   { ERROR("unexpected char `%c`", *yytext); }
 }
