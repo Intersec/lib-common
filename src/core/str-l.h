@@ -507,6 +507,20 @@ static ALWAYS_INLINE bool lstr_equal(const lstr_t s1, const lstr_t s2)
            memcmp(s1.s, s2.s, s1.len) == 0;
 }
 
+/** Returns whether \v secret and \v input contents are equal, in a time
+ * that depends only on the length of \v input.
+ *
+ * Use it to compare a secret (a password, a token, a hash) with an input
+ * that an attacker controls. lstr_equal() returns at the first difference,
+ * so its duration tells an attacker where the first difference is. It also
+ * returns at once if the lengths differ, so its duration tells the length
+ * of the secret.
+ *
+ * Swapping the arguments gives the same result, but then the duration
+ * tells the length of the secret.
+ */
+bool lstr_equal_const_time(const lstr_t secret, const lstr_t input);
+
 /** Returns whether \p s1 and \p s2 contents are case-insentively equal.
  *
  * This function should only be used in case you have a small number of

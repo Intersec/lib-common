@@ -106,6 +106,24 @@ Z_GROUP_EXPORT(str) {
         Z_ASSERT(!lstr_equal(LSTR(""), LSTR("toto")));
     } Z_TEST_END;
 
+    Z_TEST(lstr_equal_const_time) {
+        Z_ASSERT(lstr_equal_const_time(LSTR_EMPTY_V, LSTR_EMPTY_V));
+        Z_ASSERT(lstr_equal_const_time(LSTR_NULL_V, LSTR_NULL_V));
+        Z_ASSERT(lstr_equal_const_time(LSTR("toto"), LSTR("toto")));
+        Z_ASSERT(!lstr_equal_const_time(LSTR_EMPTY_V, LSTR_NULL_V));
+        Z_ASSERT(!lstr_equal_const_time(LSTR_NULL_V, LSTR_EMPTY_V));
+        Z_ASSERT(!lstr_equal_const_time(LSTR(""), LSTR("toto")));
+        Z_ASSERT(!lstr_equal_const_time(LSTR_NULL_V, LSTR("toto")));
+        Z_ASSERT(!lstr_equal_const_time(LSTR("toto"), LSTR("")));
+        Z_ASSERT(!lstr_equal_const_time(LSTR("toto"), LSTR_NULL_V));
+        Z_ASSERT(!lstr_equal_const_time(LSTR("toto"), LSTR("tot")));
+        /* Past the end of the secret, the function reads its first byte
+         * again: only the length tells these two apart. */
+        Z_ASSERT(!lstr_equal_const_time(LSTR("toto"), LSTR("tototttt")));
+        Z_ASSERT(!lstr_equal_const_time(LSTR("toto"), LSTR("xoto")));
+        Z_ASSERT(!lstr_equal_const_time(LSTR("toto"), LSTR("totx")));
+    } Z_TEST_END;
+
     Z_TEST(lstr_copyc) {
         lstr_t dst = lstr_dup(LSTR("a string"));
         lstr_t src = LSTR("an other string");

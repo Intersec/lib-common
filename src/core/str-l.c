@@ -361,6 +361,30 @@ bool lstr_ascii_iequal(const lstr_t s1, const lstr_t s2)
     return true;
 }
 
+bool lstr_equal_const_time(const lstr_t secret, const lstr_t input)
+{
+    static const uint8_t empty_secret_byte;
+    /* volatile forces each byte to be read, so the compiler cannot stop the
+     * loop at the first difference. */
+    const volatile uint8_t *s;
+    const volatile uint8_t *in = (const uint8_t *)input.s;
+    unsigned diff = (secret.len ^ input.len) | (!!secret.s ^ !!input.s);
+
+    /* An empty secret has no byte to read, so the loop reads a dummy one. */
+    s = secret.len ? (const uint8_t *)secret.s : &empty_secret_byte;
+    for (int i = 0; i < input.len; i++) {
+        /* Past the end of the secret, the loop reads its first byte again,
+         * and diff is already non-zero because the lengths differ. The mask
+         * replaces a test of i against the length of the secret: a branch
+         * there would make the duration tell whether the input is longer
+         * than the secret. */
+        unsigned inside_secret = -((unsigned)(i - secret.len) >> 31);
+
+        diff |= s[i & inside_secret] ^ in[i];
+    }
+    return diff == 0;
+}
+
 bool lstr_match_ctype(lstr_t s, const ctype_desc_t *d)
 {
     for (int i = 0; i < s.len; i++) {
