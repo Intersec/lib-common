@@ -92,6 +92,28 @@ This project links commits to Redmine tickets via:
 
 Syntax: `#` + numeric id, multiple ids space-separated on one line.
 
+What the git hook (`rd-infra/git/hooks/post-receive.py`) posts to the
+tickets:
+
+- At each patch set upload, a `Closes:` ticket gets a note: "Waiting for
+  review", % Done 60 and the Gerrit link.
+- At the merge, a `Closes:` ticket gets a note with the subject line,
+  Status Resolved, % Done 100 and the Gerrit link.
+- At the merge, a `Refs:` ticket gets **no note**, unless the message
+  also has one of the trailers below.
+
+Three more trailers change the note at the merge:
+
+- `CC-Redmine: yes` — the note holds the whole message, without its
+  `CC-Redmine:`, `Version:` and `Progress:` lines, in place of the
+  subject line.
+- `Progress: <pct>` — the note sets % Done.
+- `Version: <target>` — the note sets the target version.
+
+So if the user expects a `Refs:` ticket to show the commit, add
+`CC-Redmine: yes`. Add `Progress:` or `Version:` only when the user
+asks.
+
 Applies **only to new commits**, not amends:
 
 1. If the user named tickets (and Refs vs. Closes), set the trailer(s)
@@ -102,7 +124,7 @@ Applies **only to new commits**, not amends:
 When amending, do not invoke this rule: existing trailers are preserved
 per Rule 4, and no new ones are added unless the user asks.
 
-## Rule 8 — `RunTests:` for `@slow` Behave scenarios
+## Rule 8 — `RunTests:` for `@slow` Behave scenarios and zchk tests
 
 When the diff includes Behave `.feature` files, check whether any
 added or modified scenarios carry the `@slow` tag.  If so, a
@@ -117,6 +139,20 @@ Reference the scenario's identifying tag(s) in `RunTests:` (typically
   scenarios, propose a dedicated grouping tag to add to those scenarios
   in the feature files, and ask the developer whether they want to add
   that tag to the commit.
+
+Python zchk tests work the same way. Buildbot exports the `RunTests:`
+tags as `Z_TAG_OR`, and `zunittest.ZFlags` runs a skipped test if one
+of its flags is a substring of `Z_TAG_OR`. When the diff adds or
+changes a test with `@ZFlags('slow', ...)`, add a flag that identifies
+it, such as `'redmine_XXXXX'`, to that `ZFlags`, and reference it:
+`RunTests: @redmine_XXXXX`. `RunTests: @slow` would run the whole slow
+campaign.
+
+The flag must be in the method's own `ZFlags`. `ZFlags` keeps the flags
+of each function or class separately, so a class-level
+`@ZFlags('redmine_XXXXX')` does not run a method that has its own
+`@ZFlags('slow')`. The build then looks as if it ran the test, but the
+test was skipped.
 
 ## Rule 9 — A fix names its origin
 
