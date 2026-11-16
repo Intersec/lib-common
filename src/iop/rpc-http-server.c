@@ -233,8 +233,10 @@ void __t_ichttp_query_on_done_stage2(
     } else {
         hdr = &default_hdr;
 
-        /* TODO: Only basic authentication implemented for now. For a bearer
-         * authentication, please see t_httpd_qinfo_get_bearer_auth. */
+        /* A Bearer token has no login or password to copy here. To give
+         * the query a login, the bearer_auth callback that the
+         * application sets on the trigger checks the token and sets
+         * ic_hdr. */
         if (t_httpd_qinfo_get_basic_auth(q->qinfo, &login, &pw) == 0) {
             hdr->simple.login = LSTR_PS_V(&login);
             hdr->simple.password = LSTR_PS_V(&pw);
