@@ -2898,7 +2898,11 @@ const iop_field_path_t *nullable mp_iop_field_path_compile(
     iop_field_path_t *fp;
 
     fp = mp_iop_field_path_init(mp, mp_new_raw(mp, iop_field_path_t, 1));
-    RETHROW_NP(iop_compile_field_path(iop_env_ctx, st, path, NULL, fp, err));
+    if (iop_compile_field_path(iop_env_ctx, st, path, NULL, fp, err) < 0) {
+        iop_field_path_wipe(fp);
+        mp_delete(mp, &fp);
+        return NULL;
+    }
     return fp;
 }
 

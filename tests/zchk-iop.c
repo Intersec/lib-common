@@ -6327,6 +6327,11 @@ Z_GROUP_EXPORT(iop) {
             false
         );
 
+        /* A field path that is not valid, compiled on the heap. */
+        Z_ASSERT_NULL(iop_field_path_compile(
+            iop_env_ctx, &tstiop__my_struct_f__s, LSTR("f.int9"), NULL
+        ));
+
 #undef TEST_SCALAR
 #undef TEST_ST
 #undef TEST_ENUM
