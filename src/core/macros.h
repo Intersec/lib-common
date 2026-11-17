@@ -671,6 +671,12 @@ typedef unsigned char byte;
 
 #  define OP_BIT(bits, n, shift, op)                                         \
       ((bits)[(unsigned)(n) / (shift)] op BITMASK_NTH(typeof(*(bits)), n))
+
+/** Test the bit \p n of the bit array \p bits.
+ *
+ * The result is the masked bit, not 0 or 1: if bit 3 is set, the result is
+ * 8. To count the bit or to store it in a bool, write !!TST_BIT(bits, n).
+ */
 #  define TST_BIT(bits, n) OP_BIT(bits, n, bitsizeof(*(bits)), &)
 #  define SET_BIT(bits, n) (void)OP_BIT(bits, n, bitsizeof(*(bits)), |=)
 #  define RST_BIT(bits, n) (void)OP_BIT(bits, n, bitsizeof(*(bits)), &= ~)
