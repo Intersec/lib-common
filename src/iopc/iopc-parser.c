@@ -2565,8 +2565,11 @@ static int parse_struct(
         } else {
             f->field_pos = next_field_pos++;
         }
-        RETHROW(read_dox_back(pp, &chunks, sep));
-        RETHROW(build_dox_check_all(&chunks, f));
+        if (read_dox_back(pp, &chunks, sep) < 0 ||
+            build_dox_check_all(&chunks, f) < 0)
+        {
+            goto error;
+        }
 
         if (iopc_is_snmp_st(st->type) &&
             check_snmp_brief(f->comments, f->loc, f->name, "field") < 0)

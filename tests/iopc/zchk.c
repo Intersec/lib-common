@@ -1805,6 +1805,22 @@ Z_GROUP_EXPORT(iopc_dso) {
         qm_wipe(iopc_env, &deps);
     } Z_TEST_END;
 
+    Z_TEST(build_error_field_dox, "error in the comment after a field") {
+        QM(iopc_env, deps);
+
+        /* The parser must free the fields of the struct. */
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps,
+            "package tst;\nstruct A { int a; /**< \\param[in] x foo */ };",
+            "unrelated doxygen keyword"
+        ));
+        Z_HELPER_RUN(z_build_dso_error(
+            &deps, "package tst;\nstruct A { int a; $ };",
+            "unexpected char `$`"
+        ));
+        qm_wipe(iopc_env, &deps);
+    } Z_TEST_END;
+
     Z_TEST(build_error_string, "unexpected char in a string") {
         QM(iopc_env, deps);
 
