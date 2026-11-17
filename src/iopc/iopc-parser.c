@@ -2892,7 +2892,9 @@ static int parse_typedef_stmt(iopc_parser_t *pp, iopc_field_t *out)
 
     out->name = RETHROW_PN(iopc_upper_ident(pp));
     if (strchr(out->name, '_')) {
-        throw_loc("identifer '%s' contains a _", TK_N(pp, 0)->loc, out->name);
+        throw_loc(
+            "identifier '%s' contains a _", TK_N(pp, 0)->loc, out->name
+        );
     }
     EAT(pp, ';');
 
