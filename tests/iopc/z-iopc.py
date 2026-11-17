@@ -512,13 +512,47 @@ class IopcTest(z.TestCase):
 
     def test_unterminated_string(self) -> None:
         self.run_iopc(
-            'string_val_unterminated.iop', False, '4:27:unterminated string'
+            'string_val_unterminated.iop', False, '6:0:unterminated string'
         )
 
     def test_unterminated_cstring(self) -> None:
         self.run_iopc(
-            'cstring_val_unterminated.iop', False, '4:28:unterminated cstring'
+            'cstring_val_unterminated.iop', False, '6:0:unterminated cstring'
         )
+
+    def test_string_newline(self) -> None:
+        # Existing IOP files have strings on several lines. The value of
+        # such a string has no newline, but the positions count the line.
+        for eol in ('\n', '\r\n'):
+            src = f'package tst;\nstruct A {{\n    string s = "a{eol}b";\n'
+
+            with (
+                self.subTest(eol=eol),
+                tempfile.TemporaryDirectory() as tmpdir,
+            ):
+                res = subprocess.run(
+                    [os.path.abspath(IOPC), '-ljson'],
+                    cwd=tmpdir,
+                    input=(src + '};\n').encode(),
+                    stderr=subprocess.PIPE,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                with open(os.path.join(tmpdir, 'tst.iop.json'), 'r') as f:
+                    iop_json = json.load(f)
+                self.assertEqual(
+                    iop_json['objects'][0]['fields']['s']['default'], 'ab'
+                )
+
+                res = subprocess.run(
+                    [os.path.abspath(IOPC), '-lc'],
+                    cwd=tmpdir,
+                    input=(src + '    int b = $;\n};\n').encode(),
+                    stderr=subprocess.PIPE,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 255, res.stderr)
+                self.assertIn(b'<stdin>:5:13:unexpected char', res.stderr)
 
     def test_unterminated_comment(self) -> None:
         self.run_iopc(
@@ -1267,7 +1301,7 @@ class IopcTest(z.TestCase):
     @z.ZFlags('redmine_56755')
     def test_generic_json_unterminated(self) -> None:
         self.run_iopc(
-            'json_generic_invalid6.iop', False, '4:70:unterminated string'
+            'json_generic_invalid6.iop', False, '7:0:unterminated string'
         )
 
     def test_generic_invalid_name(self) -> None:

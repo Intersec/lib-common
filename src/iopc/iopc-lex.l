@@ -564,7 +564,7 @@ SCHARS  [.=:,;()\[\]{}?*\-_~\^/+%&|]
     \\u[0-9a-fA-F]{4}   { sb_adduc(&yyextra->tk->b, strtol(yytext + 2, NULL, 16)); }
     \\[abetnvfr\\"']    { sb_add_unquoted(&yyextra->tk->b, yytext, 2); }
     \\.                 { sb_add(&yyextra->tk->b, yytext, 2); }
-    [^\\\n\"]+          { sb_add(&yyextra->tk->b, yytext, yyleng); }
+    [^\\\r\n\"]+        { sb_add(&yyextra->tk->b, yytext, yyleng); }
     <<EOF>>             {
                             iopc_token_delete(&yyextra->tk);
                             ERROR("unterminated string");
@@ -578,7 +578,7 @@ SCHARS  [.=:,;()\[\]{}?*\-_~\^/+%&|]
                           return yyextra->tk;
                         }
     \\[abetnvfr\\"']    { sb_add_unquoted(&yyextra->tk->b, yytext, 2); }
-    [^\\\n\"]+          { sb_add(&yyextra->tk->b, yytext, yyleng); }
+    [^\\\r\n\"]+        { sb_add(&yyextra->tk->b, yytext, yyleng); }
     <<EOF>>             {
                             iopc_token_delete(&yyextra->tk);
                             ERROR("unterminated cstring");
@@ -586,6 +586,9 @@ SCHARS  [.=:,;()\[\]{}?*\-_~\^/+%&|]
 }
 
 <STRING,CSTRING>{
+    /* Existing IOP files have strings on several lines: accept a newline,
+     * but keep it out of the value. */
+    {EOL}               { lexdata_newline(yyextra, yyleng); }
     .                   {
                           iopc_token_delete(&yyextra->tk);
                           ERROR("unexpected char `%c`", *yytext);
