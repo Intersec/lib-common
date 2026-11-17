@@ -344,6 +344,23 @@ class IopcTest(z.TestCase):
         self.run_iopc_fail('circular_pkg_b.iop', 'circular dependency')
         self.run_iopc_fail('circular_pkg_c.iop', 'circular dependency')
 
+    def test_circular_module_invalid(self) -> None:
+        # Each "from:" line names the module that extends another one
+        self.run_iopc_fail(
+            'circular_module_a.iop',
+            [
+                'circular dependency',
+                (
+                    'from: in package circular_module_a, module M, '
+                    'needs package circular_module_b'
+                ),
+                (
+                    'from: in package circular_module_b, module N, '
+                    'needs package circular_module_a'
+                ),
+            ],
+        )
+
     # }}}
     # {{{ Enums
 

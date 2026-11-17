@@ -1,0 +1,12 @@
+package circular_module_a;
+
+interface I {
+    f in void out void;
+};
+
+module P {
+    I i;
+};
+
+module M : circular_module_b.N {
+};

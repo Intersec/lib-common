@@ -1018,7 +1018,7 @@ static int iopc_i_resolve(iopc_pkg_t *pkg)
                 t_scope;
                 t_push_loc(
                     xt->loc, "in package %s, module %s, needs package %s",
-                    iopc_path_dot(pkg->name), xt->name,
+                    iopc_path_dot(pkg->name), mod->name,
                     iopc_path_dot(xt->path)
                 );
                 if (xt->pkg->i_resolving || xt->pkg->t_resolving) {
