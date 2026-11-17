@@ -3466,6 +3466,16 @@ static void httpc_disconnect(httpc_t *w)
     w->pool = NULL;
 }
 
+/* A closing connection leaves its pool in two steps: it first leaves the
+ * lists and the count, and keeps w->pool until its queries are ended. The
+ * end of a query must not put such a connection back into the lists: the
+ * count would then lose it a second time.
+ */
+static bool httpc_is_in_pool(const httpc_t *w)
+{
+    return !dlist_is_empty(&w->pool_link);
+}
+
 static void httpc_set_ready(httpc_t *w, bool first)
 {
     httpc_pool_t *pool = w->pool;
@@ -3473,7 +3483,7 @@ static void httpc_set_ready(httpc_t *w, bool first)
     assert(w->busy);
     w->is_connected = true;
     w->busy = false;
-    if (pool) {
+    if (httpc_is_in_pool(w)) {
         dlist_move(&pool->ready_list, &w->pool_link);
         if (pool->on_ready) {
             (*pool->on_ready)(pool, w);
@@ -3487,7 +3497,7 @@ static void httpc_set_busy(httpc_t *w)
 
     assert(!w->busy);
     w->busy = true;
-    if (pool) {
+    if (httpc_is_in_pool(w)) {
         dlist_move(&pool->busy_list, &w->pool_link);
     }
 }
@@ -9736,6 +9746,57 @@ Z_GROUP_EXPORT(httpc) {
         for (int i = 0; i < nb_sent; i++) {
             httpc_query_wipe(&queries[i]);
         }
+        z_query_cleanup();
+    } Z_TEST_END;
+
+    Z_TEST(
+        pool_len_query_timeout,
+        "a connection that times out with a query leaves the pool count once"
+    ) {
+        httpc_pool_t pool;
+        sockunion_t su;
+        int server;
+
+        sb_init(&body_g);
+        sb_init(&zquery_sb_g);
+        httpc_pool_init(&pool);
+
+        Z_ASSERT_N(addr_resolve("test", LSTR("127.0.0.1:1"), &su));
+        sockunion_setport(&su, 0);
+        server = listenx(-1, &su, 1, SOCK_STREAM, IPPROTO_TCP, 0);
+        Z_ASSERT_N(server);
+        zel_server_g =
+            el_fd_register(server, true, POLLIN, &z_accept, &z_read_nothing);
+        sockunion_setport(&su, getsockport(server, AF_INET));
+
+        httpc_cfg_init(&zcfg_g);
+        zcfg_g.refcnt++;
+        zcfg_g.noact_delay = Z_HTTPC_NOACT_DELAY_MS;
+        /* One query per connection: the query makes the connection busy. */
+        zcfg_g.pipeline_depth = 1;
+        pool.cfg = httpc_cfg_retain(&zcfg_g);
+        pool.max_len = 1;
+
+        zhttpc_g = httpc_connect(&su, &zcfg_g, &pool);
+        Z_ASSERT_P(zhttpc_g);
+        Z_ASSERT_EQ(pool.len, 1);
+        while (dlist_is_empty(&pool.ready_list)) {
+            el_loop_timeout(10);
+        }
+
+        /* The server never answers: the no-activity timer closes the
+         * connection and ends the query with HTTPC_STATUS_TIMEOUT. */
+        z_query_send(&zquery_g, LSTR("localhost"), LSTR("/"));
+        while (!has_reply_g) {
+            el_loop_timeout(10);
+        }
+        Z_ASSERT_EQ(zstatus_g, HTTPC_STATUS_TIMEOUT);
+
+        Z_ASSERT_EQ(pool.len, 0);
+        Z_ASSERT(dlist_is_empty(&pool.ready_list));
+        Z_ASSERT(dlist_is_empty(&pool.busy_list));
+
+        httpc_pool_wipe(&pool, true);
         z_query_cleanup();
     } Z_TEST_END;
 } Z_GROUP_END;
