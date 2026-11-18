@@ -623,6 +623,27 @@ static void z_iop_http_tests(http_mode_t http_mode)
         Z_HELPER_RUN(z_iop_http_soap_finalize());
     } Z_TEST_END;
 
+    Z_TEST(soap_query_alias, "SOAP query to an alias of an RPC") {
+        /* The implementation of f answers with the result type of f, and
+         * the alias has its own result type. */
+        Z_HELPER_RUN(z_iop_http_soap_create(iop_env));
+
+        Z_HELPER_RUN(z_iop_http_soap_query(
+            LSTR(SOAP_QUERY(
+                "<n:iface.fAliasReq><i>21</i>"
+                "</n:iface.fAliasReq>"
+            )),
+            HTTP_CODE_OK, true, LSTR("<i>42</i>")
+        ));
+        Z_ASSERT(
+            lstr_contains(_G.soap_resp, LSTR("iface.fAliasRes")), "%*pM",
+            LSTR_FMT_ARG(_G.soap_resp)
+        );
+        Z_ASSERT_EQ(_G.val_received, 21);
+
+        Z_HELPER_RUN(z_iop_http_soap_finalize());
+    } Z_TEST_END;
+
     Z_TEST(soap_query_no_rpc, "SOAP query rejected before RPC resolution") {
         Z_HELPER_RUN(z_iop_http_soap_create(iop_env));
 
@@ -682,8 +703,9 @@ Z_GROUP_EXPORT(iop_http) {
             Z_ASSERT_P(mod, "module tstiop.T not registered by the DSO");
         }
         alias = &mod->ifaces[0];
-        Z_ASSERT_EQ(alias->iface->funs_len, 1);
+        Z_ASSERT_GE(alias->iface->funs_len, 1);
         fun = &alias->iface->funs[0];
+        Z_ASSERT_LSTREQUAL(fun->name, LSTR("f"));
 
         /* Build the trigger and register the DSO's rpc; cbe->fun now points
          * into DSO memory. */

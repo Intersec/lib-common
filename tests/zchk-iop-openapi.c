@@ -206,6 +206,7 @@ Z_GROUP_EXPORT(iop_openapi) {
             LSTR("route")
         );
         t_iop_openapi_whitelist_rpc(oa, LSTR("tstiop.Iface.f"));
+        t_iop_openapi_whitelist_rpc(oa, LSTR("tstiop.Iface.fAlias"));
         Z_HELPER_RUN(z_check_yaml(oa, "iface_t.yml", false));
     } Z_TEST_END;
 

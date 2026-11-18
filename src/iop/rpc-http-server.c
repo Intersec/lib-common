@@ -554,6 +554,20 @@ static void ichttp_serialize_soap(
     iq->iop_answered = true;
 }
 
+/* JSON and SOAP name the fields after st, so st must be the type of this
+ * RPC, and not the type of another RPC with the same layout. An alias
+ * answers through the implementation of its base RPC, e.rpc, so its reply
+ * can also have the type of e.rpc. */
+static inline bool ichttp_cb_reply_type_is_valid(
+    const ichttp_cb_t *cbe, int cmd, const iop_struct_t *st
+)
+{
+    if (cmd == IC_MSG_OK) {
+        return st == cbe->fun->result || st == cbe->e.rpc->result;
+    }
+    return st == cbe->fun->exn || st == cbe->e.rpc->exn;
+}
+
 void __ichttp_reply(
     uint64_t slot, int cmd, const iop_struct_t *st, const void *v
 )
@@ -566,6 +580,8 @@ void __ichttp_reply(
     int oldlen, gzenc, is_gzip;
     http_code_t code;
     size_t oblen;
+
+    assert(ichttp_cb_reply_type_is_valid(iq->cbe, cmd, st));
 
     ic_query_do_post_hook(NULL, cmd, slot, st, v);
     gzenc = httpd_qinfo_accept_enc_get(q->qinfo);

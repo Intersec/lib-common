@@ -28,6 +28,29 @@ paths:
             text/html:
               schema:
                 type: string
+  /iface/fAlias:
+    post:
+      tags:
+        - iface
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/tstiop.Iface.fAliasArgs"
+      responses:
+        "200":
+          description: RPC success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/tstiop.Iface.fAliasRes"
+        default:
+          description: generic error
+          content:
+            text/html:
+              schema:
+                type: string
 components:
   schemas:
     tstiop.Iface.fArgs:
@@ -39,6 +62,22 @@ components:
           type: integer
           format: int32
     tstiop.Iface.fRes:
+      type: object
+      required:
+        - i
+      properties:
+        i:
+          type: integer
+          format: int32
+    tstiop.Iface.fAliasArgs:
+      type: object
+      required:
+        - i
+      properties:
+        i:
+          type: integer
+          format: int32
+    tstiop.Iface.fAliasRes:
       type: object
       required:
         - i

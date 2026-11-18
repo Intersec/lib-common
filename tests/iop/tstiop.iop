@@ -1101,6 +1101,7 @@ module MyModA {
 };
 
 interface Iface {
+    @alias(fAlias)
     f in (int i) out (int i);
 };
 

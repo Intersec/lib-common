@@ -832,8 +832,9 @@ Z_GROUP_EXPORT(iop_rpc) {
             Z_ASSERT_P(mod, "module tstiop.T not registered by the DSO");
         }
         alias = &mod->ifaces[0];
-        Z_ASSERT_EQ(alias->iface->funs_len, 1);
+        Z_ASSERT_GE(alias->iface->funs_len, 1);
         fun = &alias->iface->funs[0];
+        Z_ASSERT_LSTREQUAL(fun->name, LSTR("f"));
         cmd = (alias->tag << 16) | fun->tag;
 
         /* Register the DSO's rpc into the server impl, as a plugin would;
