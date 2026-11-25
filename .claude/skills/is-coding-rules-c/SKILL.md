@@ -21,6 +21,58 @@ Use these instead of explicit `if` checks when no cleanup is needed before
 returning. When cleanup is required, use explicit `if` + `goto` cleanup,
 or the `defer` macro (see `core/macros.h`).
 
+## Temporary memory
+
+### `t_scope` and `t_*` functions
+
+Allocate temporary memory on the `t_` stack (`core/mem-stack.h`), with
+`t_new()`, `t_new_raw()`, `t_fmt()`, etc. `t_scope` opens a frame, and
+the frame frees all its allocations when its block exits. Put
+`t_scope` first in its block.
+
+```c
+{
+    t_scope;
+    char *buf = t_new_raw(char, BUFSIZ);
+    ...
+}
+```
+
+A function that allocates its result in the frame of its caller has a
+name that starts with `t_`, and opens no `t_scope` around that result.
+
+```c
+static char *t_get_name(int id)
+{
+    return t_fmt("name-%d", id);
+}
+```
+
+The `t_` stack cannot reallocate an object of an outer frame: the
+program aborts. This also holds for a `t_` buffer or vector that grows
+in a nested frame.
+
+### `scoped()`
+
+Use `scoped(type, name, dtor)` (`core/macros.h`) instead of a
+new/delete pair only where the `t_` stack does not fit:
+
+- An API fills or grows the object, and it may open its own `t_scope`.
+- A `t_*` function needs a large local object. On the `t_` stack, that
+  object would stay in the frame of the caller.
+
+`dtor` takes a pointer to the variable. It runs on each exit from the
+block, early returns included.
+
+```c
+scoped(wah_t *, w, wah_delete) = wah_new();
+scoped(lstr_t, s, lstr_wipe) = LSTR_NULL;
+```
+
+Give the variable a valid value before the first exit from the block:
+in its declaration (`NULL`, `LSTR_NULL`, `QV_INIT()`), or with an init
+function called right after it (`wah_init(&map)`).
+
 ## Return values
 
 - A function that can fail returns an `int`: 0 or more on success, a
