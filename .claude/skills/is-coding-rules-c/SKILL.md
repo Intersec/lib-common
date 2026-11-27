@@ -21,6 +21,60 @@ Use these instead of explicit `if` checks when no cleanup is needed before
 returning. When cleanup is required, use explicit `if` + `goto` cleanup,
 or the `defer` macro (see `core/macros.h`).
 
+## Return values
+
+- A function that can fail returns an `int`: 0 or more on success, a
+  negative value (usually -1) on error. This is the default, and it
+  works with `RETHROW` and the `THROW_ERR_*` macros.
+- Return a `bool` only if the name asks a yes/no question (`is_*`,
+  `has_*`, or a name that clearly answers yes or no). A "get" or a
+  "check" that can fail returns an `int`, not a `bool`.
+- Return a pointer only if that pointer is the single result. `NULL`
+  then means an error.
+
+```c
+static bool res_get_ids(...); /* bad: false when it cannot get the ids */
+static int res_get_ids(...);  /* good: -1 on error, 0 on success */
+```
+
+## Parameter order
+
+The object that the function works on (`this` in C++) comes first.
+Then come the context parameters: the `mem_pool_t *` that the function
+allocates in, then the `iop_env_t *`. Then come the pure inputs, then
+the in-out parameters, then the pure outputs.
+
+In `mp_*` and `sb_*` functions, the pool or the `sb_t *` is `this`, so it
+comes first. In other functions, an `sb_t *` output (such as an error
+buffer) comes last.
+
+```c
+int foo_add_id(foo_t *foo, res_t *res, int id); /* bad: res is in-out */
+int foo_add_id(foo_t *foo, int id, res_t *res); /* good */
+int iop_xunpack(void *xp, mem_pool_t *mp, const iop_struct_t *st, void *out);
+```
+
+## Doxygen comments
+
+- `\p` and `\ref` work only in a Doxygen comment, opened with `/**`. If
+  a `/*` comment uses them, make it `/**`.
+- The first sentence is the short description, on one short line. The
+  details go in the long description, after a blank ` *` line.
+- Mark a parameter with `\p name`, and another function with
+  `\ref name` (no parentheses).
+- Keep `\ref` and its name on the same line when you rewrap a comment:
+  clang-format can wrap between them.
+
+```c
+/** Get the identifiers of an answer entry.
+ *
+ * \p ids is indexed by the type of the identifiers. See
+ * \ref other_function.
+ *
+ * Return -1 if ..., 0 otherwise.
+ */
+```
+
 ## Hash tables
 
 The walk order of a `qh_t` or a `qm_t` is not the insertion order, and
