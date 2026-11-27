@@ -11,7 +11,8 @@ don't replace your defaults.
 
 ## Rule 1 — Explain *why*, keep it concise
 
-The subject states *what* changed in imperative mood. The body MUST
+The subject states *what* changed in imperative mood. The subject of
+a fix also names the wrong behavior (rule 11). The body MUST
 explain *why* — the motivation, constraint, or trade-off that the diff
 alone cannot reveal. Do NOT restate *what* or *how*: those are already
 visible in the modification itself.
@@ -241,6 +242,17 @@ refer to something the reader can picture?
   is a paraphrase of the diff; the fix is the cut pass, not tighter
   wording.
 - **Never omit that the commit fixes a bug.**
+- **A fix reads as a fix in its subject.** A reader who scans
+  `git log --oneline` or picks backports sees only the subject. Make
+  the subject name the wrong behavior, not only the new one:
+  "fix <wrong behavior>", "do not <wrong action>",
+  "stop <wrong action>", or the symptom.
+
+      Bad:  count the objects in the leak report
+      Good: fix the leak report total that was always 0
+
+  **Litmus:** without the body, does a reader know that the old code
+  was wrong?
 - **Name the error class when it is a common one** (copy-paste fail,
   typo, inverted condition, off-by-one): the class IS the story, and
   naming it *replaces* the narration.
@@ -291,3 +303,4 @@ the review or the ticket.
 4. 72 columns; trailers in one block; `Change-Id` untouched.
 5. Each sentence about the code before the commit is in the past
    tense. Each sentence in the present tense is still true after it.
+6. A fix: does the subject alone show that something was broken?
