@@ -152,9 +152,14 @@ detected.
 * Always use a verb in function names.
 * When writing a function:
 ** when in a module, put what would be `this` in C++ first;
+** then come the context parameters: the `mem_pool_t *` that the function
+   allocates in, then the `iop_env_t *`;
 ** then come the pure `in` parameters;
 ** then come the `inout` parameters;
 ** and finish with the pure `out` ones.
+* In the functions of the `mp_*` and `sb_*` modules, the `mem_pool_t *` or
+  the `sb_t *` is `this`, so it comes first. In other functions, an `sb_t *`
+  output, such as an error buffer, comes last.
 * When writing a function, always prefer prototypes that return an integer and
   operates on its argument. The immediate win is that writing error management
   is easier. The second win is that the caller can decide if he wants to
