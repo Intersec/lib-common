@@ -18,6 +18,7 @@
 
 /* LCOV_EXCL_START */
 
+#include <sys/wait.h>
 #include <lib-common/datetime.h>
 #include <lib-common/el.h>
 #include <lib-common/net.h>
@@ -111,14 +112,14 @@ static int z_spawn_child(void)
     Z_HELPER_END;
 }
 
-static int z_spawn_child_capture(void)
+static int
+z_spawn_child_capture(const char *file, const char *argv[], lstr_t expected)
 {
     pid_t pid;
-    const char *argv[] = {"hello", NULL};
     __block lstr_t capture = LSTR_NULL_V;
 
     pid = el_spawn_child_capture(
-        "echo", argv, NULL, 0, NULL,
+        file, argv, NULL, 0, NULL,
         ^void(el_t ev, pid_t _pid, int _st, lstr_t _capture) {
             capture = lstr_dup(_capture);
         },
@@ -127,16 +128,64 @@ static int z_spawn_child_capture(void)
 
     Z_ASSERT_N(pid);
 
+    /* Wait for the exit of the child before the event loop reads the pipe,
+     * so that the exit callback reads all the output. WNOWAIT leaves the
+     * child to the event loop, which reaps it. If the pipe is smaller than
+     * the output, the child exits only after the event loop reads the
+     * pipe: stop waiting after 2 seconds. */
+    for (uint64_t end = lp_getmsec() + 2000; lp_getmsec() < end;) {
+        siginfo_t info = {.si_pid = 0};
+
+        Z_ASSERT_N(waitid(P_PID, pid, &info, WEXITED | WNOWAIT | WNOHANG));
+        if (info.si_pid == pid) {
+            break;
+        }
+        usleep(1000);
+    }
+
     for (int i = 0; i < 100; i++) {
         el_loop_timeout(500);
         if (capture.s) {
             lstr_t _capture = capture;
 
-            Z_ASSERT_LSTREQUAL(_capture, LSTR("hello\n"));
+            Z_ASSERT_LSTREQUAL(_capture, expected);
             lstr_wipe(&capture);
             return 0;
         }
         usleep(1000);
+    }
+    Z_ASSERT(false, "timeout");
+
+    Z_HELPER_END;
+}
+
+static int z_spawn_child_capture_closed_output(void)
+{
+    pid_t pid;
+    const char *argv[] = {"-c", "exec >/dev/null 2>&1; sleep 1", NULL};
+    __block _Bool done = false;
+    int nb_loops = 0;
+
+    pid = el_spawn_child_capture(
+        "sh", argv, NULL, 0, NULL,
+        ^void(el_t ev, pid_t _pid, int _st, lstr_t _capture) {
+            done = true;
+        },
+        NULL
+    );
+
+    Z_ASSERT_N(pid);
+
+    /* The child closes its output long before it exits. If the event loop
+     * kept watching the closed pipe, each iteration would return at once.
+     */
+    for (uint64_t end = lp_getmsec() + 10000; lp_getmsec() < end;) {
+        el_loop_timeout(500);
+        nb_loops++;
+        if (done) {
+            Z_ASSERT_LT(nb_loops, 20, "the event loop spins");
+            return 0;
+        }
     }
     Z_ASSERT(false, "timeout");
 
@@ -453,7 +502,25 @@ Z_GROUP_EXPORT(el) {
     } Z_TEST_END;
 
     Z_TEST(spawn_child_capture) {
-        Z_HELPER_RUN(z_spawn_child_capture());
+        t_scope;
+        const char *hello_argv[] = {"hello", NULL};
+        const char *seq_argv[] = {"1", "12000", NULL};
+        t_SB(seq_out, 128 << 10);
+
+        Z_HELPER_RUN(
+            z_spawn_child_capture("echo", hello_argv, LSTR("hello\n"))
+        );
+
+        /* The 60894 bytes of output fit in the 64 KiB of the pipe, so the
+         * child exits before the parent reads them. The parent needs more
+         * than one read to get them all. */
+        for (int i = 1; i <= 12000; i++) {
+            sb_addf(&seq_out, "%d\n", i);
+        }
+        Z_HELPER_RUN(
+            z_spawn_child_capture("seq", seq_argv, LSTR_SB_V(&seq_out))
+        );
+        Z_HELPER_RUN(z_spawn_child_capture_closed_output());
         Z_HELPER_RUN(z_spawn_child_capture_timeout());
     } Z_TEST_END;
 

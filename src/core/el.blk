@@ -16,6 +16,7 @@
 /*                                                                         */
 /***************************************************************************/
 
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <pthread.h>
 #include <lib-common/container-qheap.h>
@@ -953,12 +954,55 @@ static inline void spawn_child_capture_wipe(spawn_child_capture_t *ctx)
 }
 GENERIC_DELETE(spawn_child_capture_t, spawn_child_capture);
 
+/** Read the capture pipe once, with \p hint as the size hint of sb_read().
+ *
+ * Return the result of sb_read().
+ */
+static int spawn_child_capture_read(spawn_child_capture_t *ctx, int hint)
+{
+    int res = sb_read(&ctx->out, el_fd_get_fd(ctx->capture), hint);
+
+    if (res == 0 || (res < 0 && !ERR_RW_RETRIABLE(errno))) {
+        /* End of stream, or error that cannot be retried. Close the pipe,
+         * so that the event loop stops waking up at each iteration on a
+         * pipe with nothing more to read. */
+        el_unregister(&ctx->capture);
+    }
+    return res;
+}
+
+/** Read what the capture pipe holds when the function starts.
+ *
+ * Stop once it has read that much, because a grandchild of the child can
+ * inherit the pipe and write to it without end.
+ */
+static void spawn_child_capture_drain(spawn_child_capture_t *ctx)
+{
+    int queued_len;
+
+    if (!ctx->capture) {
+        /* The end of the stream is already read. */
+        return;
+    }
+    if (ioctl(el_fd_get_fd(ctx->capture), FIONREAD, &queued_len) < 0) {
+        /* The size of what the pipe holds is unknown: read it once. */
+        spawn_child_capture_read(ctx, 0);
+        return;
+    }
+    while (queued_len > 0) {
+        int res = spawn_child_capture_read(ctx, queued_len);
+
+        if (res <= 0) {
+            break;
+        }
+        queued_len -= res;
+    }
+}
+
 static int
 spawn_child_capture_on_output(el_t el, int fd, short event, data_t data)
 {
-    spawn_child_capture_t *ctx = data.ptr;
-
-    IGNORE(sb_read(&ctx->out, fd, 0));
+    spawn_child_capture_read(data.ptr, 0);
     return 0;
 }
 
@@ -1028,10 +1072,7 @@ pid_t el_spawn_child_capture(
             }
         },
         ^(el_t el, pid_t _pid, int status) {
-            spawn_child_capture_on_output(
-                ctx->capture, el_fd_get_fd(ctx->capture), POLLIN,
-                (data_t){.ptr = ctx}
-            );
+            spawn_child_capture_drain(ctx);
             ctx->blk(el, _pid, status, LSTR_SB_V(&ctx->out));
         },
         ^{
