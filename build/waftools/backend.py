@@ -2276,7 +2276,6 @@ def profile_debug(
     )
 
     cflags = [
-        '-Wno-uninitialized',
         '-fno-inline',
         '-fno-inline-functions',
     ]
