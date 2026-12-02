@@ -1,0 +1,42 @@
+id: no-block-bool
+snapshots:
+  void f(void) { __block bool a, b; }:
+    labels:
+    - source: __block
+      style: primary
+      start: 15
+      end: 22
+    - source: __block bool a, b;
+      style: secondary
+      start: 15
+      end: 33
+  void f(void) { __block bool done = false; }:
+    labels:
+    - source: __block
+      style: primary
+      start: 15
+      end: 22
+    - source: __block bool done = false;
+      style: secondary
+      start: 15
+      end: 41
+  void f(void) { foo(^(int a) { __block bool done = false; return a; }); }:
+    labels:
+    - source: __block
+      style: primary
+      start: 30
+      end: 37
+    - source: __block bool done = false
+      style: secondary
+      start: 30
+      end: 55
+  void f(void) { foo(^{ __block bool done = true; }); }:
+    labels:
+    - source: __block
+      style: primary
+      start: 22
+      end: 29
+    - source: __block bool done = true;
+      style: secondary
+      start: 22
+      end: 47

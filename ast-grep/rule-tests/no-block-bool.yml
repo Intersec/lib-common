@@ -1,0 +1,14 @@
+id: no-block-bool
+
+valid:
+  - void f(void) { __block _Bool done = false; }
+  - void f(void) { __block bool_t done = false; }
+  - void f(void) { __block int n = 0; }
+  - void f(void) { bool done = false; }
+  - void f(void) { foo(^(int a) { __block _Bool done = false; return a; }); }
+
+invalid:
+  - void f(void) { __block bool done = false; }
+  - void f(void) { __block bool a, b; }
+  - void f(void) { foo(^{ __block bool done = true; }); }
+  - void f(void) { foo(^(int a) { __block bool done = false; return a; }); }

@@ -1,0 +1,17 @@
+id: no-block-bool
+language: c
+severity: error
+message: "Replace __block bool with __block _Bool: the blocks rewriter needs _Bool"
+
+# tree-sitter does not know __block or the block literals, so it parses
+# such code with error recovery, and the place of bool in the tree
+# changes with the context. Match the __block token, then the text of
+# its parent: a declaration in a function body, or an assignment in the
+# body of a block literal that takes arguments.
+rule:
+  any:
+    - kind: identifier
+    - kind: type_identifier
+  regex: '^__block$'
+  inside:
+    regex: '^__block\s+bool\b'
