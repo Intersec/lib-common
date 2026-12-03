@@ -408,8 +408,10 @@ mod tests {
     #[must_use = "the watchdog is disarmed as soon as its guard is dropped"]
     fn watchdog() -> Watchdog {
         let (disarm, armed) = channel::<()>();
+        let (started_tx, started) = channel::<()>();
 
         let thread = spawn(move || {
+            let _unused = started_tx.send(());
             if let Err(RecvTimeoutError::Timeout) =
                 armed.recv_timeout(Duration::from_secs(WATCHDOG_SECS))
             {
@@ -417,6 +419,12 @@ mod tests {
                 abort();
             }
         });
+
+        // The thread hooks of lib-common run in the new thread before its
+        // closure, and read the main thread queue. Wait for them, so that
+        // they cannot race with the initialization of the thr module that
+        // the test requires next.
+        let _unused = started.recv();
 
         Watchdog {
             disarm: Some(disarm),

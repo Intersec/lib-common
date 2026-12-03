@@ -38,6 +38,7 @@ waf-cargo-build = { path = "../../rust/waf-cargo-build" }
 waf-cargo-build = { path = "../../rust/waf-cargo-build" }
 libcommon = { path = "../../rust/libcommon" }
 ichannel = { path = "../../rust/ichannel" }
+libcommon-core = { path = "../../rust/libcommon-core" }
 
 [dev-dependencies]
 libcommon-core = { path = "../../rust/libcommon-core", features = ["test-support"] }
