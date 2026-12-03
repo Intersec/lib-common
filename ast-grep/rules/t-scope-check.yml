@@ -8,6 +8,11 @@ rule:
     context: $T_FUNCTION($$$);
     selector: call_expression
 
+  # Necessary condition of the T_FUNCTION constraint: the call starts
+  # with the name of the function. ast-grep checks constraints only after
+  # the rule, so without this regex every call runs the costly checks below.
+  regex: "^_*t_"
+
   # Only match definition not declarations.
   inside:
     kind: function_definition
@@ -33,6 +38,24 @@ rule:
             kind: argument_list
             stopBy: end
 
+      # Function has t_scope.
+      # Keep this branch before the "Name of the function starts with t_"
+      # branch: that branch scans the whole function when the name does
+      # not start with t_, and this one usually finds t_scope at once.
+      - inside:
+          kind: compound_statement
+          stopBy: end
+          has:
+            any:
+              - kind: expression_statement
+              - kind: type_identifier
+              # In Clang block closures (^(...) { ... }), tree-sitter
+              # cannot parse the block syntax and during error recovery
+              # t_scope becomes a bare identifier node.
+              - kind: identifier
+            regex: t_scope
+            stopBy: end
+
       # Name of the function starts with t_
       - inside:
           kind: function_definition
@@ -53,21 +76,6 @@ rule:
                   kind: identifier
                   regex: ^z?_*t_
                   stopBy: end
-
-      # Function has t_scope
-      - inside:
-          kind: compound_statement
-          stopBy: end
-          has:
-            any:
-              - kind: expression_statement
-              - kind: type_identifier
-              # In Clang block closures (^(...) { ... }), tree-sitter
-              # cannot parse the block syntax and during error recovery
-              # t_scope becomes a bare identifier node.
-              - kind: identifier
-            regex: t_scope
-            stopBy: end
 
       # Fallback for when macros (e.g. MODULE_BEGIN/MODULE_END) confuse
       # tree-sitter's parser: the function body may not form a proper

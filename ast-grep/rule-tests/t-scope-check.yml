@@ -19,6 +19,10 @@ valid:
             b();
         }
     }
+  - void t_foo() { IOP_SWITCH(a) { t_b(); } }
+  - void t_nested(void) { if (a) { while (b) { t_foo(); } } }
+  - void nested(void) { t_scope; if (a) { while (b) { t_foo(); } } }
+  - void __t_name(void) { t_foo(); }
 invalid:
   - void invalid() { t_foo(); }
   - composed_zone__t *(a)(int _) { t_iop_new(id); }
