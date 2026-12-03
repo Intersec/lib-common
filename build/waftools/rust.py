@@ -345,6 +345,8 @@ class CargoBuildBase(Task.Task):  # type: ignore[misc]
             'link_args': cargo_link_args,
             'rerun_libs': cargo_rerun_libs,
             'cc': self.env.CC[0],
+            'libclang_dir': self.env.RPATH_clang[0],
+            'clang': self.env.CLANG[0],
             'local_recursive_dependencies': (
                 cargo_package['local_recursive_dependencies']
             ),

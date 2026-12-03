@@ -609,12 +609,37 @@ struct WafBuildEnvJson {
     link_args: Vec<String>,
     rerun_libs: Vec<String>,
     cc: String,
+    libclang_dir: String,
+    clang: String,
     local_recursive_dependencies: HashMap<String, String>,
 }
 
 impl WafBuildEnvJson {
     pub fn read(path: &Path) -> Result<WafBuildEnvJson, Box<dyn error::Error>> {
         read_json_file(path)
+    }
+}
+
+/// Make bindgen use the libclang and the `clang` of the LLVM that waf
+/// configured, unless the user chose them.
+///
+/// bindgen looks for libclang in the system directories, and asks the
+/// `clang` of the `PATH` for its search paths. If several LLVM versions are
+/// installed, they can come from two versions. The `stdatomic.h` of the
+/// first `clang` then includes the one of the second, which its include
+/// guard leaves empty, so no atomic type is defined.
+fn use_waf_libclang(json_env: &WafBuildEnvJson) {
+    for (var, value) in [
+        ("LIBCLANG_PATH", &json_env.libclang_dir),
+        ("CLANG_PATH", &json_env.clang),
+    ] {
+        if env::var_os(var).is_none() {
+            // SAFETY: the build script reads its environment before it starts
+            // any thread.
+            unsafe {
+                env::set_var(var, value);
+            }
+        }
     }
 }
 
@@ -763,6 +788,7 @@ impl WafBuild {
         }
 
         let json_env = WafBuildEnvJson::read(&waf_env_json_file)?;
+        use_waf_libclang(&json_env);
 
         Ok(Self {
             is_pic_profile,
