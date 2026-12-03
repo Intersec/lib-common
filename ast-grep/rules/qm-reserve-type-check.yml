@@ -28,6 +28,7 @@ rule:
     - pattern: int $VAR;
     - precedes:
         stopBy: end
+        regex: qm_(reserve|put)
         has:
           stopBy: end
           pattern: $VAR = $FUNC($$$ARGS)

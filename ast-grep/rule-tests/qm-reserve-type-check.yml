@@ -61,3 +61,9 @@ invalid:
     {
       pos = qm_put_h(plop);
     }
+  - |
+    int pos;
+    pos = foo(plop);
+    {
+      pos = qm_reserve(plop);
+    }

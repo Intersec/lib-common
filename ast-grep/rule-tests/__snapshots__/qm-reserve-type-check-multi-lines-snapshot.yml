@@ -2,6 +2,34 @@ id: qm-reserve-type-check-multi-lines
 snapshots:
   ? |
     int pos;
+    pos = foo(plop);
+    {
+      pos = qm_reserve(plop);
+    }
+  : fixed: |
+      uint32_t pos;
+      pos = foo(plop);
+      {
+        pos = qm_reserve(plop);
+      }
+    labels:
+    - source: int pos;
+      style: primary
+      start: 0
+      end: 8
+    - source: pos = qm_reserve(plop)
+      style: secondary
+      start: 30
+      end: 52
+    - source: |-
+        {
+          pos = qm_reserve(plop);
+        }
+      style: secondary
+      start: 26
+      end: 55
+  ? |
+    int pos;
     {
       pos = qm_put(plop);
     }
@@ -19,10 +47,13 @@ snapshots:
       style: secondary
       start: 13
       end: 31
-    - source: pos = qm_put(plop)
+    - source: |-
+        {
+          pos = qm_put(plop);
+        }
       style: secondary
-      start: 13
-      end: 31
+      start: 9
+      end: 34
   ? |
     int pos;
     {
@@ -42,10 +73,13 @@ snapshots:
       style: secondary
       start: 13
       end: 33
-    - source: pos = qm_put_h(plop)
+    - source: |-
+        {
+          pos = qm_put_h(plop);
+        }
       style: secondary
-      start: 13
-      end: 33
+      start: 9
+      end: 36
   ? |
     int pos;
     {
@@ -65,10 +99,13 @@ snapshots:
       style: secondary
       start: 13
       end: 35
-    - source: pos = qm_reserve(plop)
+    - source: |-
+        {
+          pos = qm_reserve(plop);
+        }
       style: secondary
-      start: 13
-      end: 35
+      start: 9
+      end: 38
   ? |
     int pos;
     {
@@ -88,7 +125,10 @@ snapshots:
       style: secondary
       start: 13
       end: 37
-    - source: pos = qm_reserve_h(plop)
+    - source: |-
+        {
+          pos = qm_reserve_h(plop);
+        }
       style: secondary
-      start: 13
-      end: 37
+      start: 9
+      end: 40
